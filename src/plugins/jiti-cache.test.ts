@@ -150,15 +150,37 @@ describe("jiti cache guardrail", () => {
     let calls = 0;
     for (const relativePath of tracked) {
       const source = fs.readFileSync(path.join(repoRoot, relativePath), "utf-8");
-      for (const match of source.matchAll(/\bcreateJiti\s*\(/g)) {
+      const callSites = [...source.matchAll(/\bcreateJiti\s*\(/g)];
+      for (const match of callSites) {
         calls += 1;
         const window = source.slice(match.index, match.index + 600);
         if (!/fsCache:\s*(?:resolveJitiFsCache|readResolvedJitiFsCache)\(/.test(window)) {
           offenders.push(relativePath);
         }
       }
-      if (/\bJITI_(?:FS_)?CACHE\b|fsCache:\s*true\b/.test(source)) {
-        offenders.push(`${relativePath} (shared jiti cache override)`);
+      if (/fsCache:\s*true\b/.test(source)) {
+        offenders.push(`${relativePath} (fsCache: true selects the shared tmpdir cache)`);
+      }
+      const jitiCacheEnvRefs = [...source.matchAll(/^.*\bJITI_[A-Z_]*CACHE\b.*$/gm)].map((ref) =>
+        ref[0].trim(),
+      );
+      if (jitiCacheEnvRefs.length === 0) {
+        continue;
+      }
+      // createJiti call sites never touch jiti's cache env: they pass fsCache explicitly.
+      if (callSites.length > 0) {
+        offenders.push(`${relativePath} (jiti cache env at a createJiti call site)`);
+        continue;
+      }
+      // The one allowed exception: startup (src/infra/env.ts) sets JITI_FS_CACHE to "false"
+      // so jiti copies bundled in dependencies (pi-coding-agent's extension loader), which call
+      // createJiti without fsCache, cannot fall back to the shared <TMPDIR>/jiti. "false" only
+      // disables caching; our own call sites pass an explicit per-user fsCache, which wins.
+      const isStartupDisable =
+        relativePath === "src/infra/env.ts" &&
+        jitiCacheEnvRefs.every((line) => line === 'process.env.JITI_FS_CACHE = "false";');
+      if (!isStartupDisable) {
+        offenders.push(`${relativePath} (jiti cache env outside the startup exception)`);
       }
     }
     expect(calls).toBeGreaterThanOrEqual(2);

@@ -47,6 +47,17 @@ export function isTruthyEnvValue(value?: string): boolean {
   return parseBooleanValue(value) === true;
 }
 
+/**
+ * Turn off jiti's default fs cache (os.tmpdir()/jiti), which is shared between unix users.
+ * Bundled dependencies (pi-coding-agent's extension loader) call createJiti without an
+ * fsCache option; jiti then reads this env. OpenClaw's own loaders pass an explicit
+ * per-user fsCache (src/plugins/jiti-cache.ts), which takes precedence over the env.
+ */
+export function disableSharedJitiFsCache(): void {
+  process.env.JITI_FS_CACHE = "false";
+}
+
 export function normalizeEnv(): void {
   normalizeZaiEnv();
+  disableSharedJitiFsCache();
 }

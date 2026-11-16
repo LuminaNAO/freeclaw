@@ -2163,6 +2163,18 @@ describe("loadOpenClawPlugins per-user jiti cache", () => {
     expectNotInSharedTmpCache(plugin);
   });
 
+  it("explicit per-user fsCache wins over JITI_FS_CACHE=false set at startup", () => {
+    const stateDir = makeTempDir();
+    const plugin = writeTsPlugin("jiti-cache-env-false");
+
+    const registry = withEnv({ JITI_FS_CACHE: "false" }, () => loadTsPlugin(plugin, stateDir));
+
+    expect(registry.plugins.find((entry) => entry.id === plugin.id)?.status).toBe("loaded");
+    const cached = listCache(path.join(stateDir, "cache", "jiti"));
+    expect(cached.some((name) => name.startsWith(cacheEntryPrefix(plugin)))).toBe(true);
+    expectNotInSharedTmpCache(plugin);
+  });
+
   it("two different state dirs get two different caches", () => {
     const stateA = makeTempDir();
     const stateB = makeTempDir();
