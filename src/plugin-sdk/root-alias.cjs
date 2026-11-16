@@ -61,6 +61,14 @@ function resolveControlCommandGate(params) {
   return { commandAuthorized, shouldBlock };
 }
 
+// Per-user transpile cache resolved by the plugin loader (src/plugins/jiti-cache.ts).
+// Never let jiti fall back to its shared os.tmpdir() cache: without an absolute
+// per-user dir, run uncached.
+function readResolvedJitiFsCache() {
+  const resolved = globalThis[Symbol.for("openclaw.plugins.jitiFsCache")];
+  return typeof resolved === "string" && path.isAbsolute(resolved) ? resolved : false;
+}
+
 function getJiti() {
   if (jitiLoader) {
     return jitiLoader;
@@ -68,6 +76,7 @@ function getJiti() {
 
   const { createJiti } = require("jiti");
   jitiLoader = createJiti(__filename, {
+    fsCache: readResolvedJitiFsCache(),
     interopDefault: true,
     extensions: [".ts", ".tsx", ".mts", ".cts", ".mtsx", ".ctsx", ".js", ".mjs", ".cjs", ".json"],
   });

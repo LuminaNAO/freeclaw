@@ -2108,3 +2108,92 @@ describe("loadOpenClawPlugins", () => {
     expect(resolved).toBe(srcFile);
   });
 });
+
+describe("loadOpenClawPlugins per-user jiti cache", () => {
+  function writeTsPlugin(id: string) {
+    return writePlugin({
+      id,
+      filename: `${id}.ts`,
+      body: `const plugin: { id: string; register: () => void } = { id: ${JSON.stringify(id)}, register() {} };\nexport default plugin;\n`,
+    });
+  }
+
+  function loadTsPlugin(plugin: TempPlugin, stateDir: string, warnings: string[] = []) {
+    useNoBundledPlugins();
+    return loadOpenClawPlugins({
+      cache: false,
+      workspaceDir: plugin.dir,
+      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      logger: createWarningLogger(warnings),
+      config: { plugins: { load: { paths: [plugin.file] }, allow: [plugin.id] } },
+    });
+  }
+
+  function cacheEntryPrefix(plugin: TempPlugin) {
+    return `${path.basename(plugin.dir)}-${plugin.id}.`;
+  }
+
+  function listCache(dir: string): string[] {
+    try {
+      return fs.readdirSync(dir);
+    } catch {
+      return [];
+    }
+  }
+
+  function expectNotInSharedTmpCache(plugin: TempPlugin) {
+    const shared = listCache(path.join(os.tmpdir(), "jiti"));
+    expect(shared.filter((name) => name.startsWith(cacheEntryPrefix(plugin)))).toEqual([]);
+  }
+
+  it("transpile cache lands under <state dir>/cache/jiti, private to the user", () => {
+    const stateDir = makeTempDir();
+    const plugin = writeTsPlugin("jiti-cache-state");
+
+    const registry = loadTsPlugin(plugin, stateDir);
+
+    expect(registry.plugins.find((entry) => entry.id === plugin.id)?.status).toBe("loaded");
+    const cacheDir = path.join(stateDir, "cache", "jiti");
+    expect(listCache(cacheDir).some((name) => name.startsWith(cacheEntryPrefix(plugin)))).toBe(
+      true,
+    );
+    if (process.platform !== "win32") {
+      expect(fs.statSync(cacheDir).mode & 0o777).toBe(0o700);
+    }
+    expectNotInSharedTmpCache(plugin);
+  });
+
+  it("two different state dirs get two different caches", () => {
+    const stateA = makeTempDir();
+    const stateB = makeTempDir();
+    const pluginA = writeTsPlugin("jiti-cache-a");
+    const pluginB = writeTsPlugin("jiti-cache-b");
+
+    loadTsPlugin(pluginA, stateA);
+    loadTsPlugin(pluginB, stateB);
+
+    const cacheA = listCache(path.join(stateA, "cache", "jiti"));
+    const cacheB = listCache(path.join(stateB, "cache", "jiti"));
+    expect(cacheA.some((name) => name.startsWith(cacheEntryPrefix(pluginA)))).toBe(true);
+    expect(cacheA.some((name) => name.startsWith(cacheEntryPrefix(pluginB)))).toBe(false);
+    expect(cacheB.some((name) => name.startsWith(cacheEntryPrefix(pluginB)))).toBe(true);
+    expect(cacheB.some((name) => name.startsWith(cacheEntryPrefix(pluginA)))).toBe(false);
+  });
+
+  it("an uncreatable cache dir falls back to no fs cache, still loads, and logs once", () => {
+    const blocker = path.join(makeTempDir(), "state-is-a-file");
+    fs.writeFileSync(blocker, "x", "utf-8");
+    const pluginA = writeTsPlugin("jiti-cache-nodir-a");
+    const pluginB = writeTsPlugin("jiti-cache-nodir-b");
+    const warnings: string[] = [];
+
+    const registryA = loadTsPlugin(pluginA, blocker, warnings);
+    const registryB = loadTsPlugin(pluginB, blocker, warnings);
+
+    expect(registryA.plugins.find((entry) => entry.id === pluginA.id)?.status).toBe("loaded");
+    expect(registryB.plugins.find((entry) => entry.id === pluginB.id)?.status).toBe("loaded");
+    expect(warnings.filter((message) => message.includes("jiti cache"))).toHaveLength(1);
+    expectNotInSharedTmpCache(pluginA);
+    expectNotInSharedTmpCache(pluginB);
+  });
+});

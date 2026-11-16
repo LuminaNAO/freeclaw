@@ -22,8 +22,10 @@ type EmptySchema = {
 function loadRootAliasWithStubs(options?: {
   distExists?: boolean;
   monolithicExports?: Record<string | symbol, unknown>;
+  globals?: Record<string | symbol, unknown>;
 }) {
   let createJitiCalls = 0;
+  const createJitiOptions: Array<Record<string, unknown>> = [];
   let jitiLoadCalls = 0;
   const loadedSpecifiers: string[] = [];
   const monolithicExports = options?.monolithicExports ?? {
@@ -31,7 +33,7 @@ function loadRootAliasWithStubs(options?: {
   };
   const wrapper = vm.runInNewContext(
     `(function (exports, require, module, __filename, __dirname) {${rootAliasSource}\n})`,
-    {},
+    { ...options?.globals },
     { filename: rootAliasPath },
   ) as (
     exports: Record<string, unknown>,
@@ -52,8 +54,9 @@ function loadRootAliasWithStubs(options?: {
     }
     if (id === "jiti") {
       return {
-        createJiti() {
+        createJiti(_id: string, jitiOptions: Record<string, unknown>) {
           createJitiCalls += 1;
+          createJitiOptions.push(jitiOptions);
           return (specifier: string) => {
             jitiLoadCalls += 1;
             loadedSpecifiers.push(specifier);
@@ -73,6 +76,7 @@ function loadRootAliasWithStubs(options?: {
     get jitiLoadCalls() {
       return jitiLoadCalls;
     },
+    createJitiOptions,
     loadedSpecifiers,
   };
 }
@@ -119,6 +123,37 @@ describe("plugin-sdk root alias", () => {
     expect((lazyRootSdk.slowHelper as () => string)()).toBe("loaded");
     expect(Object.keys(lazyRootSdk)).toContain("slowHelper");
     expect(Object.getOwnPropertyDescriptor(lazyRootSdk, "slowHelper")).toBeDefined();
+  });
+
+  it("passes the loader's per-user jiti cache dir to createJiti", () => {
+    const cacheDir = path.join(path.sep, "state", "cache", "jiti");
+    const lazyModule = loadRootAliasWithStubs({
+      globals: { [Symbol.for("openclaw.plugins.jitiFsCache")]: cacheDir },
+    });
+
+    expect("slowHelper" in lazyModule.moduleExports).toBe(true);
+    expect(lazyModule.createJitiOptions).toHaveLength(1);
+    expect(lazyModule.createJitiOptions[0]?.fsCache).toBe(cacheDir);
+  });
+
+  it("passes fsCache false when the loader fell back to no cache", () => {
+    const lazyModule = loadRootAliasWithStubs({
+      globals: { [Symbol.for("openclaw.plugins.jitiFsCache")]: false },
+    });
+
+    expect("slowHelper" in lazyModule.moduleExports).toBe(true);
+    expect(lazyModule.createJitiOptions[0]?.fsCache).toBe(false);
+  });
+
+  it("never lets jiti fall back to its shared tmpdir cache when no per-user cache is known", () => {
+    for (const value of [undefined, true, "", "relative/jiti", 42]) {
+      const lazyModule = loadRootAliasWithStubs({
+        globals: value === undefined ? {} : { [Symbol.for("openclaw.plugins.jitiFsCache")]: value },
+      });
+
+      expect("slowHelper" in lazyModule.moduleExports).toBe(true);
+      expect(lazyModule.createJitiOptions[0]?.fsCache).toBe(false);
+    }
   });
 
   it("loads legacy root exports through the merged root wrapper", { timeout: 240_000 }, () => {
