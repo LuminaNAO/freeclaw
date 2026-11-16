@@ -9,6 +9,9 @@ const pnpm = "pnpm";
 
 const unitIsolatedFilesRaw = [
   "src/plugins/loader.test.ts",
+  // Loads a real pi extension through pi-coding-agent's bundled jiti, which cannot patch
+  // module.require inside vmForks contexts ("Cannot set property require ... only a getter").
+  "src/infra/env.jiti-cache.test.ts",
   "src/plugins/tools.optional.test.ts",
   "src/agents/session-tool-result-guard.tool-result-persist-hook.test.ts",
   "src/security/fix.test.ts",
