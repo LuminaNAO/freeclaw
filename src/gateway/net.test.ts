@@ -198,7 +198,7 @@ describe("resolveClientIp", () => {
     {
       name: "returns remote IP when remote is not trusted proxy",
       remoteAddr: "203.0.113.10",
-      forwardedFor: "10.0.0.2",
+      forwardedFor: "192.0.2.10",
       trustedProxies: ["127.0.0.1"],
       expected: "203.0.113.10",
     },

@@ -38,7 +38,7 @@ export type SandboxDockerSettings = {
   apparmorProfile?: string;
   /** DNS servers (e.g. ["1.1.1.1", "8.8.8.8"]). */
   dns?: string[];
-  /** Extra host mappings (e.g. ["api.local:10.0.0.2"]). */
+  /** Extra host mappings (e.g. ["api.local:192.0.2.10"]). */
   extraHosts?: string[];
   /** Additional bind mounts (host:container:mode format, e.g. ["/host/path:/container/path:rw"]). */
   binds?: string[];

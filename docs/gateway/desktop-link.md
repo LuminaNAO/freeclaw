@@ -18,7 +18,7 @@ details the app needs.
   gateway: {
     desktopLink: {
       enabled: true, // default false: nothing listens
-      bind: "10.0.0.2", // an explicit IP (for example the WireGuard address); 0.0.0.0 and :: are refused
+      bind: "192.0.2.10", // an explicit IP (for example the WireGuard address); 0.0.0.0 and :: are refused
       port: 18800,
       tls: { certFile: "~/.openclaw/desktop/cert.pem", keyFile: "~/.openclaw/desktop/key.pem" },
     },
