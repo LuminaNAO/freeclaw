@@ -162,6 +162,14 @@ const CORE_TOOL_DEFINITIONS: CoreToolDefinition[] = [
     includeInOpenClawGroup: true,
   },
   {
+    id: "desktop_pair",
+    label: "desktop_pair",
+    description: "Pair the sender's FreeClaw Desktop (Signal DM only)",
+    sectionId: "messaging",
+    profiles: ["minimal", "coding", "messaging"],
+    includeInOpenClawGroup: true,
+  },
+  {
     id: "subagents",
     label: "subagents",
     description: "Manage sub-agents",
