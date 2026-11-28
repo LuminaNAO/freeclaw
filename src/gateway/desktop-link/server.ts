@@ -10,6 +10,7 @@ import {
 } from "../../config/desktop-link.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
 import { onDesktopDelivery } from "../../infra/desktop-delivery-events.js";
+import { onRawToolPayload } from "../../infra/tool-raw-events.js";
 import { rawDataToString } from "../../infra/ws.js";
 import { resolveAssistantIdentity } from "../assistant-identity.js";
 import { createDesktopLinkHub, type DesktopLinkHub, type DesktopSubscriber } from "./hub.js";
@@ -273,6 +274,7 @@ export async function startDesktopLinkServer(
 
   const offAgent = onAgentEvent((evt) => hub.handleAgentEvent(evt));
   const offDelivery = onDesktopDelivery((evt) => hub.handleDelivery(evt));
+  const offRawTool = onRawToolPayload((payload) => hub.handleRawTool(payload));
   // Keep rosters fresh while devices are connected (fail closed when they go stale).
   const rosterTimer = setInterval(() => {
     if (hub.subscribers().length > 0) {
@@ -312,6 +314,7 @@ export async function startDesktopLinkServer(
     async close() {
       offAgent();
       offDelivery();
+      offRawTool();
       clearInterval(rosterTimer);
       clearInterval(statusTimer);
       for (const client of wss.clients) {

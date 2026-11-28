@@ -2,6 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
+import {
+  handleToolExecutionEnd,
+  handleToolExecutionStart,
+  handleToolExecutionUpdate,
+} from "../../agents/pi-embedded-subscribe.handlers.tools.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
   clearAgentRunContext,
@@ -510,6 +515,46 @@ describe("desktop link listener (desktop-link §5)", () => {
     expect(c.ofType("status")).toHaveLength(before + 1);
   });
 
+  it("tool results are the complete raw values from the tool handler (not the 8000-char cut)", async () => {
+    await start();
+    const { c } = await pairDevice(A);
+    await subscribe(c, [A_DM]);
+    const runId = "run-raw";
+    registerAgentRunContext(runId, { sessionKey: A_DM });
+    const ctx = toolHandlerContext(runId);
+    const big = `${"z".repeat(30_000)}\napi_key=sk-abcdefghijklmnopqrstuvwxyz0123\nend`;
+    const image = { type: "image", data: "iVBORw0KGgo".repeat(100), mimeType: "image/png" };
+    await handleToolExecutionStart(ctx, {
+      type: "tool_execution_start",
+      toolName: "read",
+      toolCallId: "call-raw",
+      args: { path: "big.txt" },
+    } as never);
+    handleToolExecutionUpdate(ctx, {
+      type: "tool_execution_update",
+      toolName: "read",
+      toolCallId: "call-raw",
+      partialResult: { content: [{ type: "text", text: big }] },
+    } as never);
+    await handleToolExecutionEnd(ctx, {
+      type: "tool_execution_end",
+      toolName: "read",
+      toolCallId: "call-raw",
+      isError: false,
+      result: { content: [{ type: "text", text: big }, image] },
+    } as never);
+    const result = await c.waitFor((m) => m.type === "tool" && m.phase === "result");
+    const update = c.ofType("tool").find((m) => m.phase === "update")!;
+    const content = (result.result as { content: Array<Record<string, unknown>> }).content;
+    expect(String(content[0].text).startsWith("z".repeat(30_000))).toBe(true);
+    expect(String(content[0].text).endsWith("\nend")).toBe(true);
+    expect(content[1]).toEqual(image);
+    const partial = (update.partialResult as { content: Array<{ text: string }> }).content[0].text;
+    expect(partial.length).toBeGreaterThan(30_000);
+    expect(JSON.stringify(c.messages)).not.toContain("sk-abcdefghijklmnopqrstuvwxyz0123");
+    clearAgentRunContext(runId);
+  });
+
   it("delivered matches the Signal send result", async () => {
     await start();
     const { c } = await pairDevice(A);
@@ -571,4 +616,33 @@ async function callMethod(method: string, params: Record<string, unknown>) {
     },
   } as never);
   return out;
+}
+
+function toolHandlerContext(runId: string) {
+  const noop = () => {};
+  return {
+    params: { runId, onBlockReplyFlush: noop, onAgentEvent: undefined, onToolResult: undefined },
+    flushBlockReplyBuffer: noop,
+    hookRunner: undefined,
+    log: { debug: noop, warn: noop },
+    state: {
+      toolMetaById: new Map(),
+      toolMetas: [],
+      toolSummaryById: new Set(),
+      pendingMessagingTargets: new Map(),
+      pendingMessagingTexts: new Map(),
+      pendingMessagingMediaUrls: new Map(),
+      messagingToolSentTexts: [],
+      messagingToolSentTextsNormalized: [],
+      messagingToolSentMediaUrls: [],
+      messagingToolSentTargets: [],
+      successfulCronAdds: 0,
+      deterministicApprovalPromptSent: false,
+    },
+    shouldEmitToolResult: () => false,
+    shouldEmitToolOutput: () => false,
+    emitToolSummary: noop,
+    emitToolOutput: noop,
+    trimMessagingToolSent: noop,
+  } as never;
 }

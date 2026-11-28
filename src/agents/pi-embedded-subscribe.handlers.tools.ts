@@ -4,6 +4,7 @@ import {
   buildExecApprovalPendingReplyPayload,
   buildExecApprovalUnavailableReplyPayload,
 } from "../infra/exec-approval-reply.js";
+import { emitRawToolPayload } from "../infra/tool-raw-events.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { PluginHookAfterToolCallEvent } from "../plugins/types.js";
 import { normalizeTextForComparison } from "./pi-embedded-helpers.js";
@@ -412,6 +413,8 @@ export function handleToolExecutionUpdate(
   const toolCallId = evt.toolCallId;
   const partial = evt.partialResult;
   const sanitized = sanitizeToolResult(partial);
+  // desktop-link §4: the complete raw value for the desktop stream (no-op without a listener).
+  emitRawToolPayload({ runId: ctx.params.runId, toolCallId, phase: "update", value: partial });
   emitAgentEvent({
     runId: ctx.params.runId,
     stream: "tool",
@@ -537,6 +540,7 @@ export async function handleToolExecutionEnd(
     ctx.state.successfulCronAdds += 1;
   }
 
+  emitRawToolPayload({ runId: ctx.params.runId, toolCallId, phase: "result", value: result });
   emitAgentEvent({
     runId: ctx.params.runId,
     stream: "tool",

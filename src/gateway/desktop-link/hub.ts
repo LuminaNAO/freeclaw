@@ -1,6 +1,7 @@
 import type { AgentEventPayload } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-events.js";
 import type { DesktopDeliveryEvent } from "../../infra/desktop-delivery-events.js";
+import type { RawToolPayload } from "../../infra/tool-raw-events.js";
 import type { DesktopServerMessage, DesktopStatus, DesktopToolMessage } from "./protocol.js";
 import { redactDesktopValue } from "./redact.js";
 import { isDesktopSessionAllowed, type GroupRosterLookup } from "./scope.js";
@@ -45,6 +46,10 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
   const runs = new Map<string, RunState>();
   const excludedRuns = new Set<string>();
   const lastStatus = new Map<string, string>();
+  // Raw tool values handed over right before their (sanitized) agent event; consumed by it.
+  const pendingRaw = new Map<string, unknown>();
+  const rawKey = (runId: string, toolCallId: string, phase: string) =>
+    `${runId}\u0000${toolCallId}\u0000${phase}`;
 
   const wants = (sub: DesktopSubscriber, sessionKey: string): boolean => {
     if (!sub.subscription) {
@@ -133,7 +138,41 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
     excludedRuns.delete(runId);
   };
 
+  const takeRaw = (
+    runId: string,
+    toolCallId: string,
+    phase: string,
+  ): { found: true; value: unknown } | { found: false } => {
+    const key = rawKey(runId, toolCallId, phase);
+    if (!pendingRaw.has(key)) {
+      return { found: false };
+    }
+    const value = pendingRaw.get(key);
+    pendingRaw.delete(key);
+    return { found: true, value };
+  };
+
+  const handleRawTool = (payload: RawToolPayload) => {
+    if (subscribers.size === 0) {
+      return;
+    }
+    // Bounded: the matching agent event follows synchronously and consumes the entry.
+    if (pendingRaw.size >= 64) {
+      pendingRaw.clear();
+    }
+    pendingRaw.set(rawKey(payload.runId, payload.toolCallId, payload.phase), payload.value);
+  };
+
   const handleAgentEvent = (evt: AgentEventPayload) => {
+    // Consume the raw tool value first, so it never outlives its event (excluded runs too).
+    const raw =
+      evt.stream === "tool" && typeof evt.data?.toolCallId === "string"
+        ? takeRaw(
+            evt.runId,
+            evt.data.toolCallId,
+            typeof evt.data.phase === "string" ? evt.data.phase : "unknown",
+          )
+        : ({ found: false } as const);
     // Runs are tracked even with nobody connected: the run context (session key, cron/heartbeat
     // marks) is cleared at lifecycle end, so a device that connects mid-run still needs it.
     if (isExcludedRun(evt.runId)) {
@@ -216,11 +255,12 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
       if ("args" in data) {
         msg.args = redact(data.args);
       }
-      if ("result" in data) {
-        msg.result = redact(data.result);
+      // §4: the complete raw value when the tool handler handed it over, else the event's.
+      if ("result" in data || (phase === "result" && raw.found)) {
+        msg.result = redact(raw.found ? raw.value : data.result);
       }
-      if ("partialResult" in data) {
-        msg.partialResult = redact(data.partialResult);
+      if ("partialResult" in data || (phase === "update" && raw.found)) {
+        msg.partialResult = redact(raw.found ? raw.value : data.partialResult);
       }
       if (durationMs !== undefined) {
         msg.durationMs = durationMs;
@@ -298,6 +338,7 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
     },
     handleAgentEvent,
     handleDelivery,
+    handleRawTool,
     /**
      * §4 status "on change": re-read every session a device has seen status for and send it
      * only when something changed (queue depth, model/thinking switch, compactions, usage).
