@@ -1,0 +1,76 @@
+/**
+ * docs/design/desktop-link.md §2 and §4: the plain-JSON messages on `/desktop`.
+ * The challenge signature covers DESKTOP_CHALLENGE_PREFIX + nonce (UTF-8), see docs/gateway/desktop-link.md.
+ */
+export const DESKTOP_PROTOCOL_VERSION = 1;
+export const DESKTOP_CHALLENGE_PREFIX = "freeclaw-desktop-link/v1\n";
+
+export function desktopChallengePayload(nonce: string): string {
+  return `${DESKTOP_CHALLENGE_PREFIX}${nonce}`;
+}
+
+export type DesktopRunMessage = {
+  type: "run";
+  runId: string;
+  sessionKey: string;
+  phase: "start" | "end" | "error";
+  model: string | null;
+  thinking: string | null;
+};
+
+export type DesktopAssistantMessage = {
+  type: "assistant";
+  runId: string;
+  sessionKey: string;
+  seq: number;
+  text: string;
+  delta?: string;
+};
+
+export type DesktopToolMessage = {
+  type: "tool";
+  runId: string;
+  sessionKey: string;
+  seq: number;
+  phase: string;
+  toolCallId?: string;
+  name?: string;
+  args?: unknown;
+  result?: unknown;
+  partialResult?: unknown;
+  durationMs?: number;
+  error?: string;
+};
+
+export type DesktopStatus = {
+  sessionKey: string;
+  model: string | null;
+  thinking: string | null;
+  contextUsed: number | null;
+  contextLimit: number | null;
+  compactions: number;
+  queueDepth: number;
+};
+
+export type DesktopStatusMessage = { type: "status" } & DesktopStatus;
+
+export type DesktopDeliveredMessage = {
+  type: "delivered";
+  runId: string;
+  sessionKey: string;
+  channel: "signal";
+  messageTimestamp: number;
+};
+
+export type DesktopServerMessage =
+  | { type: "paired"; agent: string; signalId: string; deviceId: string }
+  | { type: "challenge"; nonce: string }
+  | { type: "ready"; agent: string; signalId: string; deviceId: string; v: number }
+  | { type: "subscribed"; mode: "list" | "all-mine"; sessions: string[]; refused: string[] }
+  | { type: "revoked" }
+  | { type: "error"; code: string; message: string }
+  | DesktopRunMessage
+  | DesktopAssistantMessage
+  | DesktopToolMessage
+  | DesktopStatusMessage
+  | DesktopDeliveredMessage;

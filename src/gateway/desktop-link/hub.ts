@@ -1,0 +1,325 @@
+import type { AgentEventPayload } from "../../infra/agent-events.js";
+import { getAgentRunContext } from "../../infra/agent-events.js";
+import type { DesktopDeliveryEvent } from "../../infra/desktop-delivery-events.js";
+import type { DesktopServerMessage, DesktopStatus, DesktopToolMessage } from "./protocol.js";
+import { redactDesktopValue } from "./redact.js";
+import { isDesktopSessionAllowed, type GroupRosterLookup } from "./scope.js";
+
+/**
+ * docs/design/desktop-link.md §3 + §4: fans the existing agent events out to authenticated
+ * desktop connections, per allowed session. A pure subscriber: it reads events and the session
+ * store and never touches a run.
+ */
+
+export type DesktopSubscriber = {
+  deviceId: string;
+  signalId: string;
+  /** null until the device subscribes. */
+  subscription: { mode: "all-mine" } | { mode: "list"; keys: Set<string> } | null;
+  send: (msg: DesktopServerMessage) => void;
+  close: (code: number, reason: string) => void;
+};
+
+type RunState = {
+  sessionKey: string;
+  toolStarts: Map<string, number>;
+};
+
+export type DesktopLinkHubDeps = {
+  rosters: GroupRosterLookup;
+  readStatus: (sessionKey: string) => DesktopStatus;
+  /** Redaction patterns (logging.redactPatterns); default patterns when undefined. */
+  redactPatterns?: () => string[] | undefined;
+  now?: () => number;
+};
+
+const MAX_TRACKED_RUNS = 2048;
+
+function normalizeKey(key: string): string {
+  return key.trim().toLowerCase();
+}
+
+export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
+  const now = deps.now ?? (() => Date.now());
+  const subscribers = new Set<DesktopSubscriber>();
+  const runs = new Map<string, RunState>();
+  const excludedRuns = new Set<string>();
+  const lastStatus = new Map<string, string>();
+
+  const wants = (sub: DesktopSubscriber, sessionKey: string): boolean => {
+    if (!sub.subscription) {
+      return false;
+    }
+    if (!isDesktopSessionAllowed({ signalId: sub.signalId, sessionKey, rosters: deps.rosters })) {
+      return false;
+    }
+    return (
+      sub.subscription.mode === "all-mine" || sub.subscription.keys.has(normalizeKey(sessionKey))
+    );
+  };
+
+  const fanOut = (sessionKey: string, msg: DesktopServerMessage) => {
+    for (const sub of subscribers) {
+      if (wants(sub, sessionKey)) {
+        try {
+          sub.send(msg);
+        } catch {
+          /* a broken socket never affects the others */
+        }
+      }
+    }
+  };
+
+  const hasAudience = (sessionKey: string) => {
+    for (const sub of subscribers) {
+      if (wants(sub, sessionKey)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const redact = (value: unknown) => redactDesktopValue(value, deps.redactPatterns?.());
+
+  const sendStatus = (sessionKey: string, opts?: { onlyOnChange?: boolean }) => {
+    if (!hasAudience(sessionKey)) {
+      return;
+    }
+    const status = deps.readStatus(sessionKey);
+    const fingerprint = JSON.stringify(status);
+    const key = normalizeKey(sessionKey);
+    if (opts?.onlyOnChange && lastStatus.get(key) === fingerprint) {
+      return;
+    }
+    lastStatus.set(key, fingerprint);
+    fanOut(sessionKey, { type: "status", ...status });
+  };
+
+  /** Runs that belong to no person (cron/hooks, heartbeats) are never streamed (§3). */
+  const isExcludedRun = (runId: string): boolean => {
+    if (excludedRuns.has(runId)) {
+      return true;
+    }
+    const ctx = getAgentRunContext(runId);
+    if (ctx?.isCronRun || ctx?.isHeartbeat) {
+      excludedRuns.add(runId);
+      return true;
+    }
+    return false;
+  };
+
+  const resolveRun = (evt: AgentEventPayload): RunState | null => {
+    const known = runs.get(evt.runId);
+    if (known) {
+      return known;
+    }
+    const sessionKey = getAgentRunContext(evt.runId)?.sessionKey ?? evt.sessionKey;
+    if (!sessionKey) {
+      return null;
+    }
+    if (runs.size >= MAX_TRACKED_RUNS) {
+      const oldest = runs.keys().next().value;
+      if (oldest !== undefined) {
+        runs.delete(oldest);
+      }
+    }
+    const state: RunState = { sessionKey, toolStarts: new Map() };
+    runs.set(evt.runId, state);
+    return state;
+  };
+
+  const finishRun = (runId: string) => {
+    runs.delete(runId);
+    excludedRuns.delete(runId);
+  };
+
+  const handleAgentEvent = (evt: AgentEventPayload) => {
+    // Runs are tracked even with nobody connected: the run context (session key, cron/heartbeat
+    // marks) is cleared at lifecycle end, so a device that connects mid-run still needs it.
+    if (isExcludedRun(evt.runId)) {
+      if (
+        evt.stream === "lifecycle" &&
+        (evt.data?.phase === "end" || evt.data?.phase === "error")
+      ) {
+        finishRun(evt.runId);
+      }
+      return;
+    }
+    const run = resolveRun(evt);
+    if (!run) {
+      return;
+    }
+    const { sessionKey } = run;
+    const data = evt.data ?? {};
+    if (evt.stream === "lifecycle") {
+      const phase = data.phase;
+      if (phase === "start" || phase === "end" || phase === "error") {
+        if (hasAudience(sessionKey)) {
+          const status = deps.readStatus(sessionKey);
+          fanOut(sessionKey, {
+            type: "run",
+            runId: evt.runId,
+            sessionKey,
+            phase,
+            model: status.model,
+            thinking: status.thinking,
+          });
+          lastStatus.set(normalizeKey(sessionKey), JSON.stringify(status));
+          fanOut(sessionKey, { type: "status", ...status });
+        }
+        if (phase !== "start") {
+          finishRun(evt.runId);
+        }
+      }
+      return;
+    }
+    if (evt.stream === "assistant") {
+      if (typeof data.text !== "string" || !hasAudience(sessionKey)) {
+        return;
+      }
+      fanOut(sessionKey, {
+        type: "assistant",
+        runId: evt.runId,
+        sessionKey,
+        seq: evt.seq,
+        text: redact(data.text) as string,
+        ...(typeof data.delta === "string" ? { delta: redact(data.delta) as string } : {}),
+      });
+      return;
+    }
+    if (evt.stream === "tool") {
+      const phase = typeof data.phase === "string" ? data.phase : "unknown";
+      const toolCallId = typeof data.toolCallId === "string" ? data.toolCallId : undefined;
+      if (toolCallId && phase === "start") {
+        run.toolStarts.set(toolCallId, evt.ts ?? now());
+      }
+      let durationMs: number | undefined;
+      if (toolCallId && phase === "result") {
+        const startedAt = run.toolStarts.get(toolCallId);
+        run.toolStarts.delete(toolCallId);
+        if (startedAt !== undefined) {
+          durationMs = Math.max(0, (evt.ts ?? now()) - startedAt);
+        }
+      }
+      if (!hasAudience(sessionKey)) {
+        return;
+      }
+      const msg: DesktopToolMessage = {
+        type: "tool",
+        runId: evt.runId,
+        sessionKey,
+        seq: evt.seq,
+        phase,
+        ...(toolCallId ? { toolCallId } : {}),
+        ...(typeof data.name === "string" ? { name: data.name } : {}),
+      };
+      if ("args" in data) {
+        msg.args = redact(data.args);
+      }
+      if ("result" in data) {
+        msg.result = redact(data.result);
+      }
+      if ("partialResult" in data) {
+        msg.partialResult = redact(data.partialResult);
+      }
+      if (durationMs !== undefined) {
+        msg.durationMs = durationMs;
+      }
+      if (phase === "result" && data.isError === true) {
+        msg.error = redact(extractErrorText(data.result) ?? "tool error") as string;
+      }
+      fanOut(sessionKey, msg);
+      return;
+    }
+    if (evt.stream === "compaction" && data.phase === "end") {
+      sendStatus(sessionKey, { onlyOnChange: true });
+    }
+  };
+
+  const handleDelivery = (evt: DesktopDeliveryEvent) => {
+    if (subscribers.size === 0 || isExcludedRun(evt.runId)) {
+      return;
+    }
+    fanOut(evt.sessionKey, {
+      type: "delivered",
+      runId: evt.runId,
+      sessionKey: evt.sessionKey,
+      channel: "signal",
+      messageTimestamp: evt.messageTimestamp,
+    });
+    sendStatus(evt.sessionKey, { onlyOnChange: true });
+  };
+
+  return {
+    add(sub: DesktopSubscriber) {
+      subscribers.add(sub);
+      return () => subscribers.delete(sub);
+    },
+    remove(sub: DesktopSubscriber) {
+      subscribers.delete(sub);
+    },
+    subscribers: () => [...subscribers],
+    /** Whether `sub` may see `sessionKey` right now (§3). */
+    isAllowed(sub: Pick<DesktopSubscriber, "signalId">, sessionKey: string) {
+      return isDesktopSessionAllowed({
+        signalId: sub.signalId,
+        sessionKey,
+        rosters: deps.rosters,
+      });
+    },
+    /** Send the current status of every session `sub` sees (on subscribe). */
+    sendInitialStatus(sub: DesktopSubscriber, sessionKeys: string[]) {
+      for (const key of sessionKeys) {
+        if (wants(sub, key)) {
+          sub.send({ type: "status", ...deps.readStatus(key) });
+        }
+      }
+    },
+    /** §2 revoke: close every live connection of the device. */
+    dropDevice(deviceId: string): number {
+      let dropped = 0;
+      // Snapshot: the loop deletes from the set.
+      for (const sub of Array.from(subscribers)) {
+        if (sub.deviceId !== deviceId) {
+          continue;
+        }
+        subscribers.delete(sub);
+        dropped += 1;
+        try {
+          sub.send({ type: "revoked" });
+        } catch {
+          /* ignore */
+        }
+        sub.close(4401, "device revoked");
+      }
+      return dropped;
+    },
+    handleAgentEvent,
+    handleDelivery,
+    /** Test/inspection: runs currently tracked. */
+    trackedRuns: () => runs.size,
+  };
+}
+
+export type DesktopLinkHub = ReturnType<typeof createDesktopLinkHub>;
+
+function extractErrorText(result: unknown): string | undefined {
+  if (!result || typeof result !== "object") {
+    return typeof result === "string" ? result : undefined;
+  }
+  const record = result as Record<string, unknown>;
+  const details = record.details as Record<string, unknown> | undefined;
+  if (details && typeof details.error === "string") {
+    return details.error;
+  }
+  if (typeof record.error === "string") {
+    return record.error;
+  }
+  const content = Array.isArray(record.content) ? record.content : [];
+  for (const item of content) {
+    if (item && typeof item === "object" && typeof (item as { text?: unknown }).text === "string") {
+      return (item as { text: string }).text;
+    }
+  }
+  return undefined;
+}

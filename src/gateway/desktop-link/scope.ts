@@ -30,7 +30,8 @@ export type DesktopSessionTarget =
 
 /**
  * Classify a session key as a Signal DM or Signal group session; null for every other key.
- * Strict: only `agent:<id>:signal:direct:<peer>` and `agent:<id>:signal:group:<groupId>`.
+ * Strict: only `agent:<id>:signal[:<account>]:direct:<peer>` and
+ * `agent:<id>:signal:group:<groupId>`; sub-keys (threads, `:run:`) never match.
  */
 export function parseDesktopSessionTarget(
   sessionKey: string | null | undefined,
@@ -40,7 +41,12 @@ export function parseDesktopSessionTarget(
     return null;
   }
   const rest = parsed.rest.toLowerCase();
-  const direct = /^signal:direct:((?:uuid:[0-9a-f-]+)|(?:\+\d{3,}))$/.exec(rest);
+  // dmScope per-channel-peer (`signal:direct:<peer>`) or per-account-channel-peer
+  // (`signal:<account>:direct:<peer>`). Any other DM scope has no per-person DM session.
+  const direct =
+    /^signal:(?:(?!group:|channel:|direct:)[a-z0-9_-]+:)?direct:((?:uuid:[0-9a-f-]+)|(?:\+\d{3,}))$/.exec(
+      rest,
+    );
   if (direct) {
     return { kind: "direct", agentId: parsed.agentId, peerId: direct[1] };
   }

@@ -17,6 +17,8 @@ export type AgentRunContext = {
   isHeartbeat?: boolean;
   /** Whether control UI clients should receive chat/agent updates for this run. */
   isControlUiVisible?: boolean;
+  /** Marks a cron/hook isolated run (metadata for subscribers; never changes the run). */
+  isCronRun?: boolean;
 };
 
 // Keep per-run counters so streams stay strictly monotonic per runId.
@@ -44,6 +46,9 @@ export function registerAgentRunContext(runId: string, context: AgentRunContext)
   }
   if (context.isHeartbeat !== undefined && existing.isHeartbeat !== context.isHeartbeat) {
     existing.isHeartbeat = context.isHeartbeat;
+  }
+  if (context.isCronRun !== undefined) {
+    existing.isCronRun = context.isCronRun;
   }
 }
 

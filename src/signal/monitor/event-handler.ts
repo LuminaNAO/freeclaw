@@ -27,6 +27,7 @@ import { createTypingCallbacks } from "../../channels/typing.js";
 import { resolveChannelGroupRequireMention } from "../../config/group-policy.js";
 import { readSessionUpdatedAt, resolveStorePath } from "../../config/sessions.js";
 import { danger, logVerbose, shouldLogVerbose } from "../../globals.js";
+import { emitDesktopDelivery } from "../../infra/desktop-delivery-events.js";
 import { kindFromMime } from "../../media/mime.js";
 import {
   DM_GROUP_ACCESS_REASON,
@@ -312,11 +313,16 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       },
     });
 
+    // desktop-link §4 `delivered`: remember the run this turn started so its final reply's
+    // Signal timestamp can be reported. Observation only; delivery is unchanged.
+    let desktopRunId: string | undefined;
     const { dispatcher, replyOptions, markDispatchIdle } = createReplyDispatcherWithTyping({
       ...prefixOptions,
       humanDelay: resolveHumanDelayConfig(deps.cfg, route.agentId),
       typingCallbacks,
-      deliver: async (payload) => {
+      deliver: async (payload, info) => {
+        // The run's reply messages (block-streamed or final); tool summaries are not the reply.
+        const runId = info?.kind !== "tool" ? desktopRunId : undefined;
         await deps.deliverReplies({
           replies: [payload],
           target: ctxPayload.To,
@@ -328,6 +334,17 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
           runtime: deps.runtime,
           maxBytes: deps.mediaMaxBytes,
           textLimit: deps.textLimit,
+          ...(runId
+            ? {
+                onSent: (messageTimestamp: number) =>
+                  emitDesktopDelivery({
+                    runId,
+                    sessionKey: route.sessionKey,
+                    channel: "signal",
+                    messageTimestamp,
+                  }),
+              }
+            : {}),
         });
       },
       onError: (err, info) => {
@@ -341,6 +358,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       dispatcher,
       replyOptions: {
         ...replyOptions,
+        onAgentRunStart: (runId) => {
+          desktopRunId = runId;
+        },
         disableBlockStreaming:
           typeof deps.blockStreaming === "boolean" ? !deps.blockStreaming : undefined,
         onModelSelected,

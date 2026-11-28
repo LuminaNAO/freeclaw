@@ -11,6 +11,7 @@ import type { SessionEntry } from "../../config/sessions.js";
 import type { TypingMode } from "../../config/types.js";
 import { logVerbose } from "../../globals.js";
 import { registerAgentRunContext } from "../../infra/agent-events.js";
+import { emitDesktopDelivery } from "../../infra/desktop-delivery-events.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { stripHeartbeatToken } from "../heartbeat.js";
@@ -73,7 +74,11 @@ export function createFollowupRunner(params: {
    * session's current dispatcher. This ensures replies go back to
    * where the message originated.
    */
-  const sendFollowupPayloads = async (payloads: ReplyPayload[], queued: FollowupRun) => {
+  const sendFollowupPayloads = async (
+    payloads: ReplyPayload[],
+    queued: FollowupRun,
+    runId?: string,
+  ) => {
     // Check if we should route to originating channel.
     const { originatingChannel, originatingTo } = queued;
     const shouldRouteToOriginating = isRoutableChannel(originatingChannel) && originatingTo;
@@ -107,6 +112,22 @@ export function createFollowupRunner(params: {
           threadId: queued.originatingThreadId,
           cfg: queued.run.config,
         });
+        // desktop-link §4 `delivered`: report the Signal timestamp of this run's reply.
+        if (
+          result.ok &&
+          runId &&
+          queued.run.sessionKey &&
+          originatingChannel === "signal" &&
+          result.messageId &&
+          /^\d+$/.test(result.messageId)
+        ) {
+          emitDesktopDelivery({
+            runId,
+            sessionKey: queued.run.sessionKey,
+            channel: "signal",
+            messageTimestamp: Number(result.messageId),
+          });
+        }
         if (!result.ok) {
           const errorMsg = result.error ?? "unknown error";
           logVerbose(`followup queue: route-reply failed: ${errorMsg}`);
@@ -360,7 +381,7 @@ export function createFollowupRunner(params: {
         }
       }
 
-      await sendFollowupPayloads(finalPayloads, queued);
+      await sendFollowupPayloads(finalPayloads, queued, runId);
     } finally {
       // Both signals are required for the typing controller to clean up.
       // The main inbound dispatch path calls markDispatchIdle() from the
