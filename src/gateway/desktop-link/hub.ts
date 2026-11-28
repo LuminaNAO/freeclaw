@@ -271,7 +271,9 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
     sendInitialStatus(sub: DesktopSubscriber, sessionKeys: string[]) {
       for (const key of sessionKeys) {
         if (wants(sub, key)) {
-          sub.send({ type: "status", ...deps.readStatus(key) });
+          const status = deps.readStatus(key);
+          lastStatus.set(normalizeKey(key), JSON.stringify(status));
+          sub.send({ type: "status", ...status });
         }
       }
     },
@@ -296,6 +298,15 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
     },
     handleAgentEvent,
     handleDelivery,
+    /**
+     * §4 status "on change": re-read every session a device has seen status for and send it
+     * only when something changed (queue depth, model/thinking switch, compactions, usage).
+     */
+    pollStatusChanges() {
+      for (const key of lastStatus.keys()) {
+        sendStatus(key, { onlyOnChange: true });
+      }
+    },
     /** Test/inspection: runs currently tracked. */
     trackedRuns: () => runs.size,
   };

@@ -37,6 +37,7 @@ const MAX_MESSAGE_BYTES = 64 * 1024;
 const AUTH_TIMEOUT_MS = 30_000;
 const MAX_SUBSCRIBE_KEYS = 256;
 const ROSTER_REFRESH_MS = 60_000;
+const STATUS_POLL_MS = 2_000;
 
 export type DesktopLinkServer = {
   port: number;
@@ -58,6 +59,8 @@ export type StartDesktopLinkParams = {
   listGroups?: () => Promise<unknown[]>;
   rosterWindowMs?: number;
   readStatus?: typeof readDesktopSessionStatus;
+  /** How often status is re-read to send changes (default 2 s). */
+  statusPollMs?: number;
   log?: { info: (msg: string) => void; warn: (msg: string) => void };
   now?: () => number;
 };
@@ -277,6 +280,12 @@ export async function startDesktopLinkServer(
     }
   }, ROSTER_REFRESH_MS);
   rosterTimer.unref?.();
+  const statusTimer = setInterval(() => {
+    if (hub.subscribers().length > 0) {
+      hub.pollStatusChanges();
+    }
+  }, params.statusPollMs ?? STATUS_POLL_MS);
+  statusTimer.unref?.();
 
   await new Promise<void>((resolve, reject) => {
     httpsServer.once("error", reject);
@@ -304,6 +313,7 @@ export async function startDesktopLinkServer(
       offAgent();
       offDelivery();
       clearInterval(rosterTimer);
+      clearInterval(statusTimer);
       for (const client of wss.clients) {
         client.terminate();
       }

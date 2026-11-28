@@ -125,6 +125,7 @@ let server: DesktopLinkServer | null = null;
 let clients: Client[] = [];
 let rosterGroups: unknown[];
 let nowMs: number;
+let queueDepth = 0;
 
 function statusFor(sessionKey: string): DesktopStatus {
   return {
@@ -134,7 +135,7 @@ function statusFor(sessionKey: string): DesktopStatus {
     contextUsed: 1200,
     contextLimit: 200000,
     compactions: 0,
-    queueDepth: 0,
+    queueDepth,
   };
 }
 
@@ -153,6 +154,7 @@ async function start(overrides?: { enabled?: boolean; rosterWindowMs?: number })
     listGroups: async () => [rosterGroups],
     rosterWindowMs: overrides?.rosterWindowMs,
     readStatus: statusFor,
+    statusPollMs: 50,
     now: () => nowMs,
   });
   if (server) {
@@ -253,6 +255,7 @@ function emitRun(
 beforeEach(() => {
   dir = makeTempDir("desktop-link-e2e-");
   nowMs = Date.now();
+  queueDepth = 0;
   rosterGroups = [
     { id: "groupab", isMember: true, members: [{ uuid: A.slice(5) }, { uuid: B.slice(5) }] },
     { id: "groupb", isMember: true, members: [{ uuid: B.slice(5) }] },
@@ -486,6 +489,25 @@ describe("desktop link listener (desktop-link §5)", () => {
     expect(wire).not.toContain("plain-secret-value-1234567890");
     expect(text).toContain("GITHUB_TOKEN=ghp_ab");
     expect((start_.args as { command: string }).command).toBe("cat .env");
+  });
+
+  it("status is sent on subscribe, on run start and end, and on change", async () => {
+    await start();
+    const { c } = await pairDevice(A);
+    await subscribe(c, [A_DM]);
+    await c.waitFor((m) => m.type === "status");
+    emitRun("run-s", A_DM);
+    await c.waitFor((m) => m.type === "run" && m.phase === "end");
+    const before = c.ofType("status").length;
+    expect(before).toBeGreaterThanOrEqual(3);
+    await settle();
+    // Nothing changed: no extra status.
+    expect(c.ofType("status")).toHaveLength(before);
+    queueDepth = 2;
+    const changed = await c.waitFor((m) => m.type === "status" && m.queueDepth === 2);
+    expect(changed.sessionKey).toBe(A_DM);
+    await settle();
+    expect(c.ofType("status")).toHaveLength(before + 1);
   });
 
   it("delivered matches the Signal send result", async () => {
