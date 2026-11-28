@@ -1,0 +1,28 @@
+import { z } from "zod";
+import { listDesktopLinkConfigIssues } from "./desktop-link.js";
+
+/** gateway.desktopLink (docs/design/desktop-link.md §1). Off by default. */
+export const GatewayDesktopLinkSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    bind: z.string().optional(),
+    port: z.number().int().positive().max(65535).optional(),
+    tls: z
+      .object({
+        certFile: z.string().optional(),
+        keyFile: z.string().optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    for (const issue of listDesktopLinkConfigIssues(value)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: issue.path.split("."),
+        message: issue.message,
+      });
+    }
+  })
+  .optional();

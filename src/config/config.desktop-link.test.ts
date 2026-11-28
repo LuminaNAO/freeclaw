@@ -1,0 +1,66 @@
+import { describe, expect, it } from "vitest";
+import {
+  isUnspecifiedAddress,
+  listDesktopLinkConfigIssues,
+  resolveDesktopLinkConfig,
+} from "./desktop-link.js";
+import { validateConfigObject } from "./validation.js";
+
+const TLS = { certFile: "/tmp/desktop-cert.pem", keyFile: "/tmp/desktop-key.pem" };
+
+describe("gateway.desktopLink config (desktop-link §1, §5)", () => {
+  it("is off by default: no config resolves to no listener", () => {
+    expect(resolveDesktopLinkConfig(undefined)).toBeNull();
+    expect(resolveDesktopLinkConfig({})).toBeNull();
+    expect(resolveDesktopLinkConfig({ bind: "10.0.0.2", port: 18800, tls: TLS })).toBeNull();
+    expect(validateConfigObject({}).ok).toBe(true);
+  });
+
+  it("refuses a bind of 0.0.0.0 and ::", () => {
+    for (const bind of ["0.0.0.0", "::", "[::]", "0:0:0:0:0:0:0:0", "::ffff:0.0.0.0"]) {
+      expect(isUnspecifiedAddress(bind), bind).toBe(true);
+      const issues = listDesktopLinkConfigIssues({ enabled: true, bind, port: 18800, tls: TLS });
+      expect(
+        issues.map((i) => i.path),
+        bind,
+      ).toContain("bind");
+      const res = validateConfigObject({
+        gateway: { desktopLink: { enabled: true, bind, port: 18800, tls: TLS } },
+      });
+      expect(res.ok, bind).toBe(false);
+    }
+  });
+
+  it("refuses a missing bind or a host name", () => {
+    expect(
+      listDesktopLinkConfigIssues({ enabled: true, port: 18800, tls: TLS }).map((i) => i.path),
+    ).toEqual(["bind"]);
+    expect(
+      listDesktopLinkConfigIssues({ enabled: true, bind: "localhost", port: 18800, tls: TLS }).map(
+        (i) => i.path,
+      ),
+    ).toEqual(["bind"]);
+  });
+
+  it("requires TLS (cert and key)", () => {
+    const issues = listDesktopLinkConfigIssues({ enabled: true, bind: "10.0.0.2", port: 18800 });
+    expect(issues.map((i) => i.path)).toEqual(["tls.certFile", "tls.keyFile"]);
+    const res = validateConfigObject({
+      gateway: { desktopLink: { enabled: true, bind: "10.0.0.2", port: 18800, tls: {} } },
+    });
+    expect(res.ok).toBe(false);
+  });
+
+  it("accepts an explicit address with TLS", () => {
+    const cfg = { enabled: true, bind: "10.0.0.2", port: 18800, tls: TLS };
+    expect(listDesktopLinkConfigIssues(cfg)).toEqual([]);
+    expect(resolveDesktopLinkConfig(cfg)).toEqual({
+      bind: "10.0.0.2",
+      port: 18800,
+      certFile: TLS.certFile,
+      keyFile: TLS.keyFile,
+    });
+    expect(validateConfigObject({ gateway: { desktopLink: cfg } }).ok).toBe(true);
+    expect(isUnspecifiedAddress("fd00::2")).toBe(false);
+  });
+});

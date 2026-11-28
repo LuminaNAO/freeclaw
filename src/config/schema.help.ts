@@ -104,6 +104,20 @@ export const FIELD_HELP: Record<string, string> = {
     "Explicit gateway-level tool denylist to block risky tools even if lower-level policies allow them. Use deny rules for emergency response and defense-in-depth hardening.",
   "gateway.channelHealthCheckMinutes":
     "Interval in minutes for automatic channel health probing and status updates. Use lower intervals for faster detection, or higher intervals to reduce periodic probe noise.",
+  "gateway.desktopLink":
+    "FreeClaw Desktop link: a separate TLS-only WebSocket listener (/desktop) that streams a paired human's own chats to their desktop app. Default: off; when off nothing listens.",
+  "gateway.desktopLink.enabled":
+    "Enables the desktop link listener. Default: false. Keep off unless a paired FreeClaw Desktop needs it.",
+  "gateway.desktopLink.bind":
+    "Explicit IP address for the desktop listener, for example the WireGuard address. 0.0.0.0 and :: are refused; use a private interface address.",
+  "gateway.desktopLink.port":
+    "TCP port for the desktop listener. Use a port separate from the main gateway port, which stays on loopback.",
+  "gateway.desktopLink.tls":
+    "TLS key pair for the desktop listener (required). A self-signed pair is fine; its SHA-256 fingerprint is pinned in the pairing block.",
+  "gateway.desktopLink.tls.certFile":
+    "PEM certificate path for the desktop listener. Keep it stable: a new certificate changes the pinned fingerprint and devices must pair again.",
+  "gateway.desktopLink.tls.keyFile":
+    "PEM private key path for the desktop listener. Keep this file permission-restricted (0600).",
   "gateway.tailscale":
     "Tailscale integration settings for Serve/Funnel exposure and lifecycle handling on gateway start/exit. Keep off unless your deployment intentionally relies on Tailscale ingress.",
   "gateway.tailscale.mode":
