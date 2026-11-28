@@ -17,7 +17,23 @@ describe("gateway.desktopLink config (desktop-link §1, §5)", () => {
   });
 
   it("refuses a bind of 0.0.0.0 and ::", () => {
-    for (const bind of ["0.0.0.0", "::", "[::]", "0:0:0:0:0:0:0:0", "::ffff:0.0.0.0"]) {
+    for (const bind of [
+      "0.0.0.0",
+      "::",
+      "[::]",
+      "0:0:0:0:0:0:0:0",
+      "::ffff:0.0.0.0",
+      // Other spellings of the same wildcard (audit): judged on bytes, not text.
+      "::0.0.0.0",
+      "::%lo",
+      "0::0%lo",
+      "::ffff:0:0",
+      "::ffff:0000:0000",
+      "0:0:0:0:0:ffff:0:0",
+      "0:0::0",
+      "[::0]",
+      "0:0:0:0:0:0:0.0.0.0",
+    ]) {
       expect(isUnspecifiedAddress(bind), bind).toBe(true);
       const issues = listDesktopLinkConfigIssues({ enabled: true, bind, port: 18800, tls: TLS });
       expect(
@@ -61,6 +77,17 @@ describe("gateway.desktopLink config (desktop-link §1, §5)", () => {
       keyFile: TLS.keyFile,
     });
     expect(validateConfigObject({ gateway: { desktopLink: cfg } }).ok).toBe(true);
-    expect(isUnspecifiedAddress("fd00::2")).toBe(false);
+    for (const ok of ["fd00::2", "::1", "::ffff:192.0.2.10", "2001:db8::1", "::2", "1::"]) {
+      expect(isUnspecifiedAddress(ok), ok).toBe(false);
+    }
+    // A zone id is never an explicit address, even on a link-local one.
+    expect(
+      listDesktopLinkConfigIssues({
+        enabled: true,
+        bind: "fe80::1%eth0",
+        port: 18800,
+        tls: TLS,
+      }).map((i) => i.path),
+    ).toEqual(["bind"]);
   });
 });

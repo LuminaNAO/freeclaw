@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
@@ -20,7 +21,11 @@ import { getDeterministicFreePortBlock } from "../../test-utils/ports.js";
 import { desktopLinkHandlers } from "../server-methods/desktop-link.js";
 import { desktopChallengePayload, type DesktopStatus } from "./protocol.js";
 import { setActiveDesktopLinkServer } from "./runtime.js";
-import { startDesktopLinkServer, type DesktopLinkServer } from "./server.js";
+import {
+  isExplicitBoundAddress,
+  startDesktopLinkServer,
+  type DesktopLinkServer,
+} from "./server.js";
 import { createDesktopLinkStore } from "./store.js";
 import { makeDeviceKeyPair, makeSelfSignedCert, makeTempDir } from "./test-helpers.js";
 
@@ -285,14 +290,47 @@ describe("desktop link listener (desktop-link §5)", () => {
     expect(await start({ enabled: false })).toBeNull();
   });
 
-  it("refuses 0.0.0.0 even if the schema were bypassed", async () => {
+  it("refuses 0.0.0.0 in every spelling even if the schema were bypassed", async () => {
     const tls = makeSelfSignedCert(dir);
-    const res = await startDesktopLinkServer({
-      config: {
-        gateway: { desktopLink: { enabled: true, bind: "0.0.0.0", port: 18800, tls } },
-      } as OpenClawConfig,
-    });
-    expect(res).toBeNull();
+    const port = await getDeterministicFreePortBlock({ offsets: [0] });
+    for (const bind of [
+      "0.0.0.0",
+      "::",
+      "::0.0.0.0",
+      "::%lo",
+      "0::0%lo",
+      "::ffff:0:0",
+      "::ffff:0000:0000",
+    ]) {
+      const res = await startDesktopLinkServer({
+        config: {
+          gateway: { desktopLink: { enabled: true, bind, port, tls } },
+        } as OpenClawConfig,
+      });
+      expect(res, bind).toBeNull();
+      // Nothing is listening on the port afterwards.
+      const free = await new Promise<boolean>((resolve) => {
+        const probe = net.createServer();
+        probe.once("error", () => resolve(false));
+        probe.listen(port, "127.0.0.1", () => probe.close(() => resolve(true)));
+      });
+      expect(free, bind).toBe(true);
+    }
+  });
+
+  it("the post-listen check refuses a socket that actually bound a wildcard", async () => {
+    for (const host of ["0.0.0.0", "::"]) {
+      const probe = net.createServer();
+      await new Promise<void>((resolve) => probe.listen(0, host, () => resolve()));
+      expect(isExplicitBoundAddress(probe.address()), host).toBe(false);
+      await new Promise<void>((resolve) => probe.close(() => resolve()));
+    }
+    const local = net.createServer();
+    await new Promise<void>((resolve) => local.listen(0, "127.0.0.1", () => resolve()));
+    expect(isExplicitBoundAddress(local.address())).toBe(true);
+    await new Promise<void>((resolve) => local.close(() => resolve()));
+    expect(isExplicitBoundAddress(null)).toBe(false);
+    expect(isExplicitBoundAddress("/tmp/sock")).toBe(false);
   });
 
   it("is TLS only and has no route but /desktop", async () => {

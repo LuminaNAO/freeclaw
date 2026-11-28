@@ -71,10 +71,21 @@ stream: `run`, `assistant`, `tool`, `status`, `delivered` (shapes in the design,
 stream message also carries `sessionKey`, and `tool` carries `toolCallId`). `revoked` is sent
 before a revoked device is closed.
 
+`delivered` is sent once per Signal message of the run's reply. A long reply split into chunks,
+or a block-streamed reply, gives several `delivered` for one `runId`, in send order; the last one
+is the final reply. Tool summaries never produce `delivered`.
+
 Errors are `{ type: "error", code, message }` followed by a close. Close codes: 4400 bad message,
 4401 auth failed / revoked, 4408 not authenticated within 30 s. Pair codes: `invalid-token`,
 `used-token`, `expired-token`, `invalid-device-key`; login: `invalid-hello`, `invalid-proof`.
 Frames are limited to 64 KiB from the app.
+
+## Bind
+
+`bind` is judged on the address bytes, not its spelling: every form of the wildcard (`0.0.0.0`,
+`::`, `::0.0.0.0`, `::ffff:0:0`, ...) is refused, and so is any address with a zone id
+(`%iface`). After listening, the gateway checks the address the socket actually bound and
+closes the listener if it is a wildcard.
 
 ## Scope
 

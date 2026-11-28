@@ -11,22 +11,97 @@ export type ResolvedDesktopLinkConfig = {
   keyFile: string;
 };
 
-/** True for 0.0.0.0, ::, and their mapped/expanded forms (all interfaces). */
+function parseIpv4Bytes(text: string): number[] | null {
+  if (!net.isIPv4(text)) {
+    return null;
+  }
+  const parts = text.split(".").map((part) => Number(part));
+  return parts.length === 4 && parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)
+    ? parts
+    : null;
+}
+
+/** Expand an IPv6 address (no zone id) to its 16 bytes; null when it is not one. */
+function parseIpv6Bytes(text: string): number[] | null {
+  if (!net.isIPv6(text) || text.includes("%")) {
+    return null;
+  }
+  let head = text;
+  const tailBytes: number[] = [];
+  // An embedded IPv4 tail (::ffff:1.2.3.4, ::1.2.3.4) is the last 4 bytes.
+  const lastColon = head.lastIndexOf(":");
+  const maybeV4 = head.slice(lastColon + 1);
+  if (maybeV4.includes(".")) {
+    const v4 = parseIpv4Bytes(maybeV4);
+    if (!v4) {
+      return null;
+    }
+    tailBytes.push(...v4);
+    head = head.slice(0, lastColon + 1);
+    if (head.endsWith("::")) {
+      // keep the "::" marker intact
+    } else {
+      head = head.slice(0, -1);
+    }
+  }
+  const groupsNeeded = 8 - tailBytes.length / 2;
+  const [left, right] = head.includes("::") ? head.split("::") : [head, undefined];
+  const leftGroups = left ? left.split(":") : [];
+  const rightGroups = right === undefined ? [] : right ? right.split(":") : [];
+  let groups: string[];
+  if (right === undefined) {
+    groups = leftGroups;
+  } else {
+    const fill = groupsNeeded - leftGroups.length - rightGroups.length;
+    if (fill < 1) {
+      return null;
+    }
+    groups = [...leftGroups, ...Array.from({ length: fill }, () => "0"), ...rightGroups];
+  }
+  if (groups.length !== groupsNeeded) {
+    return null;
+  }
+  const bytes: number[] = [];
+  for (const group of groups) {
+    if (!/^[0-9a-f]{1,4}$/i.test(group)) {
+      return null;
+    }
+    const value = Number.parseInt(group, 16);
+    bytes.push(value >> 8, value & 0xff);
+  }
+  return [...bytes, ...tailBytes];
+}
+
+/**
+ * True when binding `address` would listen on every interface, judged on the address bytes,
+ * not its spelling: 0.0.0.0, :: (any spelling, e.g. ::0.0.0.0 or 0:0::0), and the
+ * IPv4-mapped or IPv4-compatible forms of 0.0.0.0 (::ffff:0:0). A zone id (`%eth0`) is never
+ * an explicit address here, so it counts as unsafe too, as does anything that does not parse.
+ */
 export function isUnspecifiedAddress(address: string): boolean {
   const raw = address
     .trim()
     .replace(/^\[|\]$/g, "")
     .toLowerCase();
-  if (net.isIP(raw) === 4) {
-    return raw.split(".").every((part) => Number(part) === 0);
+  if (!raw || raw.includes("%")) {
+    return true;
   }
-  if (net.isIP(raw) === 6) {
-    if (raw.startsWith("::ffff:")) {
-      return isUnspecifiedAddress(raw.slice("::ffff:".length));
-    }
-    return raw.split(":").every((part) => part === "" || /^0+$/.test(part));
+  const v4 = parseIpv4Bytes(raw);
+  if (v4) {
+    return v4.every((b) => b === 0);
   }
-  return false;
+  const v6 = parseIpv6Bytes(raw);
+  if (!v6) {
+    return true;
+  }
+  if (v6.every((b) => b === 0)) {
+    return true;
+  }
+  const prefixZero = v6.slice(0, 10).every((b) => b === 0);
+  const embeddedV4Zero = v6.slice(12).every((b) => b === 0);
+  const mapped = prefixZero && v6[10] === 0xff && v6[11] === 0xff;
+  const compatible = prefixZero && v6[10] === 0 && v6[11] === 0;
+  return (mapped || compatible) && embeddedV4Zero;
 }
 
 /**
@@ -44,6 +119,11 @@ export function listDesktopLinkConfigIssues(
   const bind = typeof cfg.bind === "string" ? cfg.bind.trim() : "";
   if (!bind) {
     issues.push({ path: "bind", message: "desktopLink.bind must be an explicit IP address" });
+  } else if (bind.includes("%")) {
+    issues.push({
+      path: "bind",
+      message: "desktopLink.bind must not carry a zone id (%iface); use an explicit address",
+    });
   } else if (net.isIP(bind.replace(/^\[|\]$/g, "")) === 0) {
     issues.push({ path: "bind", message: "desktopLink.bind must be an IP address, not a name" });
   } else if (isUnspecifiedAddress(bind)) {

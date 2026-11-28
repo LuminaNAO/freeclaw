@@ -66,6 +66,14 @@ export type StartDesktopLinkParams = {
   now?: () => number;
 };
 
+/** §1: true only when a listening socket is bound to one explicit address (never a wildcard). */
+export function isExplicitBoundAddress(address: AddressInfo | string | null): boolean {
+  if (!address || typeof address !== "object" || typeof address.address !== "string") {
+    return false;
+  }
+  return !isUnspecifiedAddress(address.address);
+}
+
 type ConnState =
   | { phase: "new" }
   | { phase: "challenged"; deviceId: string; nonce: string }
@@ -297,6 +305,18 @@ export async function startDesktopLinkServer(
     });
   });
   const address = httpsServer.address() as AddressInfo;
+  // Defence in depth (§1 "never 0.0.0.0"): check what the socket actually bound, not the config.
+  if (!isExplicitBoundAddress(address)) {
+    offAgent();
+    offDelivery();
+    offRawTool();
+    clearInterval(rosterTimer);
+    clearInterval(statusTimer);
+    await new Promise<void>((resolve) => httpsServer.close(() => resolve()));
+    throw new Error(
+      `desktop link: refusing a wildcard listener (bound ${address?.address ?? "unknown"})`,
+    );
+  }
   log?.info(`desktop link listening on wss://${resolved.bind}:${address.port}${DESKTOP_LINK_PATH}`);
 
   return {
