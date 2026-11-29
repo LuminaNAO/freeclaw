@@ -74,3 +74,31 @@ gateway streams, per allowed session:
 - Every stream type arrives, tool results are complete, and secrets are redacted.
 - `delivered` matches the Signal send result.
 - Revoke drops a live connection.
+
+## 6. Agent canvas (operator, 29 Nov; FreeClaw Desktop M4)
+
+- **New agent tool `desktop_canvas`:** `{ action: "show" | "clear", title?, path? | markdown? | table? }`.
+  - `path`: a file in the agent's workspace or its media directory (resolved and confined there; a path outside is
+    refused). The kind is taken from the mime type: image, pdf, text or markdown, csv as a table, anything else a
+    file.
+  - `markdown`: text up to 200 kB.
+  - `table`: `{ columns: [..], rows: [[..]] }`, up to 5,000 rows.
+  - Only sessions with at least one paired desktop subscribed get it. Otherwise the tool returns "no FreeClaw
+    Desktop is connected for this chat" and does nothing.
+  - Max file size 50 MB.
+- **Event:** `canvas`: `{ sessionKey, op: show|clear, item: { id, kind, title, name, mime, size, sha256, text?,
+table? } }`, sent to the subscribed devices of that session's human (the section 3 scope).
+- **Blobs:** `GET /desktop/blob/<sha256>` on the same TLS listener, authorised by the device (signed challenge or the
+  connection's session token). It serves only blobs announced to that device. Blobs are kept 24 h, then removed.
+- **Back from the human:** `{ type: "upload", sessionKey, name, mime, size, data: <base64> }` (max 50 MB), only for
+  a session in that device's scope. It is saved to the session's media inbox and attached to the next turn of that
+  session as a normal inbound attachment, noted "from FreeClaw Desktop". Each upload is recorded in the session
+  transcript.
+- **Tests:**
+  - the tool is refused without a connected desktop;
+  - path confinement;
+  - each kind maps right;
+  - a blob is served only to its device and expires;
+  - an upload outside scope is refused, an oversize one is refused;
+  - an upload arrives on the next turn;
+  - another person's device never gets the event.
