@@ -170,6 +170,14 @@ const CORE_TOOL_DEFINITIONS: CoreToolDefinition[] = [
     includeInOpenClawGroup: true,
   },
   {
+    id: "desktop_canvas",
+    label: "desktop_canvas",
+    description: "Show a file, markdown or a table on the chat's FreeClaw Desktop canvas",
+    sectionId: "ui",
+    profiles: ["minimal", "coding", "messaging"],
+    includeInOpenClawGroup: true,
+  },
+  {
     id: "subagents",
     label: "subagents",
     description: "Manage sub-agents",

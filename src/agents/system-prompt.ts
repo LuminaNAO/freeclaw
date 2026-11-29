@@ -344,6 +344,8 @@ export function buildAgentSystemPrompt(params: {
     image: "Analyze an image with the configured image model",
     desktop_pair:
       "Pair the sender's FreeClaw Desktop (Signal DM only); send the returned block back as one ```freeclaw-pair fenced block",
+    desktop_canvas:
+      "Show a file, markdown or a table on this chat's FreeClaw Desktop canvas (only when a desktop is connected)",
   };
 
   const toolOrder = [

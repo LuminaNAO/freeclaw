@@ -11,6 +11,10 @@ import { createBrowserTool } from "./tools/browser-tool.js";
 import { createCanvasTool } from "./tools/canvas-tool.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { createCronTool } from "./tools/cron-tool.js";
+import {
+  createDesktopCanvasTool,
+  shouldOfferDesktopCanvasTool,
+} from "./tools/desktop-canvas-tool.js";
 import { createDesktopPairTool, shouldOfferDesktopPairTool } from "./tools/desktop-pair-tool.js";
 import { createGatewayTool } from "./tools/gateway-tool.js";
 import { createImageTool } from "./tools/image-tool.js";
@@ -156,6 +160,16 @@ export function createOpenClawTools(
   const desktopPairTool = shouldOfferDesktopPairTool(desktopPairOptions)
     ? createDesktopPairTool(desktopPairOptions)
     : null;
+  // desktop-link §6: `desktop_canvas` is offered in Signal DM and group sessions when the link
+  // is enabled; it refuses at run time unless a FreeClaw Desktop is connected for the chat.
+  const desktopCanvasOptions = {
+    config: options?.config,
+    agentSessionKey: options?.agentSessionKey,
+    workspaceDir: options?.sandboxRoot ?? workspaceDir,
+  };
+  const desktopCanvasTool = shouldOfferDesktopCanvasTool(desktopCanvasOptions)
+    ? createDesktopCanvasTool(desktopCanvasOptions)
+    : null;
   const tools: AnyAgentTool[] = [
     createBrowserTool({
       sandboxBridgeUrl: options?.sandboxBrowserBridgeUrl,
@@ -236,6 +250,7 @@ export function createOpenClawTools(
       senderIsOwner: options?.senderIsOwner,
     }),
     ...(desktopPairTool ? [desktopPairTool] : []),
+    ...(desktopCanvasTool ? [desktopCanvasTool] : []),
     ...(webSearchTool ? [webSearchTool] : []),
     ...(webFetchTool ? [webFetchTool] : []),
     ...(imageTool ? [imageTool] : []),
