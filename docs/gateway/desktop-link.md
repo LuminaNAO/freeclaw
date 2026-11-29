@@ -111,9 +111,10 @@ The `desktop_canvas` tool (offered in Signal DM and group sessions while the lin
 shows a file, markdown or a table next to the chat:
 `{ action: "show" | "clear", title?, path? | markdown? | table? }`.
 
-- `path` is read only from the agent's workspace (the sandbox workspace when sandboxed) or the
-  media directory; relative paths are taken from the workspace. `..`, `~`, symlinks and hard
-  links are refused. Max 50 MB. The kind follows the detected mime type: `image`, `pdf`, `text`,
+- `path` is read only from the agent's workspace or the media directory; relative paths are
+  taken from the workspace. In a sandboxed session the sandbox workspace is the only root (its
+  staged media is `media/inbound/` inside it); the host media directory is never readable.
+  `..`, `~`, symlinks and hard links are refused. Max 50 MB. The kind follows the detected mime type: `image`, `pdf`, `text`,
   `markdown`, `table` (CSV) or `file`. Text, markdown and CSV files up to 200 kB also carry
   `text` or `table` inline.
 - `markdown` up to 200 kB; `table` is `{ columns, rows }` with at most 5,000 rows.

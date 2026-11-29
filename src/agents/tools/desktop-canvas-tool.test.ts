@@ -128,6 +128,48 @@ describe("desktop_canvas tool (desktop-link §6)", () => {
     );
   });
 
+  it("sandboxed: only the sandbox root (and its staged media); never the host media directory", async () => {
+    const sandbox = path.join(dir, "sandbox");
+    fs.mkdirSync(path.join(sandbox, "media", "inbound"), { recursive: true });
+    fs.writeFileSync(path.join(sandbox, "media", "inbound", "x.png"), "png");
+    fs.writeFileSync(path.join(sandbox, "own.txt"), "own");
+    fs.mkdirSync(path.join(media, "inbound", "desktop", "u1"), { recursive: true });
+    fs.writeFileSync(path.join(media, "inbound", "other.txt"), "other person");
+    fs.writeFileSync(path.join(media, "inbound", "desktop", "u1", "up.txt"), "upload");
+    fs.writeFileSync(path.join(workspace, "host.txt"), "host workspace");
+    const sandboxed = createDesktopCanvasTool({
+      config: cfg,
+      agentSessionKey: A_DM,
+      workspaceDir: workspace,
+      sandboxRoot: sandbox,
+      mediaDir: media,
+      hasAudience: () => true,
+      publish: async (p) => {
+        published.push(p);
+        return { devices: 1 };
+      },
+    });
+    const show = async (p: string) =>
+      (await sandboxed.execute("call", { action: "show", path: p })).details as Record<
+        string,
+        unknown
+      >;
+    expect(await show(path.join(sandbox, "media", "inbound", "x.png"))).toMatchObject({
+      status: "ok",
+    });
+    expect(await show("media/inbound/x.png")).toMatchObject({ status: "ok" });
+    expect(await show("own.txt")).toMatchObject({ status: "ok" });
+    for (const bad of [
+      path.join(media, "inbound", "other.txt"),
+      path.join(media, "inbound", "desktop", "u1", "up.txt"),
+      path.join(workspace, "host.txt"),
+      "../media/inbound/other.txt",
+    ]) {
+      await expect(show(bad), bad).rejects.toThrow(/workspace or media/);
+    }
+    expect(published).toHaveLength(3);
+  });
+
   it("each kind maps right", async () => {
     const files: Array<[string, Buffer | string, string, string]> = [
       ["a.png", Buffer.from("89504e470d0a1a0a0000000d49484452", "hex"), "image", "image/png"],

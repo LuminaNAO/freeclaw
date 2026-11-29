@@ -47,8 +47,13 @@ type Publisher = (params: PublishCanvasParams) => Promise<{ devices: number }>;
 export type DesktopCanvasToolOptions = {
   config?: OpenClawConfig;
   agentSessionKey?: string;
-  /** The agent's workspace (the sandbox workspace when sandboxed). */
+  /** The agent's workspace (unsandboxed sessions). */
   workspaceDir?: string;
+  /**
+   * The sandbox workspace of a sandboxed session. When set it is the only root: the host media
+   * directory is never readable (the sandbox's media is its staged copy, `<root>/media`).
+   */
+  sandboxRoot?: string;
   /** Injectable for tests. */
   mediaDir?: string;
   publish?: Publisher;
@@ -209,7 +214,9 @@ export function createDesktopCanvasTool(opts: DesktopCanvasToolOptions): AnyAgen
       let item: Omit<DesktopCanvasItem, "sha256" | "size">;
       let blob: Buffer;
       if (typeof params.path === "string") {
-        const roots = [opts.workspaceDir ?? "", opts.mediaDir ?? getMediaDir()];
+        const roots = opts.sandboxRoot
+          ? [opts.sandboxRoot]
+          : [opts.workspaceDir ?? "", opts.mediaDir ?? getMediaDir()];
         ({ item, blob } = await buildFileItem(params.path, title, roots));
       } else if (params.markdown !== undefined) {
         if (typeof params.markdown !== "string") {

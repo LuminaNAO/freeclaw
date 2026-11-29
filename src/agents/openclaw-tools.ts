@@ -165,7 +165,9 @@ export function createOpenClawTools(
   const desktopCanvasOptions = {
     config: options?.config,
     agentSessionKey: options?.agentSessionKey,
-    workspaceDir: options?.sandboxRoot ?? workspaceDir,
+    workspaceDir,
+    // Sandboxed: the sandbox root is the only readable root (no host media directory).
+    sandboxRoot: options?.sandboxRoot,
   };
   const desktopCanvasTool = shouldOfferDesktopCanvasTool(desktopCanvasOptions)
     ? createDesktopCanvasTool(desktopCanvasOptions)
