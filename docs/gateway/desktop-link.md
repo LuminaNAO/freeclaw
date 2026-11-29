@@ -153,6 +153,38 @@ the next message. Answers: `uploaded { sessionKey, name, mime, size, sha256 }` o
 `upload-refused { sessionKey, code, message }` with `out-of-scope`, `too-large`,
 `invalid-upload` or `no-session`.
 
+## Agent desk
+
+The `desktop_desk` tool (offered where `desktop_canvas` is) shows the agent's
+agentdesk web viewer next to the chat:
+`{ action: "show" | "close", url?, reason? }`. The agent calls `show` with the link
+`agentdesk open` printed, and `close` after `agentdesk close`.
+
+- The link must be `http` or `https`, its host an IP literal equal to `desktopLink.bind` or an
+  entry of `desktopLink.deskHosts`, and its port an agentdesk web port: in the block
+  `desktopLink.deskPorts` (default `[40830, 40839]`, agentdesk's `portRange`), desk k uses
+  `low + 2k` for VNC and `low + 2k + 1` for the web viewer, so only the odd offsets are accepted.
+  Host names, credentials in the link, other schemes, default ports and VNC ports are refused.
+  A `close` may name its link; the same rules apply.
+- Without a subscribed device for that chat the tool returns "no FreeClaw Desktop is connected
+  for this chat" and sends nothing.
+
+```json5
+{
+  gateway: {
+    desktopLink: {
+      // ...
+      deskHosts: ["192.0.2.11"], // optional: other addresses of this host agentdesk binds to
+      deskPorts: [40830, 40839], // optional: the agentdesk port block (VNC + web pairs)
+    },
+  },
+}
+```
+
+Event: `desk { sessionKey, op: "open" | "close", url, reason, at }` (`url` is the normalized link,
+or null on a close without one; `reason` null when not given; `at` in Unix milliseconds), sent
+only to the subscribed devices that may see that session.
+
 ## Devices
 
 ```bash
