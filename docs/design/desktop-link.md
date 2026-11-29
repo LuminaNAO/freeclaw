@@ -102,3 +102,14 @@ table? } }`, sent to the subscribed devices of that session's human (the section
   - an upload outside scope is refused, an oversize one is refused;
   - an upload arrives on the next turn;
   - another person's device never gets the event.
+
+## 7. Agent desk on the desktop (operator, 29 Nov; FreeClaw Desktop M4b)
+
+- **New agent tool `desktop_desk`:** `{ action: "show" | "close", url?, reason? }`. The agent calls it after
+  `agentdesk open` with the printed web viewer link, and after `agentdesk close`.
+  - The URL must be http(s) on this gateway host's desktop-link bind address (or an address in
+    `gateway.desktopLink.deskHosts`), with a port in the agentdesk web range. Anything else is refused.
+  - Only for sessions with a subscribed paired desktop, as `desktop_canvas`.
+- **Event:** `desk`: `{ sessionKey, op: open|close, url, reason, at }`, sent to the subscribed devices in scope
+  (section 3).
+- **Tests:** refused without a desktop; URL host and port rules; open and close events reach only in-scope devices.
