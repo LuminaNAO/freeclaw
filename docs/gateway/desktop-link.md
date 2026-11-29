@@ -64,9 +64,10 @@ App to gateway:
 | `{ type: "prove", signature }`                              | after `challenge`: ed25519 signature (base64url) over the UTF-8 bytes of `"freeclaw-desktop-link/v1\n" + nonce` |
 | `{ type: "subscribe", sessions: [<key>...] \| "all-mine" }` | after `paired` or `ready`; may be sent again to replace the subscription                                        |
 | `{ type: "ping" }`                                          | any time; answered with `{ type: "pong" }`                                                                      |
+| `{ type: "upload", sessionKey, name, mime, size, data }`    | after `paired` or `ready`; a file for a session in scope (see Agent canvas)                                     |
 
-Gateway to app: `paired { agent, signalId, deviceId }`, `challenge { nonce }`,
-`ready { agent, signalId, deviceId, v }`, `subscribed { mode, sessions, refused }`, then the
+Gateway to app: `paired { agent, signalId, deviceId, sessionToken }`, `challenge { nonce }`,
+`ready { agent, signalId, deviceId, v, sessionToken }`, `subscribed { mode, sessions, refused }`, then the
 stream: `run`, `assistant`, `tool`, `status`, `delivered` (shapes in the design, section 4; each
 stream message also carries `sessionKey`, and `tool` carries `toolCallId`). `revoked` is sent
 before a revoked device is closed.
@@ -78,7 +79,8 @@ is the final reply. Tool summaries never produce `delivered`.
 Errors are `{ type: "error", code, message }` followed by a close. Close codes: 4400 bad message,
 4401 auth failed / revoked, 4408 not authenticated within 30 s. Pair codes: `invalid-token`,
 `used-token`, `expired-token`, `invalid-device-key`; login: `invalid-hello`, `invalid-proof`.
-Frames are limited to 64 KiB from the app.
+Frames are limited to 64 KiB from the app; after authentication an `upload` frame may be as large
+as one maximum upload (50 MB as base64 plus a little JSON). Larger frames close with 1009.
 
 ## Bind
 
@@ -102,6 +104,53 @@ heartbeats, sub-agents, ACP, swarms or threads. Subscribing to a key outside sco
 Before sending, every string goes through the gateway's secret redaction patterns
 (`logging.redactPatterns`, or the defaults), always on for this link, and values of
 secret-named fields (`token`, `apiKey`, `password`, ...) are masked.
+
+## Agent canvas
+
+The `desktop_canvas` tool (offered in Signal DM and group sessions while the link is enabled)
+shows a file, markdown or a table next to the chat:
+`{ action: "show" | "clear", title?, path? | markdown? | table? }`.
+
+- `path` is read only from the agent's workspace (the sandbox workspace when sandboxed) or the
+  media directory; relative paths are taken from the workspace. `..`, `~`, symlinks and hard
+  links are refused. Max 50 MB. The kind follows the detected mime type: `image`, `pdf`, `text`,
+  `markdown`, `table` (CSV) or `file`. Text, markdown and CSV files up to 200 kB also carry
+  `text` or `table` inline.
+- `markdown` up to 200 kB; `table` is `{ columns, rows }` with at most 5,000 rows.
+- Without a subscribed device for that chat the tool returns "no FreeClaw Desktop is connected
+  for this chat" and reads nothing.
+
+Event: `canvas { sessionKey, op: "show" | "clear", item? }` with
+`item { id, kind, title, name, mime, size, sha256, text?, table? }` (no `item` for `clear`), sent
+only to the subscribed devices that may see that session.
+
+### Blobs
+
+`GET /desktop/blob/<sha256>` on the same listener returns the item's bytes, only to a device the
+blob was announced to (with the `canvas` event), and only for 24 h after its last announcement.
+Unknown, expired and not-yours all answer 404. Authorise with either:
+
+- `Authorization: Bearer <sessionToken>` from `paired` / `ready`; the token is valid while that
+  WebSocket connection is open, or
+- a signed challenge: a request without auth gets `401` with
+  `WWW-Authenticate: FreeClawDesktop nonce="<nonce>"` (single use, 60 s). Send the headers
+  `X-Desktop-Device: <deviceId>`, `X-Desktop-Nonce: <nonce>` and
+  `X-Desktop-Signature: <base64url ed25519 signature>` over the UTF-8 bytes of
+  `"freeclaw-desktop-link/v1\nblob\n" + sha256 + "\n" + nonce`.
+
+Blobs live in `<state>/desktop/blobs/` (0600) and are swept hourly. Revoking a device removes
+its grants.
+
+### Uploads
+
+`{ type: "upload", sessionKey, name, mime, size, data: <base64> }`, at most 50 MB, only for a
+session in the device's scope that already has a transcript. The file is saved under
+`<state>/media/inbound/desktop/`, recorded in the session transcript (a
+`freeclaw-desktop-upload` custom entry), and attached to that session's next turn as a normal
+inbound attachment with the note `[from FreeClaw Desktop: ...]`. Heartbeat turns leave it for
+the next message. Answers: `uploaded { sessionKey, name, mime, size, sha256 }` or
+`upload-refused { sessionKey, code, message }` with `out-of-scope`, `too-large`,
+`invalid-upload` or `no-session`.
 
 ## Devices
 
