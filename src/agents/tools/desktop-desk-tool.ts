@@ -29,7 +29,7 @@ export type DesktopDeskToolOptions = {
   agentSessionKey?: string;
   /** Injectable for tests. */
   publish?: Publisher;
-  hasAudience?: (sessionKey: string) => boolean;
+  hasAudience?: (sessionKey: string) => boolean | Promise<boolean>;
 };
 
 function notConnected() {
@@ -57,8 +57,15 @@ export function createDesktopDeskTool(opts: DesktopDeskToolOptions): AnyAgentToo
     });
   const hasAudience =
     opts.hasAudience ??
-    ((sessionKey: string) =>
-      (getActiveDesktopLinkServer()?.hub.audienceDevices(sessionKey).length ?? 0) > 0);
+    (async (sessionKey: string) => {
+      const server = getActiveDesktopLinkServer();
+      if (!server) {
+        return false;
+      }
+      // Group scope comes from the roster cache: refresh it when stale before counting.
+      await server.rosters.refreshIfStale();
+      return server.hub.audienceDevices(sessionKey).length > 0;
+    });
 
   return {
     label: "Desktop desk",
@@ -73,7 +80,7 @@ export function createDesktopDeskTool(opts: DesktopDeskToolOptions): AnyAgentToo
         return notConnected();
       }
       const sessionKey = (opts.agentSessionKey ?? "").trim().toLowerCase();
-      if (!parseDesktopSessionTarget(sessionKey) || !hasAudience(sessionKey)) {
+      if (!parseDesktopSessionTarget(sessionKey) || !(await hasAudience(sessionKey))) {
         return notConnected();
       }
       const action = params.action;
