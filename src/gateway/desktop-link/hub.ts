@@ -2,7 +2,12 @@ import type { AgentEventPayload } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-events.js";
 import type { DesktopDeliveryEvent } from "../../infra/desktop-delivery-events.js";
 import type { RawToolPayload } from "../../infra/tool-raw-events.js";
-import type { DesktopServerMessage, DesktopStatus, DesktopToolMessage } from "./protocol.js";
+import type {
+  DesktopCanvasMessage,
+  DesktopServerMessage,
+  DesktopStatus,
+  DesktopToolMessage,
+} from "./protocol.js";
 import { redactDesktopValue } from "./redact.js";
 import { isDesktopSessionAllowed, type GroupRosterLookup } from "./scope.js";
 
@@ -291,6 +296,39 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
   };
 
   return {
+    /**
+     * §6: device ids of the connected, subscribed devices that may see `sessionKey` (the
+     * section 3 scope). Empty when no FreeClaw Desktop is connected for that chat.
+     */
+    audienceDevices(sessionKey: string): string[] {
+      const ids = new Set<string>();
+      for (const sub of subscribers) {
+        if (wants(sub, sessionKey)) {
+          ids.add(sub.deviceId);
+        }
+      }
+      return [...ids];
+    },
+    /**
+     * §6 `canvas`: send to the subscribed devices of that session's human, limited to
+     * `deviceIds` (the devices its blob was announced to). Returns how many got it.
+     */
+    sendCanvas(msg: DesktopCanvasMessage, deviceIds: readonly string[]): number {
+      const allowed = new Set(deviceIds);
+      let sent = 0;
+      for (const sub of subscribers) {
+        if (!allowed.has(sub.deviceId) || !wants(sub, msg.sessionKey)) {
+          continue;
+        }
+        try {
+          sub.send(msg);
+          sent += 1;
+        } catch {
+          /* a broken socket never affects the others */
+        }
+      }
+      return sent;
+    },
     add(sub: DesktopSubscriber) {
       subscribers.add(sub);
       return () => subscribers.delete(sub);

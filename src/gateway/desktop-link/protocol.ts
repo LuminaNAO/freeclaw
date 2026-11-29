@@ -1,5 +1,7 @@
+import type { DesktopCanvasItem } from "./canvas.js";
+
 /**
- * docs/design/desktop-link.md §2 and §4: the plain-JSON messages on `/desktop`.
+ * docs/design/desktop-link.md §2, §4 and §6: the plain-JSON messages on `/desktop`.
  * The challenge signature covers DESKTOP_CHALLENGE_PREFIX + nonce (UTF-8), see docs/gateway/desktop-link.md.
  */
 export const DESKTOP_PROTOCOL_VERSION = 1;
@@ -7,6 +9,15 @@ export const DESKTOP_CHALLENGE_PREFIX = "freeclaw-desktop-link/v1\n";
 
 export function desktopChallengePayload(nonce: string): string {
   return `${DESKTOP_CHALLENGE_PREFIX}${nonce}`;
+}
+
+/**
+ * §6 blob route, signed-challenge variant: the device signs
+ * DESKTOP_CHALLENGE_PREFIX + "blob\n" + sha256 + "\n" + nonce (UTF-8). The "blob" line keeps
+ * these signatures apart from login signatures; the sha256 binds one signature to one blob.
+ */
+export function desktopBlobChallengePayload(nonce: string, sha256: string): string {
+  return `${DESKTOP_CHALLENGE_PREFIX}blob\n${sha256}\n${nonce}`;
 }
 
 export type DesktopRunMessage = {
@@ -62,10 +73,25 @@ export type DesktopDeliveredMessage = {
   messageTimestamp: number;
 };
 
+/** §6 `canvas`: `item` is omitted for `clear` (the whole canvas of the session is cleared). */
+export type DesktopCanvasMessage = {
+  type: "canvas";
+  sessionKey: string;
+  op: "show" | "clear";
+  item?: DesktopCanvasItem;
+};
+
 export type DesktopServerMessage =
-  | { type: "paired"; agent: string; signalId: string; deviceId: string }
+  | { type: "paired"; agent: string; signalId: string; deviceId: string; sessionToken: string }
   | { type: "challenge"; nonce: string }
-  | { type: "ready"; agent: string; signalId: string; deviceId: string; v: number }
+  | {
+      type: "ready";
+      agent: string;
+      signalId: string;
+      deviceId: string;
+      v: number;
+      sessionToken: string;
+    }
   | { type: "subscribed"; mode: "list" | "all-mine"; sessions: string[]; refused: string[] }
   | { type: "revoked" }
   | { type: "error"; code: string; message: string }
@@ -73,4 +99,14 @@ export type DesktopServerMessage =
   | DesktopAssistantMessage
   | DesktopToolMessage
   | DesktopStatusMessage
-  | DesktopDeliveredMessage;
+  | DesktopDeliveredMessage
+  | DesktopCanvasMessage
+  | {
+      type: "uploaded";
+      sessionKey: string;
+      name: string;
+      mime: string;
+      size: number;
+      sha256: string;
+    }
+  | { type: "upload-refused"; sessionKey: string | null; code: string; message: string };

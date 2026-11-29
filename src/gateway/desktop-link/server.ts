@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -13,8 +14,11 @@ import { onDesktopDelivery } from "../../infra/desktop-delivery-events.js";
 import { onRawToolPayload } from "../../infra/tool-raw-events.js";
 import { rawDataToString } from "../../infra/ws.js";
 import { resolveAssistantIdentity } from "../assistant-identity.js";
+import { createDesktopBlobStore, type DesktopBlobStore, isDesktopBlobId } from "./blobs.js";
+import type { DesktopCanvasItem } from "./canvas.js";
 import { createDesktopLinkHub, type DesktopLinkHub, type DesktopSubscriber } from "./hub.js";
 import {
+  desktopBlobChallengePayload,
   desktopChallengePayload,
   DESKTOP_PROTOCOL_VERSION,
   type DesktopServerMessage,
@@ -28,9 +32,17 @@ import { parseDesktopSessionTarget } from "./scope.js";
 import { readDesktopSessionStatus } from "./session-status.js";
 import { createDesktopLinkStore, type DesktopLinkStore, verifyDesktopSignature } from "./store.js";
 import { loadDesktopLinkTls } from "./tls.js";
+import {
+  acceptDesktopUpload,
+  DESKTOP_UPLOAD_MAX_BYTES,
+  DesktopUploadError,
+  desktopUploadFrameLimit,
+  parseDesktopUploadMessage,
+} from "./uploads.js";
 
 /**
- * docs/design/desktop-link.md §1-§4: the separate TLS WebSocket listener `/desktop`.
+ * docs/design/desktop-link.md §1-§4 and §6: the separate TLS WebSocket listener `/desktop`, and
+ * on the same listener `GET /desktop/blob/<sha256>` for canvas files.
  * Started only when `gateway.desktopLink.enabled` is true and the config is valid.
  */
 
@@ -39,6 +51,10 @@ const AUTH_TIMEOUT_MS = 30_000;
 const MAX_SUBSCRIBE_KEYS = 256;
 const ROSTER_REFRESH_MS = 60_000;
 const STATUS_POLL_MS = 2_000;
+const BLOB_ROUTE_PREFIX = `${DESKTOP_LINK_PATH}/blob/`;
+const BLOB_NONCE_TTL_MS = 60_000;
+const MAX_BLOB_NONCES = 1024;
+const BLOB_SWEEP_MS = 60 * 60_000;
 
 export type DesktopLinkServer = {
   port: number;
@@ -47,10 +63,26 @@ export type DesktopLinkServer = {
   hub: DesktopLinkHub;
   rosters: DesktopRosterCache;
   store: DesktopLinkStore;
+  blobs: DesktopBlobStore;
   /** §2 revoke: remove the device and drop its live connections. */
   revokeDevice: (deviceId: string) => Promise<{ removed: boolean; dropped: number }>;
+  /**
+   * §6: send a canvas item (or a clear) to the subscribed devices that may see `sessionKey`.
+   * The item's blob is stored and announced to exactly those devices first. Returns the number
+   * of devices reached; 0 means nothing was stored or sent.
+   */
+  publishCanvas: (params: PublishCanvasParams) => Promise<{ devices: number }>;
   close: () => Promise<void>;
 };
+
+export type PublishCanvasParams =
+  | {
+      sessionKey: string;
+      op: "show";
+      item: Omit<DesktopCanvasItem, "sha256" | "size">;
+      blob: Buffer;
+    }
+  | { sessionKey: string; op: "clear" };
 
 export type StartDesktopLinkParams = {
   config: OpenClawConfig;
@@ -64,6 +96,12 @@ export type StartDesktopLinkParams = {
   statusPollMs?: number;
   log?: { info: (msg: string) => void; warn: (msg: string) => void };
   now?: () => number;
+  /** Injectable blob store (tests); defaults to `<state>/desktop/blobs`. */
+  blobs?: DesktopBlobStore;
+  /** Max upload size (default 50 MB; tests lower it). */
+  maxUploadBytes?: number;
+  /** Session store override for upload transcript records (tests). */
+  sessionStorePath?: string;
 };
 
 /** §1: true only when a listening socket is bound to one explicit address (never a wildcard). */
@@ -77,11 +115,26 @@ export function isExplicitBoundAddress(address: AddressInfo | string | null): bo
 type ConnState =
   | { phase: "new" }
   | { phase: "challenged"; deviceId: string; nonce: string }
-  | { phase: "ready"; sub: DesktopSubscriber };
+  | { phase: "ready"; sub: DesktopSubscriber; sessionToken: string };
 
 function send(ws: WebSocket, msg: DesktopServerMessage) {
   if (ws.readyState === ws.OPEN) {
     ws.send(JSON.stringify(msg));
+  }
+}
+
+/**
+ * Raise one socket's incoming frame limit. ws has no public per-socket option; it keeps the
+ * limit on the socket's receiver. If a ws upgrade changes that, this does nothing and uploads
+ * over 64 kB fail closed (1009), which the upload tests catch.
+ */
+function setReceiverMaxPayload(ws: WebSocket, bytes: number) {
+  // oxlint-disable-next-line no-underscore-dangle
+  const receiver = (ws as unknown as { _receiver?: { _maxPayload?: unknown } })._receiver;
+  // oxlint-disable-next-line no-underscore-dangle
+  if (receiver && typeof receiver._maxPayload === "number") {
+    // oxlint-disable-next-line no-underscore-dangle
+    receiver._maxPayload = bytes;
   }
 }
 
@@ -118,11 +171,127 @@ export async function startDesktopLinkServer(
     now: params.now,
   });
   const agentName = () => resolveAssistantIdentity({ cfg: getConfig() }).name;
+  const now = params.now ?? (() => Date.now());
+  const blobs = params.blobs ?? createDesktopBlobStore();
+  const maxUploadBytes = params.maxUploadBytes ?? DESKTOP_UPLOAD_MAX_BYTES;
+  const uploadFrameLimit = desktopUploadFrameLimit(maxUploadBytes);
+  // §6: a connection's session token, valid while that connection is open and authenticated.
+  // Keyed by sha256 of the token so a lookup never compares secrets directly.
+  const sessionTokens = new Map<string, { deviceId: string }>();
+  const tokenKey = (token: string) => crypto.createHash("sha256").update(token).digest("hex");
+  // §6: single-use nonces for the signed-challenge variant of the blob route.
+  const blobNonces = new Map<string, number>();
 
-  const httpsServer = https.createServer({ cert: tls.cert, key: tls.key }, (_req, res) => {
-    // There is no other route on this listener.
-    res.writeHead(404, { "content-type": "text/plain" });
-    res.end("not found");
+  const issueBlobNonce = () => {
+    const at = now();
+    for (const [nonce, exp] of blobNonces) {
+      if (exp <= at || blobNonces.size >= MAX_BLOB_NONCES) {
+        blobNonces.delete(nonce);
+      }
+    }
+    const nonce = crypto.randomBytes(32).toString("base64url");
+    blobNonces.set(nonce, at + BLOB_NONCE_TTL_MS);
+    return nonce;
+  };
+
+  /** The device a blob request is authorised as, or null. */
+  const authoriseBlobRequest = async (
+    req: IncomingMessage,
+    sha256: string,
+  ): Promise<string | null> => {
+    const auth = req.headers.authorization ?? "";
+    const bearer = /^Bearer ([A-Za-z0-9_-]{16,128})$/.exec(auth);
+    if (bearer) {
+      return sessionTokens.get(tokenKey(bearer[1]))?.deviceId ?? null;
+    }
+    const deviceId = String(req.headers["x-desktop-device"] ?? "").toLowerCase();
+    const nonce = String(req.headers["x-desktop-nonce"] ?? "");
+    const signature = String(req.headers["x-desktop-signature"] ?? "");
+    if (!/^[0-9a-f]{64}$/.test(deviceId) || !nonce || !signature) {
+      return null;
+    }
+    const exp = blobNonces.get(nonce);
+    // Single use: a nonce is spent by any attempt, right or wrong.
+    blobNonces.delete(nonce);
+    if (exp === undefined || exp <= now()) {
+      return null;
+    }
+    const device = await store.getDevice(deviceId);
+    if (
+      !device ||
+      !verifyDesktopSignature(
+        device.deviceKey,
+        desktopBlobChallengePayload(nonce, sha256),
+        signature,
+      )
+    ) {
+      return null;
+    }
+    return device.deviceId;
+  };
+
+  const handleHttp = async (req: IncomingMessage, res: ServerResponse) => {
+    const pathname = (req.url ?? "").split("?")[0];
+    if (!pathname.startsWith(BLOB_ROUTE_PREFIX)) {
+      // There is no other route on this listener.
+      res.writeHead(404, { "content-type": "text/plain" });
+      res.end("not found");
+      return;
+    }
+    const sha256 = pathname.slice(BLOB_ROUTE_PREFIX.length);
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.writeHead(405, { allow: "GET, HEAD", "content-type": "text/plain" });
+      res.end("method not allowed");
+      return;
+    }
+    if (!isDesktopBlobId(sha256)) {
+      res.writeHead(404, { "content-type": "text/plain" });
+      res.end("not found");
+      return;
+    }
+    const deviceId = await authoriseBlobRequest(req, sha256);
+    if (!deviceId) {
+      res.writeHead(401, {
+        "content-type": "text/plain",
+        "cache-control": "no-store",
+        "www-authenticate": `FreeClawDesktop nonce="${issueBlobNonce()}"`,
+      });
+      res.end("unauthorised");
+      return;
+    }
+    // Unknown, expired and "announced to another device" all answer the same.
+    const found = await blobs.lookup(sha256, deviceId);
+    if (!found) {
+      res.writeHead(404, { "content-type": "text/plain", "cache-control": "no-store" });
+      res.end("not found");
+      return;
+    }
+    const { size, stream } = await blobs.open(found.filePath);
+    const encodedName = encodeURIComponent(found.entry.name);
+    res.writeHead(200, {
+      "content-type": found.entry.mime,
+      "content-length": String(size),
+      "content-disposition": `attachment; filename*=UTF-8''${encodedName}`,
+      "x-content-type-options": "nosniff",
+      "cache-control": "no-store",
+    });
+    if (req.method === "HEAD") {
+      stream.destroy();
+      res.end();
+      return;
+    }
+    stream.on("error", () => res.destroy());
+    stream.pipe(res);
+  };
+
+  const httpsServer = https.createServer({ cert: tls.cert, key: tls.key }, (req, res) => {
+    handleHttp(req, res).catch((err) => {
+      log?.warn(`desktop link: blob request failed: ${String(err)}`);
+      if (!res.headersSent) {
+        res.writeHead(500, { "content-type": "text/plain" });
+      }
+      res.end();
+    });
   });
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
 
@@ -149,6 +318,7 @@ export async function startDesktopLinkServer(
       clearTimeout(authTimer);
       if (state.phase === "ready") {
         hub.remove(state.sub);
+        sessionTokens.delete(tokenKey(state.sessionToken));
       }
     };
     ws.on("close", cleanup);
@@ -162,11 +332,16 @@ export async function startDesktopLinkServer(
         send: (msg) => send(ws, msg),
         close: (code, reason) => ws.close(code, reason),
       };
-      state = { phase: "ready", sub };
+      const sessionToken = crypto.randomBytes(32).toString("base64url");
+      sessionTokens.set(tokenKey(sessionToken), { deviceId: device.deviceId });
+      state = { phase: "ready", sub, sessionToken };
       clearTimeout(authTimer);
       hub.add(sub);
+      // §6 uploads: only an authenticated device may send frames larger than 64 kB (up to one
+      // max upload). ws has no per-socket option, so raise this socket's receiver limit.
+      setReceiverMaxPayload(ws, uploadFrameLimit);
       void rosters.refreshIfStale();
-      return sub;
+      return { sub, sessionToken };
     };
 
     const handle = async (msg: Record<string, unknown>) => {
@@ -182,12 +357,13 @@ export async function startDesktopLinkServer(
           return;
         }
         log?.info(`desktop link: paired device ${res.device.deviceId.slice(0, 12)}`);
-        becomeReady(res.device);
+        const { sessionToken } = becomeReady(res.device);
         send(ws, {
           type: "paired",
           agent: agentName(),
           signalId: res.device.signalId,
           deviceId: res.device.deviceId,
+          sessionToken,
         });
         return;
       }
@@ -213,13 +389,14 @@ export async function startDesktopLinkServer(
           fail(ws, "invalid-proof", "challenge failed", 4401);
           return;
         }
-        becomeReady(device);
+        const { sessionToken } = becomeReady(device);
         send(ws, {
           type: "ready",
           agent: agentName(),
           signalId: device.signalId,
           deviceId: device.deviceId,
           v: DESKTOP_PROTOCOL_VERSION,
+          sessionToken,
         });
         return;
       }
@@ -250,6 +427,48 @@ export async function startDesktopLinkServer(
         hub.sendInitialStatus(sub, accepted);
         return;
       }
+      if (state.phase === "ready" && type === "upload") {
+        const sub = state.sub;
+        const rawKey =
+          typeof msg.sessionKey === "string" ? msg.sessionKey.trim().toLowerCase() : "";
+        const refuse = (code: string, message: string) =>
+          send(ws, { type: "upload-refused", sessionKey: rawKey || null, code, message });
+        await rosters.refreshIfStale();
+        if (!rawKey || !parseDesktopSessionTarget(rawKey) || !hub.isAllowed(sub, rawKey)) {
+          refuse("out-of-scope", "that chat is not one this device may see");
+          return;
+        }
+        const parsed = parseDesktopUploadMessage(msg, maxUploadBytes);
+        if (!parsed.ok) {
+          refuse(parsed.code, parsed.message);
+          return;
+        }
+        try {
+          const upload = await acceptDesktopUpload({
+            sessionKey: rawKey,
+            deviceId: sub.deviceId,
+            upload: parsed,
+            maxBytes: maxUploadBytes,
+            now,
+            storePath: params.sessionStorePath,
+          });
+          send(ws, {
+            type: "uploaded",
+            sessionKey: rawKey,
+            name: upload.name,
+            mime: upload.mime,
+            size: upload.size,
+            sha256: upload.sha256,
+          });
+        } catch (err) {
+          if (err instanceof DesktopUploadError) {
+            refuse(err.code, err.message);
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
       if (type === "ping") {
         ws.send(JSON.stringify({ type: "pong" }));
         return;
@@ -262,15 +481,24 @@ export async function startDesktopLinkServer(
         fail(ws, "binary", "plain JSON text messages only");
         return;
       }
+      const text = rawDataToString(data);
       let msg: unknown;
       try {
-        msg = JSON.parse(rawDataToString(data));
+        msg = JSON.parse(text);
       } catch {
         fail(ws, "invalid-json", "messages are plain JSON");
         return;
       }
       if (!msg || typeof msg !== "object" || Array.isArray(msg)) {
         fail(ws, "invalid-message", "messages are JSON objects");
+        return;
+      }
+      // Only an upload may exceed the normal 64 kB message limit.
+      if (
+        (msg as { type?: unknown }).type !== "upload" &&
+        Buffer.byteLength(text, "utf8") > MAX_MESSAGE_BYTES
+      ) {
+        fail(ws, "too-large", "message too large", 1009);
         return;
       }
       handle(msg as Record<string, unknown>).catch((err) => {
@@ -296,6 +524,12 @@ export async function startDesktopLinkServer(
     }
   }, params.statusPollMs ?? STATUS_POLL_MS);
   statusTimer.unref?.();
+  const sweepBlobs = () => {
+    blobs.sweep().catch((err) => log?.warn(`desktop link: blob sweep failed: ${String(err)}`));
+  };
+  sweepBlobs();
+  const blobTimer = setInterval(sweepBlobs, BLOB_SWEEP_MS);
+  blobTimer.unref?.();
 
   await new Promise<void>((resolve, reject) => {
     httpsServer.once("error", reject);
@@ -312,6 +546,7 @@ export async function startDesktopLinkServer(
     offRawTool();
     clearInterval(rosterTimer);
     clearInterval(statusTimer);
+    clearInterval(blobTimer);
     await new Promise<void>((resolve) => httpsServer.close(() => resolve()));
     throw new Error(
       `desktop link: refusing a wildcard listener (bound ${address?.address ?? "unknown"})`,
@@ -326,10 +561,40 @@ export async function startDesktopLinkServer(
     hub,
     rosters,
     store,
+    blobs,
     async revokeDevice(deviceId: string) {
       const removed = await store.revokeDevice(deviceId);
       const dropped = hub.dropDevice(deviceId);
+      await blobs.forgetDevice(deviceId);
       return { removed: Boolean(removed), dropped };
+    },
+    async publishCanvas(publish: PublishCanvasParams) {
+      const sessionKey = publish.sessionKey.trim().toLowerCase();
+      if (!parseDesktopSessionTarget(sessionKey)) {
+        return { devices: 0 };
+      }
+      await rosters.refreshIfStale();
+      const deviceIds = hub.audienceDevices(sessionKey);
+      if (deviceIds.length === 0) {
+        return { devices: 0 };
+      }
+      if (publish.op === "clear") {
+        return { devices: hub.sendCanvas({ type: "canvas", sessionKey, op: "clear" }, deviceIds) };
+      }
+      const entry = await blobs.announce({
+        buffer: publish.blob,
+        mime: publish.item.mime,
+        name: publish.item.name,
+        deviceIds,
+      });
+      const item: DesktopCanvasItem = {
+        ...publish.item,
+        size: entry.size,
+        sha256: entry.sha256,
+      };
+      return {
+        devices: hub.sendCanvas({ type: "canvas", sessionKey, op: "show", item }, deviceIds),
+      };
     },
     async close() {
       offAgent();
@@ -337,6 +602,7 @@ export async function startDesktopLinkServer(
       offRawTool();
       clearInterval(rosterTimer);
       clearInterval(statusTimer);
+      clearInterval(blobTimer);
       for (const client of wss.clients) {
         client.terminate();
       }
