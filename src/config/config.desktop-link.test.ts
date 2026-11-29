@@ -75,6 +75,8 @@ describe("gateway.desktopLink config (desktop-link §1, §5)", () => {
       port: 18800,
       certFile: TLS.certFile,
       keyFile: TLS.keyFile,
+      deskHosts: [],
+      deskPorts: [40830, 40839],
     });
     expect(validateConfigObject({ gateway: { desktopLink: cfg } }).ok).toBe(true);
     for (const ok of ["fd00::2", "::1", "::ffff:192.0.2.10", "2001:db8::1", "::2", "1::"]) {
@@ -89,5 +91,35 @@ describe("gateway.desktopLink config (desktop-link §1, §5)", () => {
         tls: TLS,
       }).map((i) => i.path),
     ).toEqual(["bind"]);
+  });
+
+  it("§7: deskHosts must be explicit addresses and deskPorts whole VNC + web pairs", () => {
+    const base = { enabled: true, bind: "192.0.2.10", port: 18800, tls: TLS };
+    for (const bad of [["0.0.0.0"], ["::"], ["desk.example"], [""], ["fe80::1%eth0"]]) {
+      expect(
+        listDesktopLinkConfigIssues({ ...base, deskHosts: bad }).map((i) => i.path),
+        String(bad),
+      ).toEqual(["deskHosts"]);
+      expect(
+        validateConfigObject({ gateway: { desktopLink: { ...base, deskHosts: bad } } }).ok,
+      ).toBe(false);
+    }
+    for (const bad of [
+      [40839, 40830],
+      [40830, 40838],
+      [0, 1],
+    ] as Array<[number, number]>) {
+      expect(
+        listDesktopLinkConfigIssues({ ...base, deskPorts: bad }).map((i) => i.path),
+        String(bad),
+      ).toEqual(["deskPorts"]);
+    }
+    const ok = { ...base, deskHosts: ["192.0.2.11", "[fd00::2]"], deskPorts: [40840, 40849] };
+    expect(listDesktopLinkConfigIssues(ok as never)).toEqual([]);
+    expect(validateConfigObject({ gateway: { desktopLink: ok } }).ok).toBe(true);
+    expect(resolveDesktopLinkConfig(ok as never)).toMatchObject({
+      deskHosts: ["192.0.2.11", "fd00::2"],
+      deskPorts: [40840, 40849],
+    });
   });
 });

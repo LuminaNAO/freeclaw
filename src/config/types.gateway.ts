@@ -399,6 +399,16 @@ export type GatewayDesktopLinkConfig = {
     certFile?: string;
     keyFile?: string;
   };
+  /**
+   * §7: extra IP addresses an agent desk link (`desktop_desk`) may point at, besides `bind`.
+   * Addresses only, never 0.0.0.0 / ::.
+   */
+  deskHosts?: string[];
+  /**
+   * §7: the agentdesk port block (`portRange`: VNC + web pairs, inclusive). Only the web port of
+   * each pair (low + 2k + 1) is accepted in a desk link. Default: [40830, 40839] (agentdesk's default).
+   */
+  deskPorts?: [number, number];
 };
 
 export type GatewayConfig = {

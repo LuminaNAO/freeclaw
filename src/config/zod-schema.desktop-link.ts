@@ -14,6 +14,10 @@ export const GatewayDesktopLinkSchema = z
       })
       .strict()
       .optional(),
+    deskHosts: z.array(z.string()).max(64).optional(),
+    deskPorts: z
+      .tuple([z.number().int().min(1).max(65535), z.number().int().min(1).max(65535)])
+      .optional(),
   })
   .strict()
   .superRefine((value, ctx) => {

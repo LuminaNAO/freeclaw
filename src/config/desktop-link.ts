@@ -4,11 +4,21 @@ import type { GatewayDesktopLinkConfig } from "./types.gateway.js";
 /** docs/design/desktop-link.md §1: the listener path; there is no other route. */
 export const DESKTOP_LINK_PATH = "/desktop";
 
+/**
+ * §7: agentdesk's default `portRange` (VNC + web pairs). Desk k uses lo+2k (VNC) and lo+2k+1
+ * (web viewer); only the web ports are valid in a desk link.
+ */
+export const DEFAULT_DESK_PORTS: [number, number] = [40830, 40839];
+
 export type ResolvedDesktopLinkConfig = {
   bind: string;
   port: number;
   certFile: string;
   keyFile: string;
+  /** §7: addresses a desk link may point at besides `bind` (brackets stripped). */
+  deskHosts: string[];
+  /** §7: the agentdesk VNC + web port block, inclusive. */
+  deskPorts: [number, number];
 };
 
 function parseIpv4Bytes(text: string): number[] | null {
@@ -143,6 +153,37 @@ export function listDesktopLinkConfigIssues(
   if (!cfg.tls?.keyFile?.trim()) {
     issues.push({ path: "tls.keyFile", message: "desktopLink requires TLS: tls.keyFile" });
   }
+  if (cfg.deskHosts !== undefined) {
+    if (!Array.isArray(cfg.deskHosts)) {
+      issues.push({ path: "deskHosts", message: "desktopLink.deskHosts must be a list of IPs" });
+    } else {
+      for (const host of cfg.deskHosts) {
+        const raw = typeof host === "string" ? host.trim().replace(/^\[|\]$/g, "") : "";
+        if (!raw || raw.includes("%") || net.isIP(raw) === 0 || isUnspecifiedAddress(raw)) {
+          issues.push({
+            path: "deskHosts",
+            message: `desktopLink.deskHosts entries must be explicit IP addresses (not names, 0.0.0.0 or ::): ${host}`,
+          });
+        }
+      }
+    }
+  }
+  if (cfg.deskPorts !== undefined) {
+    const range = cfg.deskPorts;
+    const ok =
+      Array.isArray(range) &&
+      range.length === 2 &&
+      range.every((n) => Number.isInteger(n) && n >= 1 && n <= 65535) &&
+      range[0] <= range[1] &&
+      (range[1] - range[0] + 1) % 2 === 0;
+    if (!ok) {
+      issues.push({
+        path: "deskPorts",
+        message:
+          "desktopLink.deskPorts must be [low, high] holding whole VNC + web pairs (an even number of ports)",
+      });
+    }
+  }
   return issues;
 }
 
@@ -158,5 +199,7 @@ export function resolveDesktopLinkConfig(
     port: cfg.port!,
     certFile: cfg.tls!.certFile!.trim(),
     keyFile: cfg.tls!.keyFile!.trim(),
+    deskHosts: (cfg.deskHosts ?? []).map((h) => h.trim().replace(/^\[|\]$/g, "")),
+    deskPorts: cfg.deskPorts ? [cfg.deskPorts[0], cfg.deskPorts[1]] : [...DEFAULT_DESK_PORTS],
   };
 }

@@ -118,6 +118,10 @@ export const FIELD_HELP: Record<string, string> = {
     "PEM certificate path for the desktop listener. Keep it stable: a new certificate changes the pinned fingerprint and devices must pair again.",
   "gateway.desktopLink.tls.keyFile":
     "PEM private key path for the desktop listener. Keep this file permission-restricted (0600).",
+  "gateway.desktopLink.deskHosts":
+    "Extra IP addresses an agent desk link (desktop_desk) may point at, besides the desktop link bind address. Addresses only; 0.0.0.0 and :: are refused.",
+  "gateway.desktopLink.deskPorts":
+    "The agentdesk port block [low, high] (VNC + web pairs). A desk link must use the web port of a pair (low + 2k + 1). Default: [40830, 40839].",
   "gateway.tailscale":
     "Tailscale integration settings for Serve/Funnel exposure and lifecycle handling on gateway start/exit. Keep off unless your deployment intentionally relies on Tailscale ingress.",
   "gateway.tailscale.mode":

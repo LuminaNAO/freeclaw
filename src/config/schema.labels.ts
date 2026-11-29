@@ -92,6 +92,8 @@ export const FIELD_LABELS: Record<string, string> = {
   "gateway.desktopLink.tls": "Desktop Link TLS",
   "gateway.desktopLink.tls.certFile": "Desktop Link TLS Certificate File",
   "gateway.desktopLink.tls.keyFile": "Desktop Link TLS Key File",
+  "gateway.desktopLink.deskHosts": "Desktop Link Agent Desk Hosts",
+  "gateway.desktopLink.deskPorts": "Desktop Link Agent Desk Port Block",
   "gateway.tailscale": "Gateway Tailscale",
   "gateway.tailscale.mode": "Gateway Tailscale Mode",
   "gateway.tailscale.resetOnExit": "Gateway Tailscale Reset on Exit",
