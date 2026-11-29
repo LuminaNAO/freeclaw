@@ -178,6 +178,14 @@ const CORE_TOOL_DEFINITIONS: CoreToolDefinition[] = [
     includeInOpenClawGroup: true,
   },
   {
+    id: "desktop_desk",
+    label: "desktop_desk",
+    description: "Show or close the agent desk web viewer on the chat's FreeClaw Desktop",
+    sectionId: "ui",
+    profiles: ["minimal", "coding", "messaging"],
+    includeInOpenClawGroup: true,
+  },
+  {
     id: "subagents",
     label: "subagents",
     description: "Manage sub-agents",

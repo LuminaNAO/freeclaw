@@ -346,6 +346,8 @@ export function buildAgentSystemPrompt(params: {
       "Pair the sender's FreeClaw Desktop (Signal DM only); send the returned block back as one ```freeclaw-pair fenced block",
     desktop_canvas:
       "Show a file, markdown or a table on this chat's FreeClaw Desktop canvas (only when a desktop is connected)",
+    desktop_desk:
+      "Show (after `agentdesk open`, with its web viewer link) or close (after `agentdesk close`) your agent desk on this chat's FreeClaw Desktop",
   };
 
   const toolOrder = [
