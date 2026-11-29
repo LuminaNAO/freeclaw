@@ -72,6 +72,12 @@ export type DesktopLinkServer = {
    * of devices reached; 0 means nothing was stored or sent.
    */
   publishCanvas: (params: PublishCanvasParams) => Promise<{ devices: number }>;
+  /**
+   * §7: send a `desk` event (open or close) to the subscribed devices that may see
+   * `sessionKey`. The url must already have passed the §7 host and port rules
+   * (`checkDeskUrl`). Returns the number of devices reached.
+   */
+  publishDesk: (params: PublishDeskParams) => Promise<{ devices: number }>;
   close: () => Promise<void>;
 };
 
@@ -83,6 +89,13 @@ export type PublishCanvasParams =
       blob: Buffer;
     }
   | { sessionKey: string; op: "clear" };
+
+export type PublishDeskParams = {
+  sessionKey: string;
+  op: "open" | "close";
+  url: string | null;
+  reason: string | null;
+};
 
 export type StartDesktopLinkParams = {
   config: OpenClawConfig;
@@ -579,7 +592,7 @@ export async function startDesktopLinkServer(
         return { devices: 0 };
       }
       if (publish.op === "clear") {
-        return { devices: hub.sendCanvas({ type: "canvas", sessionKey, op: "clear" }, deviceIds) };
+        return { devices: hub.sendScoped({ type: "canvas", sessionKey, op: "clear" }, deviceIds) };
       }
       const entry = await blobs.announce({
         buffer: publish.blob,
@@ -593,7 +606,31 @@ export async function startDesktopLinkServer(
         sha256: entry.sha256,
       };
       return {
-        devices: hub.sendCanvas({ type: "canvas", sessionKey, op: "show", item }, deviceIds),
+        devices: hub.sendScoped({ type: "canvas", sessionKey, op: "show", item }, deviceIds),
+      };
+    },
+    async publishDesk(publish: PublishDeskParams) {
+      const sessionKey = publish.sessionKey.trim().toLowerCase();
+      if (!parseDesktopSessionTarget(sessionKey)) {
+        return { devices: 0 };
+      }
+      await rosters.refreshIfStale();
+      const deviceIds = hub.audienceDevices(sessionKey);
+      if (deviceIds.length === 0) {
+        return { devices: 0 };
+      }
+      return {
+        devices: hub.sendScoped(
+          {
+            type: "desk",
+            sessionKey,
+            op: publish.op,
+            url: publish.url,
+            reason: publish.reason,
+            at: now(),
+          },
+          deviceIds,
+        ),
       };
     },
     async close() {

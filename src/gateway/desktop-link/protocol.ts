@@ -81,6 +81,18 @@ export type DesktopCanvasMessage = {
   item?: DesktopCanvasItem;
 };
 
+/** §7 `desk`: the agentdesk web viewer link opened (or closed) for that session. */
+export type DesktopDeskMessage = {
+  type: "desk";
+  sessionKey: string;
+  op: "open" | "close";
+  /** The checked, normalized viewer link (§7 host and port rules); null on a close without one. */
+  url: string | null;
+  reason: string | null;
+  /** Unix milliseconds when the gateway sent it. */
+  at: number;
+};
+
 export type DesktopServerMessage =
   | { type: "paired"; agent: string; signalId: string; deviceId: string; sessionToken: string }
   | { type: "challenge"; nonce: string }
@@ -101,6 +113,7 @@ export type DesktopServerMessage =
   | DesktopStatusMessage
   | DesktopDeliveredMessage
   | DesktopCanvasMessage
+  | DesktopDeskMessage
   | {
       type: "uploaded";
       sessionKey: string;

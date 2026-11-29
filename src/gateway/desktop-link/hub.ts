@@ -4,6 +4,7 @@ import type { DesktopDeliveryEvent } from "../../infra/desktop-delivery-events.j
 import type { RawToolPayload } from "../../infra/tool-raw-events.js";
 import type {
   DesktopCanvasMessage,
+  DesktopDeskMessage,
   DesktopServerMessage,
   DesktopStatus,
   DesktopToolMessage,
@@ -310,10 +311,14 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
       return [...ids];
     },
     /**
-     * §6 `canvas`: send to the subscribed devices of that session's human, limited to
-     * `deviceIds` (the devices its blob was announced to). Returns how many got it.
+     * §6 `canvas` and §7 `desk`: send to the subscribed devices of that session's human
+     * (the §3 scope, checked again here), limited to `deviceIds` (for a canvas item, the
+     * devices its blob was announced to). Returns how many got it.
      */
-    sendCanvas(msg: DesktopCanvasMessage, deviceIds: readonly string[]): number {
+    sendScoped(
+      msg: DesktopCanvasMessage | DesktopDeskMessage,
+      deviceIds: readonly string[],
+    ): number {
       const allowed = new Set(deviceIds);
       let sent = 0;
       for (const sub of subscribers) {
