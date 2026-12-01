@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { resolveDefaultAgentId, resolveAgentDir } from "../agents/agent-scope.js";
 import { chunkTextWithMode } from "../auto-reply/chunk.js";
@@ -35,6 +36,33 @@ export type SignalCallNotesOverrides = Partial<
     "transcribe" | "startRecorder" | "now" | "stuckCheckMs" | "postToChat" | "handToSession"
   >
 > & { startRecorder?: StartCallRecorder; maxCallMs?: number; audioRoot?: string };
+
+const WAV_HEADER_BYTES = 44;
+const CALL_AUDIO_BYTES_PER_SECOND = 48_000 * 2;
+const DEFAULT_AUDIO_MAX_BYTES = 20 * 1024 * 1024;
+const DEFAULT_AUDIO_TIMEOUT_SECONDS = 60;
+
+/**
+ * The call recording is the gateway's own file (not inbound media), and a 48 kHz mono s16 call
+ * is ~5.8 MB per minute: the audio section's size and time limits are raised to fit this
+ * recording only (never lowered). Per-model limits set by the operator still apply.
+ */
+export function withCallRecordingLimits(cfg: OpenClawConfig, fileBytes: number): OpenClawConfig {
+  const audio = cfg.tools?.media?.audio ?? {};
+  const seconds = Math.max(0, fileBytes - WAV_HEADER_BYTES) / CALL_AUDIO_BYTES_PER_SECOND;
+  const maxBytes = Math.max(audio.maxBytes ?? DEFAULT_AUDIO_MAX_BYTES, fileBytes);
+  const timeoutSeconds = Math.max(
+    audio.timeoutSeconds ?? DEFAULT_AUDIO_TIMEOUT_SECONDS,
+    Math.ceil(seconds) + DEFAULT_AUDIO_TIMEOUT_SECONDS,
+  );
+  return {
+    ...cfg,
+    tools: {
+      ...cfg.tools,
+      media: { ...cfg.tools?.media, audio: { ...audio, maxBytes, timeoutSeconds } },
+    },
+  };
+}
 
 export function normalizeCallNotesAllowFrom(entries: readonly string[] | undefined): Set<string> {
   const out = new Set<string>();
@@ -102,9 +130,10 @@ export function startSignalCallNotes(params: {
       senderPeerId: `uuid:${peer.uuid}`,
     });
     const agentId = route.agentId || resolveDefaultAgentId(cfg);
+    const fileBytes = (await fs.promises.stat(filePath)).size;
     return await transcribeAudioFile({
       filePath,
-      cfg,
+      cfg: withCallRecordingLimits(cfg, fileBytes),
       agentDir: resolveAgentDir(cfg, agentId),
       mime: "audio/wav",
       localPathRoots: [audioRoot],

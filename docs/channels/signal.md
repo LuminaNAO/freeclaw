@@ -275,6 +275,56 @@ Trust boundary: the gate trusts the sender ids that the `signal-cli` daemon repo
 - Inbound messages are normalized into the shared channel envelope.
 - Replies always route back to the same number or group.
 
+## Call notes (1:1 voice calls)
+
+Off by default. With `channels.signal.callNotes.enabled`, the agent answers a 1:1 Signal voice call from an allowed
+caller, records what the caller says, and when the call ends posts the transcript to the same 1:1 chat:
+
+```
+Call transcript (2026-12-01 10:15 UTC, 3:42):
+<what was said>
+```
+
+The same text goes to that chat's agent session as a normal inbound turn (`[Signal voice call, 3:42] <text>`), so the
+agent replies as usual. A call with no speech posts `Call transcript: no speech detected (<m:ss>)`. If answering,
+recording or transcribing fails, the chat gets one line, `Call notes failed: <reason>`, and the gateway logs it.
+
+- **Who:** only uuids in `callNotes.allowFrom`. Everyone else is rejected; `[]` answers nobody. Group calls are never
+  answered. One call at a time: a second call is rejected as busy. The trust gate (when on) and `dmPolicy`/`allowFrom`
+  still apply to the session turn, exactly as for a text message.
+- **Never speaks:** the agent sends no audio and never starts a call.
+- **Ending:** the call ends when the caller hangs up or after `callNotes.maxMinutes` (default 60), when the agent hangs
+  up and still posts the transcript. The recorder is always stopped; a call still listed 5 s after hang-up is logged
+  as stuck.
+- **Audio:** `<stateDir>/call-notes/<callId>/call.wav` (dir 0700, file 0600), recorded with `parec` from the call
+  tunnel's output device monitor (48 kHz mono). It is deleted after a successful transcript (`keepAudio: true` keeps
+  it) and kept when transcription fails, for debugging.
+- **Speech to text:** the agent's own `tools.media.audio` config (the same one voice notes use). Nothing leaves the box
+  unless that config points at a cloud provider. For this recording the audio size and time limits are raised to fit
+  the call; per-model limits you set still apply.
+- **Needs:** the socket transport, signal-cli 0.14.9 or newer (call events), `parec` (PulseAudio/PipeWire tools), and
+  `signal-call-tunnel` built on RingRTC 2.72.0 or newer at `callNotes.tunnelBin` (absolute path). A gateway-owned
+  daemon gets it as `SIGNAL_CALL_TUNNEL_BIN`; an external daemon (`autoStart: false`) must be started with that
+  variable. The gateway logs which case applies.
+
+```json5
+{
+  channels: {
+    signal: {
+      callNotes: {
+        enabled: true,
+        allowFrom: ["<caller uuid>"],
+        tunnelBin: "/opt/signal-call-tunnel/signal-call-tunnel",
+        maxMinutes: 60,
+        keepAudio: false,
+      },
+    },
+  },
+}
+```
+
+`enabled: true` without `allowFrom` or `tunnelBin` is refused when the config loads.
+
 ## Media + limits
 
 - Outbound text is chunked to `channels.signal.textChunkLimit` (default 4000).
@@ -400,6 +450,7 @@ Provider options:
 - `channels.signal.textChunkLimit`: outbound chunk size (chars).
 - `channels.signal.chunkMode`: `length` (default) or `newline` to split on blank lines (paragraph boundaries) before length chunking.
 - `channels.signal.mediaMaxMb`: inbound/outbound media cap (MB).
+- `channels.signal.callNotes`: answer 1:1 voice calls from `allowFrom` uuids and post the transcript (see [Call notes](#call-notes-1-1-voice-calls)). Fields: `enabled` (default false), `allowFrom`, `tunnelBin` (both required when enabled), `maxMinutes` (default 60), `keepAudio` (default false).
 
 Related global options:
 
