@@ -353,7 +353,7 @@ export function createMSTeamsSocketMode(opts: MSTeamsSocketModeOptions): MSTeams
     try {
       if (!envelope.payload || typeof envelope.payload !== "object") {
         log.error("msteams socket: envelope without payload", { geo, envelopeId });
-        return buildReplyFrame({ envelopeId, status: 400, recvAt, ts: clock.now() });
+        return buildReplyFrame({ envelopeId, status: 500, recvAt, ts: clock.now() });
       }
       const result = await opts.handleActivity(envelope.payload, envelope);
       if (envelope.type === "invoke") {
