@@ -43,6 +43,8 @@ export type SignalROpenOptions = {
   serverTimeoutMs?: number;
   handshakeTimeoutMs?: number;
   fetchImpl?: typeof fetch;
+  /** Aborts negotiate and the handshake (the open() promise rejects). */
+  signal?: AbortSignal;
   /** Called for protocol-level oddities; message is safe to log. */
   onDebug?: (message: string) => void;
 };
@@ -95,6 +97,7 @@ async function negotiate(params: {
   url: string;
   accessToken: string;
   fetchImpl: typeof fetch;
+  signal?: AbortSignal;
 }): Promise<{ url: string; accessToken: string; connectionToken?: string }> {
   let url = params.url;
   let accessToken = params.accessToken;
@@ -108,6 +111,7 @@ async function negotiate(params: {
           "x-requested-with": "XMLHttpRequest",
           "content-length": "0",
         },
+        signal: params.signal,
       });
     } catch (err) {
       throw new SignalRError(`negotiate request failed (${errorName(err)})`);
@@ -173,6 +177,8 @@ export class SignalRHubConnection {
   private serverTimeoutTimer: ReturnType<typeof setTimeout> | undefined;
   private closedInfo: SignalRCloseInfo | undefined;
   private stopping = false;
+  private inFlight = 0;
+  private idleWaiters: Array<() => void> = [];
   private closeReason: string | undefined;
   private readonly closedPromise: Promise<SignalRCloseInfo>;
   private resolveClosed!: (info: SignalRCloseInfo) => void;
@@ -195,14 +201,24 @@ export class SignalRHubConnection {
       url: opts.url,
       accessToken: opts.accessToken,
       fetchImpl,
+      signal: opts.signal,
     });
+    if (opts.signal?.aborted) {
+      throw new SignalRError("aborted");
+    }
     const wsUrl = buildWebSocketUrl(negotiated.url, negotiated.connectionToken);
     const Ctor = WebSocket as unknown as WebSocketCtor;
     const ws = new Ctor(wsUrl, {
       headers: { authorization: `Bearer ${negotiated.accessToken}` },
     });
     const conn = new SignalRHubConnection(ws, opts);
-    await conn.handshake(opts.handshakeTimeoutMs ?? SIGNALR_DEFAULT_SERVER_TIMEOUT_MS);
+    const onAbort = () => conn.abortSocket();
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      await conn.handshake(opts.handshakeTimeoutMs ?? SIGNALR_DEFAULT_SERVER_TIMEOUT_MS);
+    } finally {
+      opts.signal?.removeEventListener("abort", onAbort);
+    }
     return conn;
   }
 
@@ -213,6 +229,25 @@ export class SignalRHubConnection {
 
   get isClosed(): boolean {
     return this.closedInfo !== undefined;
+  }
+
+  /** Invocations received and not yet answered (completion not yet sent). */
+  get pendingInvocations(): number {
+    return this.inFlight;
+  }
+
+  /** Resolves once every received invocation has been answered, or the socket closed. */
+  whenIdle(): Promise<void> {
+    if (this.inFlight <= 0 || this.closedInfo) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => this.idleWaiters.push(resolve));
+  }
+
+  private releaseIdle() {
+    for (const w of this.idleWaiters.splice(0)) {
+      w();
+    }
   }
 
   private handshake(timeoutMs: number): Promise<void> {
@@ -352,6 +387,7 @@ export class SignalRHubConnection {
       }
       return;
     }
+    this.inFlight++;
     try {
       const result = await handler(...args);
       if (invocationId) {
@@ -364,6 +400,11 @@ export class SignalRHubConnection {
           invocationId,
           error: err instanceof Error ? err.message : "handler failed",
         });
+      }
+    } finally {
+      this.inFlight--;
+      if (this.inFlight <= 0) {
+        this.releaseIdle();
       }
     }
   }
@@ -380,7 +421,8 @@ export class SignalRHubConnection {
     }
   }
 
-  private abortSocket() {
+  /** Close the socket without a SignalR close message. */
+  abortSocket(): void {
     try {
       this.ws.close();
     } catch {
@@ -399,6 +441,7 @@ export class SignalRHubConnection {
     if (this.serverTimeoutTimer) {
       clearTimeout(this.serverTimeoutTimer);
     }
+    this.releaseIdle();
     this.resolveClosed(info);
   }
 

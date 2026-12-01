@@ -160,10 +160,7 @@ type ConnectResult = {
   protocolVersion?: number;
 };
 
-type InFlight = {
-  count: number;
-  /** Called when count drops to zero. */
-  idleWaiters: Array<() => void>;
+type SocketTrack = {
   notice?: MSTeamsSocketClosingNotice;
 };
 
@@ -171,7 +168,7 @@ type ActiveSocket = {
   conn: SignalRHubConnection;
   connectionId: string;
   expiresAt: number;
-  track: InFlight;
+  track: SocketTrack;
 };
 
 function errorText(err: unknown): string {
@@ -225,6 +222,7 @@ export function createMSTeamsSocketMode(opts: MSTeamsSocketModeOptions): MSTeams
   const log = opts.log;
 
   let stopped = false;
+  const stopController = new AbortController();
   const stopWaiters = new Set<() => void>();
   const geoStatus = new Map<MSTeamsSocketGeo, MSTeamsSocketGeoStatus>(
     geos.map((geo) => [geo, { geo, state: "idle", reconnectAttempts: 0 }]),
@@ -284,7 +282,12 @@ export function createMSTeamsSocketMode(opts: MSTeamsSocketModeOptions): MSTeams
   async function callConnect(geo: MSTeamsSocketGeo, replaces?: string): Promise<ConnectResult> {
     let token: string;
     try {
-      token = await opts.getBotToken();
+      const stop = waitForStop();
+      const result = await Promise.race([opts.getBotToken(), stop.promise]).finally(stop.cancel);
+      if (result === "stop" && stopped) {
+        throw new MSTeamsSocketConnectError("stopped");
+      }
+      token = result;
     } catch (err) {
       throw new MSTeamsSocketConnectError(`bot token request failed (${errorText(err)})`);
     }
@@ -297,7 +300,11 @@ export function createMSTeamsSocketMode(opts: MSTeamsSocketModeOptions): MSTeams
     }
     let res: Response;
     try {
-      res = await fetchImpl(connectUrlForGeo(geo), { method: "POST", headers });
+      res = await fetchImpl(connectUrlForGeo(geo), {
+        method: "POST",
+        headers,
+        signal: stopController.signal,
+      });
     } catch (err) {
       throw new MSTeamsSocketConnectError(`connect request failed (${errorText(err)})`);
     }
@@ -338,13 +345,11 @@ export function createMSTeamsSocketMode(opts: MSTeamsSocketModeOptions): MSTeams
 
   async function handleEnvelope(
     geo: MSTeamsSocketGeo,
-    track: InFlight,
     raw: unknown,
   ): Promise<MSTeamsSocketReplyFrame> {
     const recvAt = clock.now();
     const envelope = (raw && typeof raw === "object" ? raw : {}) as MSTeamsSocketEnvelope;
     const envelopeId = typeof envelope.envelopeId === "string" ? envelope.envelopeId : "";
-    track.count++;
     try {
       if (!envelope.payload || typeof envelope.payload !== "object") {
         log.error("msteams socket: envelope without payload", { geo, envelopeId });
@@ -361,7 +366,10 @@ export function createMSTeamsSocketMode(opts: MSTeamsSocketModeOptions): MSTeams
           ts: clock.now(),
         });
       }
-      return buildReplyFrame({ envelopeId, status: 200, recvAt, ts: clock.now() });
+      // Non-invoke: 200 once handled, 500 if the pipeline reported a failure.
+      const handled = validStatus(result?.status);
+      const status = handled !== undefined && handled >= 400 ? 500 : 200;
+      return buildReplyFrame({ envelopeId, status, recvAt, ts: clock.now() });
     } catch (err) {
       log.error("msteams socket: activity handler failed", {
         geo,
@@ -369,20 +377,13 @@ export function createMSTeamsSocketMode(opts: MSTeamsSocketModeOptions): MSTeams
         error: errorText(err),
       });
       return buildReplyFrame({ envelopeId, status: 500, recvAt, ts: clock.now() });
-    } finally {
-      track.count--;
-      if (track.count <= 0) {
-        for (const w of track.idleWaiters.splice(0)) {
-          w();
-        }
-      }
     }
   }
 
   /** connect + SignalR open + SocketReady. Throws MSTeamsSocketConnectError / SignalRError. */
   async function openSocket(geo: MSTeamsSocketGeo, replaces?: string): Promise<ActiveSocket> {
     const session = await callConnect(geo, replaces);
-    const track: InFlight = { count: 0, idleWaiters: [] };
+    const track: SocketTrack = {};
     let onReady: (connectionId: string) => void = () => {};
     const ready = new Promise<string>((resolve) => {
       onReady = resolve;
@@ -392,6 +393,7 @@ export function createMSTeamsSocketMode(opts: MSTeamsSocketModeOptions): MSTeams
       url: session.url,
       accessToken: session.accessToken,
       fetchImpl,
+      signal: stopController.signal,
       keepAliveMs: opts.signalr?.keepAliveMs,
       serverTimeoutMs: opts.signalr?.serverTimeoutMs,
       onDebug: (message) => log.debug?.(`msteams socket: ${message}`, { geo }),
@@ -403,7 +405,7 @@ export function createMSTeamsSocketMode(opts: MSTeamsSocketModeOptions): MSTeams
               : undefined;
           onReady(typeof connectionId === "string" ? connectionId : "");
         },
-        Activity: (envelope: unknown) => handleEnvelope(geo, track, envelope),
+        Activity: (envelope: unknown) => handleEnvelope(geo, envelope),
         SocketClosing: (frame: unknown) => {
           const n = (frame && typeof frame === "object" ? frame : {}) as Record<string, unknown>;
           const notice: MSTeamsSocketClosingNotice = {
@@ -464,18 +466,12 @@ export function createMSTeamsSocketMode(opts: MSTeamsSocketModeOptions): MSTeams
     liveSockets.add(active);
     void conn.closed.then(() => {
       liveSockets.delete(active);
-      // Replies cannot be sent on a closed socket; release anyone draining it.
-      for (const w of track.idleWaiters.splice(0)) {
-        w();
-      }
     });
     return active;
   }
 
-  const waitIdle = (socket: ActiveSocket): Promise<void> =>
-    socket.track.count <= 0 || socket.conn.isClosed
-      ? Promise.resolve()
-      : new Promise((resolve) => socket.track.idleWaiters.push(resolve));
+  /** Resolves once every activity received on the socket has been answered. */
+  const waitIdle = (socket: ActiveSocket): Promise<void> => socket.conn.whenIdle();
 
   /** Keep the old socket 5 s more and until its in-flight activities are answered. */
   async function retire(geo: MSTeamsSocketGeo, old: ActiveSocket): Promise<void> {
@@ -719,6 +715,7 @@ export function createMSTeamsSocketMode(opts: MSTeamsSocketModeOptions): MSTeams
         return;
       }
       stopped = true;
+      stopController.abort();
       for (const w of Array.from(stopWaiters)) {
         w();
       }
