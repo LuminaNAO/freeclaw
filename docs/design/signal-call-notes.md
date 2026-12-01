@@ -166,3 +166,24 @@ hkdfExtraInfo, membershipProof, members}`. It joins receive-only (outgoing audio
 testclaw runs the forked signal-cli and both tunnels; `callNotes.groups` = the test group "Call notes test". The
 operator starts a group call there with another member; testclaw joins silently; after the call the transcript appears
 in the group.
+
+### 6.6 Media keys and confirmed parameters (operator, 1 Dec 15:50, answers the build lane's BLOCKED)
+
+- **Media keys: option A.** signal-cli adds one read-only field to the JSON envelope's `callMessage`:
+  `opaqueMessage { opaque: base64, urgency }` (the envelope already has the sender's ACI and device id). This is the
+  second and last signal-cli change besides `getGroupCallAuth`; signal-cli never sends anything new. freeclaw's
+  signal-group source forwards each opaque call message, from a sender who is a member of the group whose call is
+  running, to the tunnel's stdin as `{type:"callMessage", senderAci, senderDeviceId, opaque, ageMs}`. The tunnel
+  checks the sender against `members` and calls `CallManager::received_call_message`. The tunnel drops all of its own
+  outgoing signaling, its own media key included (it never sends audio, so nobody needs it). Opaque messages that
+  arrive while no group call is running are ignored and never logged in full.
+- **Confirmed parameters** (from langis, an AGPL Rust Signal client that joins group calls through RingRTC and
+  follows Signal Desktop; read as reference only, no code copied): `sfuUrl = "https://sfu.voip.signal.org"`,
+  `hkdfExtraInfo` empty, audio levels every 200 ms. The membership proof is the group external credential from
+  `GET /v1/groups/token` on the storage service (Desktop's `getGroupExternalCredential`; signal-service-java's
+  `GroupsV2Api.getExternalGroupCredential`); its token string's bytes are the proof. The RingRTC group id is the group
+  identifier derived from the master key. Members are `{ user_id: the ACI's 16 bytes, member_id: the serialized
+`encrypt_service_id(aci)` under the group's secret params }`.
+- Tests add: an opaque call message from a group member reaches the fake tunnel's stdin with sender and device; one
+  from a non-member or while no call is running does not; the JSON envelope field is present for opaque call messages
+  and absent otherwise (signal-cli unit test).
