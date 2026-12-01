@@ -90,3 +90,79 @@ empty = nobody), maxMinutes: 60, keepAudio: false, tunnelBin: <absolute path> (r
 testclaw is the agent (gateway-owned daemon, tunnelBin set, callNotes on, allowFrom = the operator's uuid). The
 operator calls testclaw from a phone, speaks, hangs up, and expects the transcript in the 1:1 chat within about a
 minute, then the agent's reply.
+
+## 6. Milestone 2: group calls, with a call core that does not depend on Signal (operator, 1 Dec 14:53)
+
+Milestone 1 passed live on 1 Dec (two 1:1 calls answered, recorded, transcribed and posted). Milestone 2: the agent joins
+a Signal **group** call in an enabled group as a silent note-taker, then posts the transcript to the group and hands it
+to that group's session. Later milestones (not now): the agent speaks (interactive calls), and other calling systems.
+
+### 6.1 Shape: one core, many call sources
+
+Split the milestone 1 code into:
+
+- **Call notes core** (no Signal imports): allow checks, one-call-at-a-time, max length, recording from an audio
+  device, transcription through `transcribeAudioFile`, the post text, the session turn, audio retention, failure lines.
+  It talks to a `CallSource` interface: events `offered {callId, peer|group}`, `connected {callId, outputDevice}`,
+  `participants {callId, list}`, `ended {callId, reason}`; actions `accept`, `decline`, `hangup`. A source never touches
+  recording or transcription; the core never touches Signal.
+- **Sources:** `signal-direct` (milestone 1's behaviour, unchanged), and `signal-group` (new). A future calling system
+  is a new source only.
+  Milestone 1's tests must still pass unchanged in behaviour (move them, do not weaken them).
+
+### 6.2 How a Signal group call is joined (facts to build on)
+
+- signal-cli already delivers a group-call start as a data message with `groupCallUpdate {eraId}` in a group (the
+  envelope's `groupInfo.groupId` tells which group). That is the trigger. Group calls do not ring a linked device the way
+  1:1 calls do; the agent joins on the update.
+- Group calls go through Signal's SFU, not 1:1 WebRTC. RingRTC (the v2.76.0 already pinned at
+  `/home/claude/code/freeclaw-desktop-inputs/signal-call-tunnel`, branch fd/ringrtc-2.76) has the client:
+  `CallManager::create_group_call_client(CreateGroupCallParams { group_id, sfu_url, hkdf_extra_info, ... })`, then
+  `connect` / `join`; its Observer asks for `request_membership_proof` and `request_group_members`; the SFU auth header
+  comes from the membership proof (`sfu::auth_header_from_membership_proof`). `src/bin/group_call.rs` in RingRTC is a
+  working reference of a headless group-call client.
+- The membership proof is the group's **external credential** token. signal-service-java (inside signal-cli) has
+  `GroupsV2Api.getExternalGroupCredential(...)`; signal-cli does not expose it yet. Group members for RingRTC are
+  `{ user_id (ACI), member_id (the member's UuidCiphertext under the group's secret params) }`, which signal-cli can
+  compute from its stored group.
+- `sfu_url` and `hkdf_extra_info` for group calls: use the values Signal's own clients use. The builder may read Signal
+  Desktop's or Signal Android's public source (read-only clone at a release tag) to confirm them; record the tag and the
+  values in the docs.
+
+### 6.3 What to build
+
+1. **signal-cli** (local fork, `/home/claude/code/freeclaw-desktop-inputs/signal-cli-src`, tag v0.14.10, new branch
+   `fc/group-call-auth`, commit locally): one JSON-RPC method `getGroupCallAuth {groupId}` returning
+   `{ membershipProof (base64), members: [{ aci, memberId (base64) }], groupId (base64 of the group identifier RingRTC
+expects) }`. Nothing else changes in signal-cli. Build with its own gradle wrapper (network allowed for the build's
+   dependencies only).
+2. **Group-call tunnel** (in the signal-call-tunnel repo, branch fd/ringrtc-2.76 -> new branch `fc/group-call`, a second
+   binary `signal-group-call-tunnel`): JSON lines on stdin/stdout like the 1:1 tunnel. Input: `{groupId, sfuUrl,
+hkdfExtraInfo, membershipProof, members}`. It joins receive-only (outgoing audio muted and silent, no video ever),
+   creates the same kind of virtual output device as the 1:1 tunnel (mixed remote audio, 48 kHz mono s16le) and reports
+   `ready {outputDeviceName}`, `joined`, `participants [{aci, demuxId}]` on every change, `speaking {aci, start|stop}`
+   from RingRTC audio levels, and `ended {reason}`. It leaves when no other participant has been in the call for 20 s,
+   on `leave` from stdin, or on stdin close. RingRTC stays at v2.76.0 (>= 2.72.0 required).
+3. **freeclaw** (this branch): the core split (6.1); the `signal-group` source: on `groupCallUpdate` in a group listed
+   in `callNotes.groups` (allow-list of group ids, empty = none), call `getGroupCallAuth`, spawn the group-call tunnel
+   (`callNotes.groupTunnelBin`, absolute path), feed events to the core. On end, the core posts to the **group**
+   ("Call transcript (<date> <time>, <m:ss>, <names>):" + text) and hands it to the group's session as an inbound turn.
+   Speaker labels: if `speaking` events exist, the transcript is split into turns by the speaking timeline and each
+   turn starts with the member's profile name; otherwise one block plus the list of who was in the call.
+   One call at a time across both sources; `maxMinutes` applies to group calls too.
+
+### 6.4 Tests (no network, no real account)
+
+- Core: every milestone 1 behaviour, now through a fake `CallSource`.
+- signal-group source: a fake signal-cli socket emitting `groupCallUpdate` for an enabled and a not-enabled group,
+  answering `getGroupCallAuth`; a fake group-call tunnel emitting ready/joined/participants/speaking/ended; checks: joins
+  only enabled groups, never joins when callNotes is off, posts to the group, the session turn goes to the group's
+  session, speaker turns built from the speaking timeline, leaves on `ended`, maxMinutes sends `leave`.
+- signal-cli: a unit test for `getGroupCallAuth`'s member list encoding (fixture group, no server).
+- group-call tunnel: Rust unit tests for the stdin/stdout protocol and the leave timer (no SFU).
+
+### 6.5 Live (operator only, after DONE)
+
+testclaw runs the forked signal-cli and both tunnels; `callNotes.groups` = the test group "Call notes test". The
+operator starts a group call there with another member; testclaw joins silently; after the call the transcript appears
+in the group.
