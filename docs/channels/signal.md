@@ -289,8 +289,9 @@ The same text goes to that chat's agent session as a normal inbound turn (`[Sign
 agent replies as usual. A call with no speech posts `Call transcript: no speech detected (<m:ss>)`. If answering,
 recording or transcribing fails, the chat gets one line, `Call notes failed: <reason>`, and the gateway logs it.
 
-- **Who:** only uuids in `callNotes.allowFrom`. Everyone else is rejected; `[]` answers nobody. Group calls are never
-  answered. One call at a time: a second call is rejected as busy. The trust gate (when on) and `dmPolicy`/`allowFrom`
+- **Who:** only uuids in `callNotes.allowFrom`. Everyone else is rejected; `[]` answers nobody. Group calls are joined
+  only in `callNotes.groups` (see below). One call at a time across 1:1 and group calls: a second call is rejected as
+  busy. The trust gate (when on) and `dmPolicy`/`allowFrom`
   still apply to the session turn, exactly as for a text message.
 - **Never speaks:** the agent sends no audio and never starts a call.
 - **Ending:** the call ends when the caller hangs up or after `callNotes.maxMinutes` (default 60), when the agent hangs
@@ -324,6 +325,50 @@ recording or transcribing fails, the chat gets one line, `Call notes failed: <re
 ```
 
 `enabled: true` without `allowFrom` or `tunnelBin` is refused when the config loads.
+
+### Group calls
+
+With group ids in `callNotes.groups`, the agent joins a Signal group call in one of those groups as a silent
+note-taker. When the call ends it posts the transcript to the group and hands it to the group's session as a turn from
+the member who started the call:
+
+```
+Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B):
+Alice Archer: let us move the launch to friday
+Bob B: friday works for me
+```
+
+- **Trigger:** signal-cli's `groupCallUpdate` in an allowed group. Other groups are never joined; `[]` or no `groups`
+  joins none.
+- **Speakers:** turns are cut from the speaking timeline the call reports and labelled with the member's profile
+  name. When there is no timeline, the post is one block plus the list of who was in the call.
+- **Never speaks:** `signal-group-call-tunnel` runs with `--receive-only`. It sends no audio, no video and no
+  signaling, not even its own media key. The other members' media keys, which arrive as opaque call messages, are
+  passed to it only from members of the group whose call is running.
+- **Ending:**
+  - the agent leaves when nobody else has been in the call for 20 s, at `maxMinutes`, or when the channel stops;
+  - the recording, transcription and retention rules are the same as for 1:1 calls;
+  - the session turn follows `groupPolicy`/`groupAllowFrom` and the trust gate for the member who started the call.
+- **Needs:**
+  - the forked signal-cli with `getGroupCallAuth` and the `callMessage.opaqueMessage` envelope field;
+  - `signal-group-call-tunnel` (RingRTC 2.72.0 or newer) at `callNotes.groupTunnelBin` (absolute path);
+  - the SFU is `https://sfu.voip.signal.org`.
+
+```json5
+{
+  channels: {
+    signal: {
+      callNotes: {
+        enabled: true,
+        allowFrom: [],
+        tunnelBin: "/opt/signal-call-tunnel/signal-call-tunnel",
+        groups: ["<group id>"],
+        groupTunnelBin: "/opt/signal-call-tunnel/signal-group-call-tunnel",
+      },
+    },
+  },
+}
+```
 
 ## Media + limits
 
@@ -450,7 +495,7 @@ Provider options:
 - `channels.signal.textChunkLimit`: outbound chunk size (chars).
 - `channels.signal.chunkMode`: `length` (default) or `newline` to split on blank lines (paragraph boundaries) before length chunking.
 - `channels.signal.mediaMaxMb`: inbound/outbound media cap (MB).
-- `channels.signal.callNotes`: answer 1:1 voice calls from `allowFrom` uuids and post the transcript (see [Call notes](#call-notes-1-1-voice-calls)). Fields: `enabled` (default false), `allowFrom`, `tunnelBin` (both required when enabled), `maxMinutes` (default 60), `keepAudio` (default false).
+- `channels.signal.callNotes`: answer 1:1 voice calls from `allowFrom` uuids and post the transcript (see [Call notes](#call-notes-1-1-voice-calls)). Fields: `enabled` (default false), `allowFrom`, `tunnelBin` (both required when enabled), `maxMinutes` (default 60), `keepAudio` (default false), `groups` (group ids whose calls are joined; default none), `groupTunnelBin` (required with `groups`).
 
 Related global options:
 
