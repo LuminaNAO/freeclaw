@@ -210,6 +210,32 @@ tailscale funnel 3978
 # Use your Tailscale funnel URL as the messaging endpoint
 ```
 
+## Socket mode (no inbound endpoint)
+
+Socket mode (Microsoft public preview) lets the bot receive activities over outbound WebSocket
+connections to Microsoft's Agent Communication Service instead of an inbound HTTPS endpoint. No
+tunnel, open port, certificate or DNS record is needed. Replies are sent exactly as before.
+
+It works only for a bot registration created with socket mode on (Teams CLI
+`teams app create --messaging-mode socket`, or Developer Portal > Bot management > Delivery method).
+
+```json5
+{
+  channels: {
+    msteams: {
+      delivery: "socket", // default "http"
+      socket: { geos: ["amer", "emea", "apac"] }, // default: all three
+    },
+  },
+}
+```
+
+With `delivery: "socket"` the plugin starts no HTTP listener (`webhook.*` is ignored). It keeps one
+socket per geo, replaces each socket shortly before its token expires, and reconnects with backoff.
+Each geo runs on its own. A geo that gets `401`/`403` from connect, or a `SocketModeDisabled` notice,
+stops; check the bot registration. `openclaw channels status` shows `connected` while at least one
+geo is ready, plus each geo's state.
+
 ## Teams Developer Portal (Alternative)
 
 Instead of manually creating a manifest ZIP, you can use the [Teams Developer Portal](https://dev.teams.microsoft.com/apps):
@@ -455,6 +481,8 @@ Key settings (see `/gateway/configuration` for shared channel patterns):
 - `channels.msteams.appId`, `channels.msteams.appPassword`, `channels.msteams.tenantId`: bot credentials.
 - `channels.msteams.webhook.port` (default `3978`)
 - `channels.msteams.webhook.path` (default `/api/messages`)
+- `channels.msteams.delivery`: `http` (default, inbound webhook) or `socket` (outbound sockets, no listener; see [Socket mode](#socket-mode-no-inbound-endpoint)).
+- `channels.msteams.socket.geos`: geos for socket mode (default `amer`, `emea`, `apac`).
 - `channels.msteams.dmPolicy`: `pairing | allowlist | open | disabled` (default: pairing)
 - `channels.msteams.allowFrom`: DM allowlist (AAD object IDs recommended). The wizard resolves names to IDs during setup when Graph access is available.
 - `channels.msteams.dangerouslyAllowNameMatching`: break-glass toggle to re-enable mutable UPN/display-name matching and direct team/channel name routing.
