@@ -987,6 +987,62 @@ const SignalGroupEntrySchema = z
   })
   .strict();
 
+const SIGNAL_CALL_NOTES_UUID_RE =
+  /^(?:uuid:)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+// signal-call-notes §3: off by default; when enabled, allowFrom (stable uuids, empty = nobody)
+// and an absolute tunnelBin are required, so an incomplete config is refused at load.
+export const SignalCallNotesSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    allowFrom: z.array(z.string()).optional(),
+    maxMinutes: z
+      .number()
+      .int()
+      .min(1)
+      .max(24 * 60)
+      .optional(),
+    keepAudio: z.boolean().optional(),
+    tunnelBin: z.string().optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    for (const [index, entry] of (value.allowFrom ?? []).entries()) {
+      if (!SIGNAL_CALL_NOTES_UUID_RE.test(entry.trim())) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["allowFrom", index],
+          message: "callNotes.allowFrom entries must be Signal uuids",
+        });
+      }
+    }
+    const tunnelBin = value.tunnelBin?.trim();
+    if (tunnelBin && !tunnelBin.startsWith("/")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["tunnelBin"],
+        message: "callNotes.tunnelBin must be an absolute path",
+      });
+    }
+    if (value.enabled !== true) {
+      return;
+    }
+    if (!value.allowFrom) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["allowFrom"],
+        message: "callNotes.enabled requires callNotes.allowFrom (Signal uuids; [] = nobody)",
+      });
+    }
+    if (!tunnelBin) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["tunnelBin"],
+        message: "callNotes.enabled requires callNotes.tunnelBin (absolute path)",
+      });
+    }
+  });
+
 const SignalGroupsSchema = z.record(z.string(), SignalGroupEntrySchema.optional()).optional();
 
 export const SignalAccountSchemaBase = z
@@ -1052,6 +1108,7 @@ export const SignalAccountSchemaBase = z
     reactionLevel: z.enum(["off", "ack", "minimal", "extensive"]).optional(),
     heartbeat: ChannelHeartbeatVisibilitySchema,
     responsePrefix: z.string().optional(),
+    callNotes: SignalCallNotesSchema.optional(),
   })
   .strict();
 

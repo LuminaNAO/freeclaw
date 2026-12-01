@@ -1550,6 +1550,18 @@ export const FIELD_HELP: Record<string, string> = {
     "Absolute unix socket path for the signal-cli daemon. Defaults to $XDG_RUNTIME_DIR/openclaw-signal/<accountId>.sock (or <stateDir>/signal-sockets). Set with autoStart=false to attach to an external socket daemon.",
   "channels.signal.socketGroup":
     "Optional group (name or gid) granted access to the Signal socket (directory 0710, socket 0660). The gateway user must be a member. Leave unset for owner-only access.",
+  "channels.signal.callNotes":
+    "Answer 1:1 Signal voice calls from allowed peers, record what the caller says, and post the transcript to the same chat as an inbound turn. The agent never speaks and never starts a call. Off by default.",
+  "channels.signal.callNotes.enabled":
+    "Turn call notes on (default: false). Requires callNotes.allowFrom and callNotes.tunnelBin.",
+  "channels.signal.callNotes.allowFrom":
+    "Signal uuids whose 1:1 calls are answered. Everyone else is rejected; [] means nobody. Groups are never answered.",
+  "channels.signal.callNotes.maxMinutes":
+    "Longest call the agent stays on; it hangs up when reached and still posts the transcript (default: 60).",
+  "channels.signal.callNotes.keepAudio":
+    "Keep the call recording after a successful transcript (default: false). Recordings live in <stateDir>/call-notes with mode 0600.",
+  "channels.signal.callNotes.tunnelBin":
+    "Absolute path of signal-call-tunnel (RingRTC 2.72.0 or newer). A gateway-owned daemon gets it as SIGNAL_CALL_TUNNEL_BIN; an external daemon must be started with that variable.",
   "channels.signal.account":
     "Signal account identifier (phone/number handle) used to bind this channel config to a specific Signal identity. Keep this aligned with your linked device/session state.",
   "channels.imessage.configWrites":
