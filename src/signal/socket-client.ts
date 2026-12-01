@@ -54,12 +54,25 @@ function describeConnectError(socketPath: string, err: unknown): Error {
   return new Error(`Signal socket ${socketPath} unavailable (${code ?? message})`, { cause: err });
 }
 
+// signal-cli call ids are Java longs; JSON numbers beyond 2^53 lose precision in a JS number,
+// so `callId` keeps its exact source text (JSON.parse source access, Node >= 21).
+type JsonReviverContext = { source?: string };
+function keepCallIdExact(key: string, value: unknown, context?: JsonReviverContext): unknown {
+  if (key === "callId" && typeof value === "number" && typeof context?.source === "string") {
+    return context.source;
+  }
+  return value;
+}
+
 function parseEnvelope<T>(
   line: string,
 ): SignalRpcResponse<T> & { method?: string; params?: unknown } {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(line);
+    parsed = JSON.parse(
+      line,
+      keepCallIdExact as (this: unknown, key: string, value: unknown) => unknown,
+    );
   } catch (err) {
     throw new Error("Signal RPC returned malformed JSON (socket)", { cause: err });
   }
@@ -161,6 +174,18 @@ function isE164(value: string): boolean {
   return /^\+\d{6,}$/.test(value);
 }
 
+/** A signal-cli `callEvent` notification result (call engine, signal-cli >= 0.14.9). */
+export type SignalCallEventPayload = Record<string, unknown>;
+
+export type SignalCallEventsSubscription = {
+  /** One `callEvent` notification result; `callId` is the exact decimal string. */
+  onEvent: (event: SignalCallEventPayload) => void;
+  /** subscribeCallEvents succeeded on a (re)connected stream. */
+  onSubscribed?: () => void;
+  /** subscribeCallEvents failed; receiving continues without call events. */
+  onError?: (err: Error) => void;
+};
+
 /**
  * Long-lived receive stream over the daemon socket. Emits SSE-shaped events so the existing
  * event handler and reconnect loop are transport-agnostic. Resolves on EOF; rejects on errors.
@@ -173,11 +198,20 @@ export async function streamSocketEvents(params: {
   log?: (message: string) => void;
   subscribeTimeoutMs?: number;
   maxLineBytes?: number;
+  /**
+   * signal-call-notes §3: subscribe to call events on this connection (once per connection,
+   * after subscribeReceive). Absent: subscribeCallEvents is never sent.
+   */
+  callEvents?: SignalCallEventsSubscription;
 }): Promise<void> {
   if (params.abortSignal?.aborted) {
     return;
   }
   const subscribeId = generateSecureUuid();
+  const callSubscribeId = generateSecureUuid();
+  let callSubscription: number | undefined;
+  let callSubscribeDone = false;
+  const earlyCallEvents: Array<{ subscription?: unknown; result?: unknown }> = [];
   const accountFilter = params.account?.trim();
   const filterByAccount = accountFilter ? isE164(accountFilter) : false;
   return await new Promise<void>((resolve, reject) => {
@@ -223,6 +257,9 @@ export async function streamSocketEvents(params: {
           params.log?.(`signal: ignoring unparseable socket line: ${String(err)}`);
           return;
         }
+        if (params.callEvents && handleCallEventLine(msg)) {
+          return;
+        }
         if (subscription === undefined) {
           if (msg.method === "receive" && msg.params && typeof msg.params === "object") {
             const ep = msg.params as { subscription?: unknown; result?: unknown };
@@ -261,6 +298,20 @@ export async function streamSocketEvents(params: {
           for (const ep of early.splice(0)) {
             handleNotification(ep);
           }
+          if (params.callEvents) {
+            const callParams: Record<string, unknown> = {};
+            if (filterByAccount && accountFilter) {
+              callParams.account = accountFilter;
+            }
+            sock.write(
+              `${JSON.stringify({
+                jsonrpc: "2.0",
+                method: "subscribeCallEvents",
+                ...(Object.keys(callParams).length > 0 ? { params: callParams } : {}),
+                id: callSubscribeId,
+              })}\n`,
+            );
+          }
           return;
         }
         if (msg.method !== "receive" || !msg.params || typeof msg.params !== "object") {
@@ -271,6 +322,64 @@ export async function streamSocketEvents(params: {
       () => finish(new Error("Signal receive notification exceeded line limit (socket)")),
       params.maxLineBytes ?? SIGNAL_SOCKET_MAX_LINE_BYTES,
     );
+
+    // Returns true when the line belonged to the call-event subscription.
+    function handleCallEventLine(msg: {
+      id?: unknown;
+      method?: string;
+      params?: unknown;
+      error?: { code?: number; message?: string };
+      result?: unknown;
+    }): boolean {
+      const callEvents = params.callEvents;
+      if (!callEvents) {
+        return false;
+      }
+      if (msg.id !== undefined && msg.id === callSubscribeId) {
+        callSubscribeDone = true;
+        if (msg.error || typeof msg.result !== "number" || !Number.isInteger(msg.result)) {
+          earlyCallEvents.length = 0;
+          const detail = msg.error
+            ? `${msg.error.code ?? "unknown"}: ${msg.error.message ?? ""}`
+            : "non-integer subscription id";
+          callEvents.onError?.(new Error(`Signal subscribeCallEvents failed: ${detail}`));
+          return true;
+        }
+        callSubscription = msg.result;
+        callEvents.onSubscribed?.();
+        for (const ep of earlyCallEvents.splice(0)) {
+          deliverCallEvent(ep);
+        }
+        return true;
+      }
+      if (msg.method !== "callEvent") {
+        return false;
+      }
+      if (!msg.params || typeof msg.params !== "object") {
+        return true;
+      }
+      const ep = msg.params as { subscription?: unknown; result?: unknown };
+      if (callSubscription === undefined) {
+        // Same race as receive: the notification can precede the subscription id.
+        if (!callSubscribeDone && earlyCallEvents.length < MAX_EARLY) {
+          earlyCallEvents.push(ep);
+        }
+        return true;
+      }
+      deliverCallEvent(ep);
+      return true;
+    }
+
+    function deliverCallEvent(ep: { subscription?: unknown; result?: unknown }): void {
+      if (ep.subscription !== callSubscription || !ep.result || typeof ep.result !== "object") {
+        return;
+      }
+      try {
+        params.callEvents?.onEvent(ep.result as SignalCallEventPayload);
+      } catch (err) {
+        params.log?.(`signal: call event handler failed: ${String(err)}`);
+      }
+    }
 
     function handleNotification(p: { subscription?: unknown; result?: unknown }): void {
       if (!Object.hasOwn(p, "subscription")) {

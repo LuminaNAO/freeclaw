@@ -3,6 +3,7 @@ import type { BackoffPolicy } from "../infra/backoff.js";
 import { computeBackoff, sleepWithAbort } from "../infra/backoff.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { type SignalSseEvent, streamSignalEvents } from "./client.js";
+import type { SignalCallEventsSubscription } from "./socket-client.js";
 
 const DEFAULT_RECONNECT_POLICY: BackoffPolicy = {
   initialMs: 1_000,
@@ -18,6 +19,8 @@ type RunSignalSseLoopParams = {
   runtime: RuntimeEnv;
   onEvent: (event: SignalSseEvent) => void;
   policy?: Partial<BackoffPolicy>;
+  /** Re-subscribed on every (re)connect of the socket stream. */
+  callEvents?: SignalCallEventsSubscription;
 };
 
 export async function runSignalSseLoop({
@@ -27,6 +30,7 @@ export async function runSignalSseLoop({
   runtime,
   onEvent,
   policy,
+  callEvents,
 }: RunSignalSseLoopParams) {
   const reconnectPolicy = {
     ...DEFAULT_RECONNECT_POLICY,
@@ -52,6 +56,7 @@ export async function runSignalSseLoop({
           reconnectAttempts = 0;
           onEvent(event);
         },
+        ...(callEvents ? { callEvents } : {}),
       });
       if (abortSignal?.aborted) {
         return;
