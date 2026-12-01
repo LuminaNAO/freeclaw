@@ -26,6 +26,7 @@ import {
   spawnArchiveSupervisor,
   waitForEndpointFile,
 } from "./archive-supervisor.js";
+import { startSignalCallNotes, type SignalCallNotesHandle } from "./call-notes-runtime.js";
 import { signalCheck, signalRpcRequest } from "./client.js";
 import { formatSignalDaemonExit, spawnSignalDaemon, type SignalDaemonHandle } from "./daemon.js";
 import { acceptPendingGroupInvites } from "./group-invites.js";
@@ -76,6 +77,8 @@ export type MonitorSignalOpts = {
   groupAllowFrom?: Array<string | number>;
   mediaMaxMb?: number;
   reconnectPolicy?: Partial<BackoffPolicy>;
+  /** Test seams for call notes (fake recorder / transcriber). */
+  callNotesDeps?: Parameters<typeof startSignalCallNotes>[0]["overrides"];
   /**
    * fresh-install ARCH §1.4: after the daemon is ready, accept pending group
    * invites addressed to our own ACI from inviters allowed by groupAllowFrom.
@@ -553,6 +556,22 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
     Math.max(1_000, opts.startupTimeoutMs ?? accountInfo.config.startupTimeoutMs ?? 30_000),
   );
   const readReceiptsViaDaemon = autoStart && sendReadReceipts;
+  // signal-call-notes §3: off unless enabled; needs the socket transport (call events).
+  const callNotesConfig =
+    accountInfo.config.callNotes?.enabled === true ? accountInfo.config.callNotes : undefined;
+  const callTunnelBin = callNotesConfig?.tunnelBin?.trim() || undefined;
+  if (callNotesConfig && !socketTransport) {
+    runtime.error?.(
+      "signal call notes: needs the socket transport (call events are not available over HTTP); call notes are off",
+    );
+  } else if (callNotesConfig && (!callTunnelBin || !callNotesConfig.allowFrom)) {
+    runtime.error?.(
+      "signal call notes: enabled without tunnelBin or allowFrom; call notes are off",
+    );
+  }
+  const callNotesActive = Boolean(
+    callNotesConfig && socketTransport && callTunnelBin && callNotesConfig.allowFrom,
+  );
   const daemonLifecycle = createSignalDaemonLifecycle({ abortSignal: opts.abortSignal });
   let daemonHandle: SignalDaemonHandle | null = null;
   let socketGid: number | undefined;
@@ -604,11 +623,22 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
         ignoreStories: opts.ignoreStories ?? accountInfo.config.ignoreStories,
         sendReadReceipts,
         runtime,
+        ...(callNotesActive && callTunnelBin ? { callTunnelBin } : {}),
       });
       daemonLifecycle.attach(daemonHandle);
       runtime.log?.(`signal: auto-started local daemon on unix socket ${socketPath}`);
+      if (callNotesActive) {
+        runtime.log?.(
+          "signal call notes: gateway-owned daemon started with SIGNAL_CALL_TUNNEL_BIN=<callNotes.tunnelBin>",
+        );
+      }
     } else {
       await assertExternalSocketDirSafe(socketPath);
+      if (callNotesActive) {
+        runtime.log?.(
+          "signal call notes: external daemon; it must be started with SIGNAL_CALL_TUNNEL_BIN set to the call tunnel (the gateway cannot set it)",
+        );
+      }
     }
   } else if (autoStart) {
     if (archiveRawSettings.enabled) {
@@ -676,7 +706,12 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
     }
   }
 
+  let callNotes: SignalCallNotesHandle | undefined;
   const onAbort = () => {
+    if (callNotes) {
+      // End the call first; the daemon is stopped once the hang-up went out (finally below).
+      return;
+    }
     daemonLifecycle.stop();
   };
   opts.abortSignal?.addEventListener("abort", onAbort, { once: true });
@@ -761,6 +796,23 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
       buildSignalReactionSystemEventText,
     });
 
+    if (callNotesActive && callNotesConfig) {
+      callNotes = startSignalCallNotes({
+        cfg,
+        config: callNotesConfig,
+        accountId: accountInfo.accountId,
+        baseUrl,
+        account,
+        runtime,
+        textLimit,
+        chunkMode,
+        mediaMaxBytes,
+        trustGate,
+        injectCallTranscript: handleEvent.injectCallTranscript,
+        overrides: opts.callNotesDeps,
+      });
+    }
+
     // Attaching to the daemon's SSE events endpoint is what starts message
     // receiving in manual mode (signal-cli adds a receive handler per
     // subscriber), which also flushes messages queued server-side while the
@@ -779,6 +831,7 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
           runtime.error?.(`event handler failed: ${String(err)}`);
         });
       },
+      ...(callNotes ? { callEvents: callNotes.subscription } : {}),
     });
     const daemonExitError = daemonLifecycle.getExitError();
     if (daemonExitError) {
@@ -791,6 +844,12 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
     }
     throw err;
   } finally {
+    if (callNotes) {
+      // Hang up and stop the recorder while the daemon can still take the hangupCall.
+      await callNotes.stop().catch((err) => {
+        runtime.error?.(`signal call notes: stop failed: ${String(err)}`);
+      });
+    }
     daemonLifecycle.dispose();
     opts.abortSignal?.removeEventListener("abort", onAbort);
     daemonLifecycle.stop();

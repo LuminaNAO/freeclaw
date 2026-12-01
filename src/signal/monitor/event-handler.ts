@@ -509,7 +509,63 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     return true;
   }
 
-  return async (event: { event?: string; data?: string }) => {
+  /**
+   * signal-call-notes §3: a call transcript enters the peer's 1:1 session through the same
+   * inbound path a text message takes (trust gate, routing, session record, reply dispatch).
+   * Never a command: the body starts with the "[Signal voice call" marker.
+   */
+  async function injectCallTranscript(params: {
+    peer: { uuid: string; number?: string };
+    text: string;
+  }): Promise<boolean> {
+    const sender = resolveSignalSender({
+      sourceUuid: params.peer.uuid,
+      sourceNumber: params.peer.number,
+    });
+    if (!sender) {
+      return false;
+    }
+    const gateResult = await deps.trustGate.evaluate({
+      envelope: { sourceUuid: params.peer.uuid, sourceNumber: params.peer.number },
+      kind: "dm",
+    });
+    if (!gateResult.allow) {
+      return false;
+    }
+    // Same DM access rule as a text message; a call never triggers a pairing reply.
+    const { dmAccess } = await resolveSignalAccessState({
+      accountId: deps.accountId,
+      dmPolicy: deps.dmPolicy,
+      groupPolicy: deps.groupPolicy,
+      allowFrom: deps.allowFrom,
+      groupAllowFrom: deps.groupAllowFrom,
+      sender,
+    });
+    if (dmAccess.decision !== "allow") {
+      return false;
+    }
+    const senderRecipient = resolveSignalRecipient(sender);
+    if (!senderRecipient) {
+      return false;
+    }
+    const senderDisplay = formatSignalSenderDisplay(sender);
+    await handleSignalInboundMessage({
+      senderName: senderDisplay,
+      senderDisplay,
+      senderRecipient,
+      senderPeerId: resolveSignalPeerId(sender),
+      senderE164: sender.kind === "uuid" ? sender.e164 : undefined,
+      isGroup: false,
+      bodyText: params.text,
+      commandBody: params.text,
+      timestamp: Date.now(),
+      commandAuthorized: false,
+      trusted: gateResult.trusted,
+    });
+    return true;
+  }
+
+  const handleEvent = async (event: { event?: string; data?: string }) => {
     if (event.event !== "receive" || !event.data) {
       return;
     }
@@ -909,4 +965,5 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       trusted,
     });
   };
+  return Object.assign(handleEvent, { injectCallTranscript });
 }
