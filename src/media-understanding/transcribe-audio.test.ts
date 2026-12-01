@@ -33,7 +33,7 @@ describe("transcribeAudioFile", () => {
       cfg: {} as OpenClawConfig,
       agentDir: undefined,
     });
-    expect(result).toEqual({ text: "hello" });
+    expect(result).toEqual({ text: "hello", outcome: "transcribed" });
   });
 
   it("returns undefined when helper returns no transcript", async () => {
@@ -44,7 +44,80 @@ describe("transcribeAudioFile", () => {
       cfg: {} as OpenClawConfig,
     });
 
-    expect(result).toEqual({ text: undefined });
+    expect(result).toEqual({ text: undefined, outcome: "failed", reason: "no audio attachment" });
+  });
+
+  it("passes extra local path roots through", async () => {
+    runAudioTranscription.mockResolvedValue({ transcript: "hi", attachments: [] });
+    await transcribeAudioFile({
+      filePath: "/state/call-notes/1/call.wav",
+      cfg: {} as OpenClawConfig,
+      localPathRoots: ["/state/call-notes"],
+    });
+    expect(runAudioTranscription).toHaveBeenCalledWith(
+      expect.objectContaining({ localPathRoots: ["/state/call-notes"] }),
+    );
+  });
+
+  it("reports empty when a model ran and heard nothing", async () => {
+    runAudioTranscription.mockResolvedValue({
+      transcript: undefined,
+      attachments: [],
+      decision: {
+        capability: "audio",
+        outcome: "skipped",
+        attachments: [
+          {
+            attachmentIndex: 0,
+            attempts: [{ type: "cli", outcome: "skipped", reason: "empty output" }],
+          },
+        ],
+      },
+    });
+    const result = await transcribeAudioFile({ filePath: "/tmp/a.wav", cfg: {} as OpenClawConfig });
+    expect(result).toEqual({ text: undefined, outcome: "empty" });
+  });
+
+  it("reports failed with the model's reason when every model failed", async () => {
+    runAudioTranscription.mockResolvedValue({
+      transcript: undefined,
+      attachments: [],
+      decision: {
+        capability: "audio",
+        outcome: "skipped",
+        attachments: [
+          {
+            attachmentIndex: 0,
+            attempts: [{ type: "cli", outcome: "failed", reason: "Error: whisper exited 6" }],
+          },
+        ],
+      },
+    });
+    const result = await transcribeAudioFile({ filePath: "/tmp/a.wav", cfg: {} as OpenClawConfig });
+    expect(result).toEqual({
+      text: undefined,
+      outcome: "failed",
+      reason: "Error: whisper exited 6",
+    });
+  });
+
+  it("reports failed when no model is configured or audio is disabled", async () => {
+    runAudioTranscription.mockResolvedValue({
+      transcript: undefined,
+      attachments: [],
+      decision: { capability: "audio", outcome: "skipped", attachments: [] },
+    });
+    expect(
+      await transcribeAudioFile({ filePath: "/tmp/a.wav", cfg: {} as OpenClawConfig }),
+    ).toMatchObject({ outcome: "failed", reason: "no audio transcription model is configured" });
+    runAudioTranscription.mockResolvedValue({
+      transcript: undefined,
+      attachments: [],
+      decision: { capability: "audio", outcome: "disabled", attachments: [] },
+    });
+    expect(
+      await transcribeAudioFile({ filePath: "/tmp/a.wav", cfg: {} as OpenClawConfig }),
+    ).toMatchObject({ outcome: "failed", reason: "audio transcription is disabled" });
   });
 
   it("propagates helper errors", async () => {
