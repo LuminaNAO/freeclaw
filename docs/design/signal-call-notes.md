@@ -187,3 +187,25 @@ in the group.
 - Tests add: an opaque call message from a group member reaches the fake tunnel's stdin with sender and device; one
   from a non-member or while no call is running does not; the JSON envelope field is present for opaque call messages
   and absent otherwise (signal-cli unit test).
+
+### 6.7 Leave room for two-way voice calls (operator, 1 Dec 15:41; design only, nothing to build now)
+
+The next milestone after group calls: an interactive voice call between a person and the agent, for example the
+operator calling hands-free from the car and talking with the agent both ways. Video is out of scope for the
+foreseeable future. Build nothing of this now, but do not shape the code so that it has to be rewritten:
+
+- **CallSource interface:** besides the output device it reports, a source declares whether it can take audio in
+  (`capabilities: { receive: true, send: boolean }`) and, when it can, the input device name. Milestone 1 and 2 sources
+  report `send: false` for groups and expose the 1:1 tunnel's existing input device without ever writing to it.
+- **Core as stages:** the core is a pipeline of audio in -> (today) record and transcribe at the end. Keep the recorder
+  behind an interface that could equally deliver audio in short chunks while the call runs, so a later streaming
+  speech-to-text, agent turn and text-to-speech (the fleet already has local Kokoro TTS) can attach without touching
+  the sources. Do not build streaming now.
+- **Silence is a policy, not a property of the tunnel:** "never sends audio" and "drops its own outgoing signaling,
+  media key included" are milestone 1-2 behaviour behind one clearly named switch in the group tunnel
+  (`--receive-only`, the only mode the freeclaw side uses now), not assumptions spread through the code. A later
+  milestone turns it off, sends its media key and writes TTS audio to the input device.
+- **Who may talk to the agent:** the same allow-list as today decides who may start an interactive call later; keep it
+  in one place in the core.
+- The tests in 6.4 and 6.6 stay as they are; add one test that the core rejects any source that reports `send: true`
+  while the call notes mode is in use (so nothing can speak by accident in this milestone).
