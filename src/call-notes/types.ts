@@ -30,7 +30,13 @@ export type CallSourceEvent =
       /** A call we placed ourselves: never answered (the core never starts calls). */
       outgoing?: boolean;
     }
-  | { type: "connected"; callId: string; outputDevice?: string }
+  | {
+      type: "connected";
+      callId: string;
+      outputDevice?: string;
+      /** §6.7: the source's input device, when it has one. Reported only; never written to. */
+      inputDevice?: string;
+    }
   | { type: "participants"; callId: string; list: CallParticipant[] }
   | { type: "speaking"; callId: string; participantId: string; speaking: boolean }
   | { type: "ended"; callId: string; reason?: string };
@@ -55,7 +61,7 @@ export interface CallSource {
   /** Label for the session turn, e.g. "Signal voice call". */
   readonly turnLabel: string;
   /** Answer or join. Resolves with the output device when the source knows it by then. */
-  accept(callId: string): Promise<{ outputDevice?: string } | void>;
+  accept(callId: string): Promise<{ outputDevice?: string; inputDevice?: string } | void>;
   /** Refuse an offered call (a no-op for sources where nothing rings). */
   decline(callId: string, reason: CallDeclineReason): Promise<void>;
   /** End the call (hang up / leave). Throws when the request could not be made. */

@@ -15,6 +15,13 @@ const STOP_GRACE_MS = 3_000;
 
 export type CallRecorderExit = { code: number | null; signal: NodeJS.Signals | null };
 
+/**
+ * §6.7: the core's audio-in stage. The core only starts it on the source's output device and
+ * stops it; it never sees how audio is captured. Today it is parec writing one WAV that is
+ * transcribed after the call. A later stage may also deliver short chunks while the call runs
+ * (streaming speech-to-text) behind this same start/stop contract, without touching any source.
+ * It only ever reads the output device; nothing here writes to an input device.
+ */
 export type CallRecorder = {
   /** Resolves once the recorder process has exited (SIGTERM, then SIGKILL after a grace). */
   stop: () => Promise<CallRecorderExit>;

@@ -451,6 +451,42 @@ describe("call notes core: receive-only (§6.7)", () => {
     expect(() => t.core.attach(listener)).not.toThrow();
     expect(s.actions).toEqual([]);
   });
+
+  it("in call notes mode a sending source never gets a call, 1:1 or group; nothing is recorded", async () => {
+    const t = setup();
+    for (const kind of ["direct", "group"] as const) {
+      const s = fakeSource(kind === "group" ? "group" : "direct");
+      expect(() =>
+        t.core.attach({ ...s.source, capabilities: { receive: true, send: true } }),
+      ).toThrow(/receive-only/);
+      expect(s.actions).toEqual([]);
+    }
+    expect(t.core.activeCallId()).toBeUndefined();
+    expect(t.recorder.started).toEqual([]);
+    expect(t.posts).toEqual([]);
+  });
+
+  it("a receive-only source's input device is kept but never recorded from or written to", async () => {
+    const t = setup();
+    const s = fakeSource("direct");
+    const sink = t.core.attach({
+      ...s.source,
+      capabilities: { receive: true, send: false, inputDevice: "signal_input_1_42" },
+      accept: async (callId) => {
+        s.actions.push({ action: "accept", callId });
+        return { outputDevice: OUT, inputDevice: "signal_input_1_42" };
+      },
+    });
+    sink(offered("c1"));
+    sink({ type: "connected", callId: "c1", inputDevice: "signal_input_1_42" });
+    await t.core.idle();
+    t.advance(5_000);
+    sink({ type: "ended", callId: "c1" });
+    await t.core.idle();
+    expect(t.recorder.started.map((r) => r.outputDeviceName)).toEqual([OUT]);
+    expect(JSON.stringify(t.recorder.started)).not.toContain("signal_input");
+    expect(t.posts).toHaveLength(1);
+  });
 });
 
 describe("call notes core: group calls", () => {

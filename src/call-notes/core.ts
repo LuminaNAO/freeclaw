@@ -1,13 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import {
-  buildSpeakerSpans,
-  formatCallSessionTurn,
-  formatCallTranscriptPost,
-  type CallTranscriptTurn,
-  type SpeakingMark,
-} from "./format.js";
+import { formatCallSessionTurn, formatCallTranscriptPost, type SpeakingMark } from "./format.js";
 import { ensurePrivateDir, type CallRecorder, type StartCallRecorder } from "./recorder.js";
+import { transcribeCallTurns } from "./turns.js";
 import type {
   CallConversation,
   CallNotesTranscription,
@@ -15,7 +10,6 @@ import type {
   CallSourceEvent,
   CallSourceSink,
 } from "./types.js";
-import { readWavInfo, wavDurationMs, writeWavSegment } from "./wav.js";
 
 /**
  * signal-call-notes §6.1: the call notes core. It knows nothing about Signal: call sources feed
@@ -49,6 +43,11 @@ export type CallNotesCoreDeps = {
   /** <stateDir>/call-notes */
   audioRoot: string;
   userTimezone?: string;
+  /**
+   * §6.7 the audio-in stage: today it writes the call to a WAV that is transcribed at the end.
+   * The core only starts and stops it, so a stage that also delivers short chunks while the
+   * call runs (streaming speech-to-text) can replace it without touching the sources.
+   */
   startRecorder: StartCallRecorder;
   transcribe: (params: {
     filePath: string;
@@ -71,6 +70,8 @@ type ActiveCall = {
   callId: string;
   conversation: CallConversation;
   outputDevice?: string;
+  /** §6.7: kept for a later two-way mode; call notes never write to it. */
+  inputDevice?: string;
   acceptedAt: number;
   connectedAt?: number;
   recorder?: CallRecorder;
@@ -220,70 +221,15 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
   const participantName = (call: ActiveCall, id: string) =>
     call.participants.get(id)?.trim() || "Unknown";
 
-  /**
-   * §6.3 speaker labels: with a speaking timeline, cut the recording into turns and transcribe
-   * each; without one (or when the file cannot be cut), one block.
-   */
-  const transcribeCall = async (
-    call: ActiveCall,
-    filePath: string,
-  ): Promise<CallNotesTranscription & { turns?: CallTranscriptTurn[] }> => {
-    const whole = async () => {
-      try {
-        return await deps.transcribe({ filePath, conversation: call.conversation });
-      } catch (err) {
-        return { text: undefined, outcome: "failed" as const, reason: errorText(err) };
-      }
-    };
-    if (call.speaking.length === 0) {
-      return await whole();
-    }
-    let spans: ReturnType<typeof buildSpeakerSpans>;
-    let info: ReturnType<typeof readWavInfo>;
-    try {
-      info = readWavInfo(filePath);
-      spans = buildSpeakerSpans(call.speaking, wavDurationMs(info));
-    } catch (err) {
-      deps.log(`${tag(call.source)}: speaker turns unavailable (${errorText(err)}); one block`);
-      return await whole();
-    }
-    if (spans.length === 0) {
-      return await whole();
-    }
-    const turns: CallTranscriptTurn[] = [];
-    const segmentPaths: string[] = [];
-    try {
-      for (const [index, span] of spans.entries()) {
-        const segment = path.join(path.dirname(filePath), `turn-${index}.wav`);
-        writeWavSegment(filePath, info, segment, span.startMs, span.endMs);
-        segmentPaths.push(segment);
-        let result: CallNotesTranscription;
-        try {
-          result = await deps.transcribe({ filePath: segment, conversation: call.conversation });
-        } catch (err) {
-          result = { text: undefined, outcome: "failed", reason: errorText(err) };
-        }
-        const text = result.text?.trim();
-        if (text) {
-          turns.push({ speaker: participantName(call, span.id), text });
-        } else if ((result.outcome ?? "failed") === "failed") {
-          return { text: undefined, outcome: "failed", reason: result.reason ?? "no transcript" };
-        }
-      }
-    } finally {
-      for (const segment of segmentPaths) {
-        fs.rmSync(segment, { force: true });
-      }
-    }
-    if (turns.length === 0) {
-      return { text: undefined, outcome: "empty" };
-    }
-    return {
-      text: turns.map((turn) => `${turn.speaker}: ${turn.text}`).join("\n"),
-      outcome: "transcribed",
-      turns,
-    };
-  };
+  const transcribeCall = (call: ActiveCall, filePath: string) =>
+    transcribeCallTurns({
+      filePath,
+      speaking: call.speaking,
+      transcribe: (segment) =>
+        deps.transcribe({ filePath: segment, conversation: call.conversation }),
+      speakerName: (id) => participantName(call, id),
+      log: (message) => deps.log(`${tag(call.source)}: ${message}`),
+    });
 
   const finishCall = (call: ActiveCall, why: string): Promise<void> => {
     if (call.finishing) {
@@ -435,7 +381,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
       await decline("not-allowed", "denied by the trust gate");
       return;
     }
-    let accepted: { outputDevice?: string } | void;
+    let accepted: { outputDevice?: string; inputDevice?: string } | void;
     try {
       accepted = await source.accept(callId);
     } catch (err) {
@@ -448,6 +394,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
     if (accepted?.outputDevice?.trim()) {
       call.outputDevice = accepted.outputDevice.trim();
     }
+    call.inputDevice = accepted?.inputDevice?.trim() || undefined;
     deps.log(`${tag(source)}: answered call ${callId}`);
     call.maxTimer = setTimeout(() => {
       if (active !== call || call.finishing) {
@@ -483,6 +430,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
         if (event.outputDevice?.trim()) {
           call.outputDevice = event.outputDevice.trim();
         }
+        call.inputDevice = event.inputDevice?.trim() || call.inputDevice;
         if (!call.recorder && !call.recorderStarting) {
           call.recorderStarting = startRecording(call);
           await call.recorderStarting;

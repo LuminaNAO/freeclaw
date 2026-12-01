@@ -60,10 +60,15 @@ export function createSignalDirectCallSource(params: {
     accept: async (callId) => {
       const accepted = await call("acceptCall", callId);
       if (accepted && typeof accepted === "object") {
-        const device = (accepted as Record<string, unknown>).outputDeviceName;
-        if (typeof device === "string" && device.trim()) {
-          return { outputDevice: device.trim() };
-        }
+        const record = accepted as Record<string, unknown>;
+        const pick = (key: string) =>
+          typeof record[key] === "string" && record[key].trim() ? record[key].trim() : undefined;
+        const outputDevice = pick("outputDeviceName");
+        const inputDevice = pick("inputDeviceName");
+        return {
+          ...(outputDevice ? { outputDevice } : {}),
+          ...(inputDevice ? { inputDevice } : {}),
+        };
       }
       return {};
     },
@@ -108,7 +113,12 @@ export function createSignalDirectCallSource(params: {
           return;
         }
         case "CONNECTED":
-          sink({ type: "connected", callId, outputDevice: readString(event, "outputDeviceName") });
+          sink({
+            type: "connected",
+            callId,
+            outputDevice: readString(event, "outputDeviceName"),
+            inputDevice: readString(event, "inputDeviceName"),
+          });
           return;
         case "ENDED":
           sink({ type: "ended", callId, reason: readString(event, "reason") });
