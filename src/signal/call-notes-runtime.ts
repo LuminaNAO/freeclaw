@@ -2,21 +2,30 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveDefaultAgentId, resolveAgentDir } from "../agents/agent-scope.js";
 import { chunkTextWithMode } from "../auto-reply/chunk.js";
+import { createCallNotesCore, type CallNotesCore } from "../call-notes/core.js";
 import { startParecRecorder, type StartCallRecorder } from "../call-notes/recorder.js";
+import type { CallConversation, CallNotesTranscription } from "../call-notes/types.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { SignalCallNotesConfig } from "../config/types.signal.js";
 import { transcribeAudioFile } from "../media-understanding/transcribe-audio.js";
 import type { RuntimeEnv } from "../runtime.js";
 import {
+  createSignalGroupCallSource,
+  type SignalGroupCallSource,
+  type SpawnGroupTunnel,
+} from "./call-notes-group.js";
+import {
+  attachSignalDirectSource,
   CALL_NOTES_DIRNAME,
-  createSignalCallNotes,
+  toCallNotesPeer,
   type CallNotesPeer,
   type SignalCallNotes,
   type SignalCallNotesDeps,
 } from "./call-notes.js";
 import { signalRpcRequest } from "./client.js";
 import { resolveSignalInboundRoute } from "./inbound-route.js";
+import type { SignalCallNotesHooks } from "./monitor/event-handler.types.js";
 import { sendMessageSignal } from "./send.js";
 import type { SignalCallEventsSubscription } from "./socket-client.js";
 import type { SignalTrustGate } from "./trust/gate.js";
@@ -28,6 +37,15 @@ export type SignalCallNotesHandle = {
   subscription: SignalCallEventsSubscription;
   stop: () => Promise<void>;
   notes: SignalCallNotes;
+  /** Present when group calls are on (callNotes.groups non-empty). */
+  groupHooks?: SignalCallNotesHooks;
+};
+
+export type GroupCallTranscriptTarget = {
+  groupId: string;
+  groupName?: string;
+  starter: { uuid: string; name?: string };
+  text: string;
 };
 
 export type SignalCallNotesOverrides = Partial<
@@ -35,7 +53,17 @@ export type SignalCallNotesOverrides = Partial<
     SignalCallNotesDeps,
     "transcribe" | "startRecorder" | "now" | "stuckCheckMs" | "postToChat" | "handToSession"
   >
-> & { startRecorder?: StartCallRecorder; maxCallMs?: number; audioRoot?: string };
+> & {
+  startRecorder?: StartCallRecorder;
+  maxCallMs?: number;
+  audioRoot?: string;
+  /** Group calls: transcriber for group recordings (default: the configured audio model). */
+  transcribeGroup?: (params: {
+    filePath: string;
+    groupId: string;
+  }) => Promise<CallNotesTranscription>;
+  spawnGroupTunnel?: SpawnGroupTunnel;
+};
 
 const WAV_HEADER_BYTES = 44;
 const CALL_AUDIO_BYTES_PER_SECOND = 48_000 * 2;
@@ -78,6 +106,10 @@ export function normalizeCallNotesAllowFrom(entries: readonly string[] | undefin
   return out;
 }
 
+export function normalizeCallNotesGroups(entries: readonly string[] | undefined): Set<string> {
+  return new Set((entries ?? []).map((entry) => entry.trim()).filter(Boolean));
+}
+
 export function resolveCallNotesAudioRoot(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(resolveStateDir(env), CALL_NOTES_DIRNAME);
 }
@@ -94,6 +126,9 @@ export function startSignalCallNotes(params: {
   mediaMaxBytes: number;
   trustGate: SignalTrustGate;
   injectCallTranscript: (p: { peer: CallNotesPeer; text: string }) => Promise<boolean>;
+  injectGroupCallTranscript?: (p: GroupCallTranscriptTarget) => Promise<boolean>;
+  /** Our own ACI (never listed as a call participant). */
+  accountUuid?: string;
   overrides?: SignalCallNotesOverrides;
 }): SignalCallNotesHandle {
   const { cfg, config, runtime, overrides } = params;
@@ -102,6 +137,13 @@ export function startSignalCallNotes(params: {
   const audioRoot = overrides?.audioRoot ?? resolveCallNotesAudioRoot();
   const maxMinutes = config.maxMinutes ?? DEFAULT_CALL_NOTES_MAX_MINUTES;
   const allowFrom = normalizeCallNotesAllowFrom(config.allowFrom);
+  const groupTunnelBin = config.groupTunnelBin?.trim() || undefined;
+  const configuredGroups = normalizeCallNotesGroups(config.groups);
+  // Group calls need the group tunnel; without it no group is joined (the schema requires it).
+  const allowGroups = groupTunnelBin ? configuredGroups : new Set<string>();
+  if (configuredGroups.size > 0 && !groupTunnelBin) {
+    error("signal call notes: callNotes.groups without groupTunnelBin; group calls are off");
+  }
 
   const rpc = async (method: string, rpcParams: Record<string, unknown>) =>
     await signalRpcRequest(
@@ -141,46 +183,162 @@ export function startSignalCallNotes(params: {
     });
   };
 
-  const notes = createSignalCallNotes({
-    allowFrom,
-    maxCallMs: overrides?.maxCallMs ?? maxMinutes * 60_000,
-    keepAudio: config.keepAudio === true,
-    audioRoot,
-    userTimezone: cfg.agents?.defaults?.userTimezone,
-    rpc,
-    startRecorder: overrides?.startRecorder ?? startParecRecorder,
+  const postToGroup = async (groupId: string, text: string) => {
+    for (const chunk of chunkTextWithMode(text, params.textLimit, params.chunkMode)) {
+      await sendMessageSignal(`group:${groupId}`, chunk, {
+        cfg,
+        baseUrl: params.baseUrl,
+        account: params.account,
+        accountId: params.accountId,
+        maxBytes: params.mediaMaxBytes,
+      });
+    }
+  };
+
+  const transcribeGroup = async ({ filePath, groupId }: { filePath: string; groupId: string }) => {
+    const route = resolveSignalInboundRoute({
+      cfg,
+      accountId: params.accountId,
+      isGroup: true,
+      groupId,
+      senderPeerId: `group:${groupId}`,
+    });
+    const agentId = route.agentId || resolveDefaultAgentId(cfg);
+    const fileBytes = (await fs.promises.stat(filePath)).size;
+    return await transcribeAudioFile({
+      filePath,
+      cfg: withCallRecordingLimits(cfg, fileBytes),
+      agentDir: resolveAgentDir(cfg, agentId),
+      mime: "audio/wav",
+      localPathRoots: [audioRoot],
+      context: { sessionKey: route.sessionKey, channel: "signal", chatType: "group" },
+    });
+  };
+
+  const direct = {
     transcribe: overrides?.transcribe ?? transcribe,
     postToChat: overrides?.postToChat ?? postToChat,
     handToSession:
       overrides?.handToSession ??
-      (async (peer, text) => {
+      (async (peer: CallNotesPeer, text: string) => {
         if (!(await params.injectCallTranscript({ peer, text }))) {
           error(
             "signal call notes: transcript not handed to the session (caller is not allowed to message the agent: dmPolicy/allowFrom or trust gate)",
           );
         }
       }),
-    isPeerTrusted: params.trustGate.enforced
-      ? async (peer) =>
-          (
+  };
+  const group = {
+    transcribe: overrides?.transcribeGroup ?? transcribeGroup,
+    handToSession: async (
+      conversation: Extract<CallConversation, { kind: "group" }>,
+      text: string,
+    ) => {
+      const starter = conversation.startedBy;
+      const delivered =
+        starter && params.injectGroupCallTranscript
+          ? await params.injectGroupCallTranscript({
+              groupId: conversation.groupId,
+              ...(conversation.groupName ? { groupName: conversation.groupName } : {}),
+              starter: { uuid: starter.id },
+              text,
+            })
+          : false;
+      if (!delivered) {
+        error(
+          "signal call notes: group transcript not handed to the group session (the member who started the call may not message the agent in this group: groupPolicy/groupAllowFrom or trust gate)",
+        );
+      }
+    },
+  };
+
+  const requirePeer = (conversation: CallConversation): CallNotesPeer => {
+    const peer = toCallNotesPeer(conversation);
+    if (!peer) {
+      throw new Error("expected a 1:1 conversation");
+    }
+    return peer;
+  };
+
+  const core: CallNotesCore = createCallNotesCore({
+    allowDirect: allowFrom,
+    allowGroups,
+    maxCallMs: overrides?.maxCallMs ?? maxMinutes * 60_000,
+    keepAudio: config.keepAudio === true,
+    audioRoot,
+    userTimezone: cfg.agents?.defaults?.userTimezone,
+    startRecorder: overrides?.startRecorder ?? startParecRecorder,
+    transcribe: async ({ filePath, conversation }) =>
+      conversation.kind === "group"
+        ? await group.transcribe({ filePath, groupId: conversation.groupId })
+        : await direct.transcribe({ filePath, peer: requirePeer(conversation) }),
+    post: async (conversation, text) =>
+      conversation.kind === "group"
+        ? await postToGroup(conversation.groupId, text)
+        : await direct.postToChat(requirePeer(conversation), text),
+    handToSession: async (conversation, text) =>
+      conversation.kind === "group"
+        ? await group.handToSession(conversation, text)
+        : await direct.handToSession(requirePeer(conversation), text),
+    // The Signal trust gate for 1:1 callers (group call starters passed it on the trigger).
+    isAllowed: params.trustGate.enforced
+      ? async (conversation) => {
+          if (conversation.kind !== "direct") {
+            return true;
+          }
+          const peer = requirePeer(conversation);
+          return (
             await params.trustGate.evaluate({
               envelope: { sourceUuid: peer.uuid, sourceNumber: peer.number },
               kind: "dm",
             })
-          ).allow
+          ).allow;
+        }
       : undefined,
     log,
     error,
     ...(overrides?.now ? { now: overrides.now } : {}),
     ...(overrides?.stuckCheckMs !== undefined ? { stuckCheckMs: overrides.stuckCheckMs } : {}),
   });
+  const directSource = attachSignalDirectSource(core, rpc);
+  const notes: SignalCallNotes = {
+    onCallEvent: directSource.onCallEvent,
+    onSubscribed: () => core.reconcile(directSource),
+    stop: core.stop,
+    activeCallId: core.activeCallId,
+    idle: core.idle,
+  };
+
+  let groupSource: SignalGroupCallSource | undefined;
+  if (groupTunnelBin && allowGroups.size > 0) {
+    let groupSink: ReturnType<CallNotesCore["attach"]> | undefined;
+    groupSource = createSignalGroupCallSource({
+      groupTunnelBin,
+      rpc,
+      sink: () => groupSink,
+      ...(params.accountUuid ? { selfAci: params.accountUuid } : {}),
+      ...(overrides?.spawnGroupTunnel ? { spawnTunnel: overrides.spawnGroupTunnel } : {}),
+      log,
+      error,
+      ...(overrides?.now ? { now: overrides.now } : {}),
+    });
+    groupSink = core.attach(groupSource);
+  }
+  const groupHooks: SignalCallNotesHooks | undefined = groupSource
+    ? {
+        onGroupCallUpdate: groupSource.onGroupCallUpdate,
+        onOpaqueCallMessage: groupSource.onOpaqueCallMessage,
+        noteName: groupSource.noteName,
+      }
+    : undefined;
 
   log(
-    `signal call notes: on (${allowFrom.size} allowed caller${allowFrom.size === 1 ? "" : "s"}, max ${maxMinutes} min, audio ${config.keepAudio ? "kept" : "deleted after transcript"})`,
+    `signal call notes: on (${allowFrom.size} allowed caller${allowFrom.size === 1 ? "" : "s"}, ${allowGroups.size} group${allowGroups.size === 1 ? "" : "s"}, max ${maxMinutes} min, audio ${config.keepAudio ? "kept" : "deleted after transcript"})`,
   );
 
   return {
     notes,
+    ...(groupHooks ? { groupHooks } : {}),
     subscription: {
       onEvent: notes.onCallEvent,
       onSubscribed: () => {
@@ -193,6 +351,7 @@ export function startSignalCallNotes(params: {
     },
     stop: async () => {
       await notes.stop();
+      await groupSource?.dispose();
     },
   };
 }

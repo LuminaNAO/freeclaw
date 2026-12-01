@@ -50,6 +50,7 @@ import { sendMessageSignal, sendReadReceiptSignal, sendTypingSignal } from "../s
 import type { SignalTrustedSender } from "../trust/gate.js";
 import { handleSignalDirectMessageAccess, resolveSignalAccessState } from "./access-policy.js";
 import type {
+  SignalCallNotesHooks,
   SignalEnvelope,
   SignalEventHandlerDeps,
   SignalReactionMessage,
@@ -565,6 +566,69 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     return true;
   }
 
+  /**
+   * signal-call-notes §6: a group call transcript enters the group's session through the same
+   * inbound path a group message takes, attributed to the member who started the call (trust
+   * gate and group access apply). Never a command; the agent was in the call, so it counts as
+   * addressed to the agent.
+   */
+  async function injectGroupCallTranscript(params: {
+    groupId: string;
+    groupName?: string;
+    starter: { uuid: string; name?: string };
+    text: string;
+  }): Promise<boolean> {
+    const sender = resolveSignalSender({ sourceUuid: params.starter.uuid });
+    if (!sender) {
+      return false;
+    }
+    const gateResult = await deps.trustGate.evaluate({
+      envelope: { sourceUuid: params.starter.uuid },
+      kind: "group",
+      groupId: params.groupId,
+    });
+    if (!gateResult.allow) {
+      return false;
+    }
+    const { resolveAccessDecision } = await resolveSignalAccessState({
+      accountId: deps.accountId,
+      dmPolicy: deps.dmPolicy,
+      groupPolicy: deps.groupPolicy,
+      allowFrom: deps.allowFrom,
+      groupAllowFrom: deps.groupAllowFrom,
+      sender,
+    });
+    if (resolveAccessDecision(true).decision !== "allow") {
+      return false;
+    }
+    const senderRecipient = resolveSignalRecipient(sender);
+    if (!senderRecipient) {
+      return false;
+    }
+    const senderDisplay = formatSignalSenderDisplay(sender);
+    await handleSignalInboundMessage({
+      senderName: params.starter.name ?? senderDisplay,
+      senderDisplay,
+      senderRecipient,
+      senderPeerId: resolveSignalPeerId(sender),
+      groupId: params.groupId,
+      ...(params.groupName ? { groupName: params.groupName } : {}),
+      isGroup: true,
+      bodyText: params.text,
+      commandBody: params.text,
+      timestamp: Date.now(),
+      commandAuthorized: false,
+      wasMentioned: true,
+      trusted: gateResult.trusted,
+    });
+    return true;
+  }
+
+  let callNotesHooks: SignalCallNotesHooks | undefined;
+  const setCallNotesHooks = (hooks: SignalCallNotesHooks | undefined) => {
+    callNotesHooks = hooks;
+  };
+
   const handleEvent = async (event: { event?: string; data?: string }) => {
     if (event.event !== "receive" || !event.data) {
       return;
@@ -639,6 +703,45 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       return;
     }
     const trusted = gateResult.trusted;
+
+    // signal-call-notes §6: group call triggers and media keys go to call notes (when on) and
+    // nowhere else; they never reach a session as messages.
+    const hooks = callNotesHooks;
+    const senderAci = sender.kind === "uuid" ? sender.raw.toLowerCase() : undefined;
+    const opaqueMessage = envelope.callMessage?.opaqueMessage;
+    if (opaqueMessage) {
+      if (hooks && senderAci && typeof opaqueMessage.opaque === "string") {
+        hooks.onOpaqueCallMessage({
+          senderAci,
+          senderDeviceId: typeof envelope.sourceDevice === "number" ? envelope.sourceDevice : 0,
+          opaque: opaqueMessage.opaque,
+          ...(typeof envelope.timestamp === "number" ? { sentAt: envelope.timestamp } : {}),
+        });
+      }
+      return;
+    }
+    if (hooks && senderAci && gateGroupId && envelope.sourceName?.trim()) {
+      hooks.noteName(senderAci, envelope.sourceName.trim());
+    }
+    if (dataMessage?.groupCallUpdate && gateGroupId && senderAci) {
+      if (hooks) {
+        const eraId = dataMessage.groupCallUpdate.eraId?.trim();
+        hooks.onGroupCallUpdate({
+          groupId: gateGroupId,
+          ...(dataMessage.groupInfo?.groupName
+            ? { groupName: dataMessage.groupInfo.groupName }
+            : {}),
+          ...(eraId ? { eraId } : {}),
+          starter: {
+            uuid: senderAci,
+            ...(envelope.sourceName?.trim() ? { name: envelope.sourceName.trim() } : {}),
+          },
+        });
+      }
+      if (!dataMessage.message?.trim() && !dataMessage.attachments?.length) {
+        return;
+      }
+    }
     const reaction = deps.isSignalReactionMessage(envelope.reactionMessage)
       ? envelope.reactionMessage
       : deps.isSignalReactionMessage(dataMessage?.reaction)
@@ -965,5 +1068,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       trusted,
     });
   };
-  return Object.assign(handleEvent, { injectCallTranscript });
+  return Object.assign(handleEvent, {
+    injectCallTranscript,
+    injectGroupCallTranscript,
+    setCallNotesHooks,
+  });
 }

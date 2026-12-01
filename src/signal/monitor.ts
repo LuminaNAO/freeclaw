@@ -809,8 +809,12 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
         mediaMaxBytes,
         trustGate,
         injectCallTranscript: handleEvent.injectCallTranscript,
+        injectGroupCallTranscript: handleEvent.injectGroupCallTranscript,
+        ...(accountInfo.config.accountUuid ? { accountUuid: accountInfo.config.accountUuid } : {}),
         overrides: opts.callNotesDeps,
       });
+      // signal-call-notes §6: group call triggers and media keys (only with callNotes.groups).
+      handleEvent.setCallNotesHooks(callNotes.groupHooks);
     }
 
     // Attaching to the daemon's SSE events endpoint is what starts message

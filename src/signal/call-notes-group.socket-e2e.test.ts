@@ -1,0 +1,493 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+// signal-call-notes §6.4/§6.6: the real Signal monitor, socket client, call notes core,
+// signal-group source, recorder process handling and transcribeAudioFile, against:
+// - a fake signal-cli JSON-RPC socket daemon that sends groupCallUpdate data messages and opaque
+//   call messages, answers getGroupCallAuth and listContacts, and logs every RPC;
+// - a fake signal-group-call-tunnel that logs its argv and every stdin line, and plays
+//   ready / joined / participants / speaking / ended;
+// - a fake recorder with parec's argv and a fake CLI audio model.
+// No account, no SFU, no network.
+
+const replyMock = vi.hoisted(() => vi.fn());
+const writeConfigFileMock = vi.hoisted(() => vi.fn());
+let config: Record<string, unknown> = {};
+
+vi.mock("../config/config.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../config/config.js")>();
+  return { ...actual, loadConfig: () => config, writeConfigFile: writeConfigFileMock };
+});
+vi.mock("../auto-reply/reply.js", () => ({
+  getReplyFromConfig: (...args: unknown[]) => replyMock(...args),
+}));
+vi.mock("../pairing/pairing-store.js", () => ({
+  readChannelAllowFromStore: vi.fn().mockResolvedValue([]),
+  upsertChannelPairingRequest: vi.fn().mockResolvedValue({ code: "X", created: true }),
+}));
+vi.mock("../config/sessions.js", () => ({
+  resolveStorePath: vi.fn(() => "/tmp/openclaw-sessions.json"),
+  updateLastRoute: vi.fn(),
+  readSessionUpdatedAt: vi.fn(() => undefined),
+  recordSessionMetaFromInbound: vi.fn().mockResolvedValue(undefined),
+}));
+
+const { monitorSignalProvider } = await import("./monitor.js");
+const { createParecRecorder } = await import("../call-notes/recorder.js");
+
+const ACCOUNT = "+15550001111";
+const SELF = "99999999-9999-4999-8999-999999999999";
+const ALICE = "a1a1a1a1-0000-4000-8000-000000000001";
+const BOB = "b2b2b2b2-0000-4000-8000-000000000002";
+const MALLORY = "c3c3c3c3-0000-4000-8000-000000000003";
+const GROUP = "Z3JvdXAtZW5hYmxlZC0wMDAwMDAwMDAwMDAwMDAwMDA=";
+const OTHER_GROUP = "Z3JvdXAtb3RoZXItMDAwMDAwMDAwMDAwMDAwMDAwMDA=";
+
+// The fake daemon. FAKE_SCENARIO picks what it sends after subscribeReceive.
+const FAKE_SIGNAL_CLI = String.raw`#!/usr/bin/env node
+const net = require("net");
+const fs = require("fs");
+const argv = process.argv.slice(2);
+const sockPath = argv[argv.indexOf("--socket") + 1];
+const scenario = process.env.FAKE_SCENARIO;
+const log = (line) => fs.appendFileSync(process.env.FAKE_LOG_FILE, line + "\n");
+const receivers = new Set();
+const envelope = (env) => {
+  for (const c of receivers) {
+    c.write(JSON.stringify({ jsonrpc: "2.0", method: "receive", params: { subscription: 0, result: { envelope: env, account: "${ACCOUNT}" } } }) + "\n");
+  }
+};
+const groupCallUpdate = (groupId, source, name) => envelope({
+  sourceUuid: source, sourceName: name, sourceDevice: 1, timestamp: Date.now(),
+  dataMessage: { timestamp: Date.now(), groupInfo: { groupId, groupName: groupId === "${GROUP}" ? "Planning" : "Other", type: "DELIVER" }, groupCallUpdate: { eraId: "era-1" } },
+});
+const opaque = (source, device, bytes) => envelope({
+  sourceUuid: source, sourceDevice: device, timestamp: Date.now() - 30,
+  callMessage: { opaqueMessage: { opaque: bytes, urgency: "DROPPABLE" } },
+});
+const play = (when, fn) => setTimeout(fn, when);
+const server = net.createServer((c) => {
+  let buf = "";
+  const send = (o) => c.write(JSON.stringify({ jsonrpc: "2.0", ...o }) + "\n");
+  c.on("close", () => receivers.delete(c));
+  c.on("data", (d) => {
+    buf += d;
+    let nl;
+    while ((nl = buf.indexOf("\n")) !== -1) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      log(line);
+      const req = JSON.parse(line);
+      if (req.method === "subscribeReceive") {
+        receivers.add(c);
+        send({ result: 0, id: req.id });
+        // An opaque message before any call runs: ignored.
+        play(50, () => opaque("${ALICE}", 2, "RUFSTFk="));
+        if (scenario === "join" || scenario === "maxMinutes" || scenario === "noSpeaking") {
+          play(150, () => groupCallUpdate("${OTHER_GROUP}", "${BOB}", "Bob"));
+          play(250, () => groupCallUpdate("${GROUP}", "${ALICE}", "Alice"));
+          // Media keys once the call runs: a member's, a non-member's.
+          play(900, () => opaque("${BOB}", 3, "S0VZLUJPQg=="));
+          play(950, () => opaque("${MALLORY}", 1, "TUFMTE9SWQ=="));
+        } else if (scenario === "otherOnly") {
+          play(150, () => groupCallUpdate("${OTHER_GROUP}", "${BOB}", "Bob"));
+        }
+      } else if (req.method === "subscribeCallEvents") {
+        send({ result: 1, id: req.id });
+      } else if (req.method === "getGroupCallAuth") {
+        send({ result: {
+          membershipProof: Buffer.from("proof-token").toString("base64"),
+          groupId: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+          members: [
+            { aci: "${ALICE}", memberId: "QUxJQ0U=" },
+            { aci: "${BOB}", memberId: "Qk9C" },
+            { aci: "${SELF}", memberId: "U0VMRg==" },
+          ],
+        }, id: req.id });
+      } else if (req.method === "listContacts") {
+        send({ result: [
+          { uuid: "${ALICE}", profile: { givenName: "Alice", familyName: "Archer" } },
+          { uuid: "${BOB}", name: "Bob B" },
+        ], id: req.id });
+      } else if (req.method === "send") {
+        send({ result: { timestamp: 42 }, id: req.id });
+      } else {
+        send({ result: {}, id: req.id });
+      }
+    }
+  });
+  c.on("error", () => {});
+});
+server.listen(sockPath);
+process.on("SIGTERM", () => { server.close(); try { fs.unlinkSync(sockPath); } catch {} process.exit(0); });
+`;
+
+// The fake group-call tunnel: logs argv and stdin; plays the call per FAKE_TUNNEL_MODE.
+const FAKE_GROUP_TUNNEL = String.raw`#!/usr/bin/env node
+const fs = require("fs");
+const readline = require("readline");
+const log = (o) => fs.appendFileSync(process.env.FAKE_TUNNEL_LOG, JSON.stringify(o) + "\n");
+log({ argv: process.argv.slice(2) });
+const mode = process.env.FAKE_TUNNEL_MODE;
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
+let configured = false;
+let ended = false;
+const end = (reason) => { if (!ended) { ended = true; out({ type: "ended", reason }); setTimeout(() => process.exit(0), 20); } };
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  log({ stdin: msg });
+  if (!configured) {
+    configured = true;
+    out({ type: "ready", outputDeviceName: "signal_output_group_4242" });
+    setTimeout(() => out({ type: "joined" }), 50);
+    setTimeout(() => out({ type: "participants", participants: [
+      { aci: "${ALICE}", demuxId: 32 }, { aci: "${BOB}", demuxId: 64 }, { aci: "${SELF}", demuxId: 96 } ] }), 80);
+    if (mode !== "noSpeaking") {
+      setTimeout(() => out({ type: "speaking", aci: "${ALICE}", state: "start" }), 150);
+      setTimeout(() => out({ type: "speaking", aci: "${ALICE}", state: "stop" }), 2200);
+      setTimeout(() => out({ type: "speaking", aci: "${BOB}", state: "start" }), 2300);
+      setTimeout(() => out({ type: "speaking", aci: "${BOB}", state: "stop" }), 4300);
+    }
+    if (mode !== "untilLeave") {
+      setTimeout(() => out({ type: "participants", participants: [{ aci: "${SELF}", demuxId: 96 }] }), 4400);
+      setTimeout(() => end("empty"), 4500);
+    }
+    return;
+  }
+  if (msg.type === "leave") end("leave");
+});
+rl.on("close", () => end("stdinClosed"));
+process.on("SIGTERM", () => process.exit(0));
+`;
+
+const FAKE_RECORDER = String.raw`#!/usr/bin/env node
+const fs = require("fs");
+fs.appendFileSync(process.env.FAKE_RECORDER_LOG, JSON.stringify(process.argv.slice(2)) + "\n");
+const header = Buffer.alloc(44);
+header.write("RIFF", 0); header.writeUInt32LE(0x7fffffff, 4); header.write("WAVEfmt ", 8);
+header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22);
+header.writeUInt32LE(48000, 24); header.writeUInt32LE(96000, 28); header.writeUInt16LE(2, 32);
+header.writeUInt16LE(16, 34); header.write("data", 36); header.writeUInt32LE(0x7fffffff, 40);
+process.stdout.write(header);
+const timer = setInterval(() => process.stdout.write(Buffer.alloc(4800, 1)), 50);
+process.on("SIGTERM", () => {
+  clearInterval(timer);
+  fs.appendFileSync(process.env.FAKE_RECORDER_LOG, JSON.stringify(["stopped"]) + "\n");
+  process.exit(0);
+});
+`;
+
+// Fake STT: the file name tells which turn it is (turn-<n>.wav or call.wav).
+const FAKE_STT = String.raw`#!/usr/bin/env node
+const fs = require("fs");
+const file = process.argv[2];
+fs.appendFileSync(process.env.FAKE_STT_LOG, file + "\n");
+const m = /turn-(\d+)\.wav$/.exec(file);
+const said = ["let us move the launch to friday", "friday works for me"];
+process.stdout.write((m ? said[Number(m[1])] ?? "and more" : "the whole call in one block") + "\n");
+`;
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const r of roots.splice(0)) {
+    fs.rmSync(r, { recursive: true, force: true });
+  }
+  replyMock.mockReset();
+});
+
+function waitFor(cond: () => boolean, timeoutMs = 15_000): Promise<void> {
+  const started = Date.now();
+  return new Promise((resolve, reject) => {
+    const tick = () => {
+      if (cond()) {
+        resolve();
+      } else if (Date.now() - started > timeoutMs) {
+        reject(new Error("timed out waiting for condition"));
+      } else {
+        setTimeout(tick, 20);
+      }
+    };
+    tick();
+  });
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function startHarness(params: {
+  scenario: string;
+  tunnelMode?: string;
+  callNotes?: Record<string, unknown> | null;
+  maxCallMs?: number;
+}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "groupcall-e2e-"));
+  roots.push(root);
+  fs.chmodSync(root, 0o700);
+  const write = (name: string, body: string) => {
+    const p = path.join(root, name);
+    fs.writeFileSync(p, body, { mode: 0o755 });
+    return p;
+  };
+  const cli = write("signal-cli", FAKE_SIGNAL_CLI);
+  const groupTunnelBin = write("signal-group-call-tunnel", FAKE_GROUP_TUNNEL);
+  const recorderBin = write("fake-parec", FAKE_RECORDER);
+  const stt = write("fake-stt", FAKE_STT);
+  const files = {
+    rpc: path.join(root, "rpc.log"),
+    tunnel: path.join(root, "tunnel.log"),
+    recorder: path.join(root, "recorder.log"),
+    stt: path.join(root, "stt.log"),
+  };
+  for (const f of Object.values(files)) {
+    fs.writeFileSync(f, "");
+  }
+  Object.assign(process.env, {
+    FAKE_LOG_FILE: files.rpc,
+    FAKE_SCENARIO: params.scenario,
+    FAKE_TUNNEL_LOG: files.tunnel,
+    FAKE_TUNNEL_MODE: params.tunnelMode ?? params.scenario,
+    FAKE_RECORDER_LOG: files.recorder,
+    FAKE_STT_LOG: files.stt,
+  });
+  const audioRoot = path.join(root, "state", "call-notes");
+  const callNotes =
+    params.callNotes === null
+      ? undefined
+      : {
+          enabled: true,
+          allowFrom: [],
+          tunnelBin: path.join(root, "signal-call-tunnel"),
+          groups: [GROUP],
+          groupTunnelBin,
+          ...params.callNotes,
+        };
+  config = {
+    messages: {},
+    tools: {
+      media: { audio: { models: [{ type: "cli", command: stt, args: ["{{MediaPath}}"] }] } },
+    },
+    channels: {
+      signal: {
+        account: ACCOUNT,
+        accountUuid: SELF,
+        cliPath: cli,
+        socketPath: path.join(root, "sockets", "default.sock"),
+        dmPolicy: "allowlist",
+        allowFrom: [],
+        groupPolicy: "allowlist",
+        groupAllowFrom: [`uuid:${ALICE}`, `uuid:${BOB}`],
+        startupTimeoutMs: 15_000,
+        ...(callNotes ? { callNotes } : {}),
+      },
+    },
+  };
+  replyMock.mockResolvedValue({ text: "noted: launch on friday" });
+  const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() as never };
+  const abort = new AbortController();
+  const done = monitorSignalProvider({
+    abortSignal: abort.signal,
+    runtime: runtime as never,
+    callNotesDeps: {
+      audioRoot,
+      startRecorder: createParecRecorder(recorderBin),
+      stuckCheckMs: 50,
+      ...(params.maxCallMs ? { maxCallMs: params.maxCallMs } : {}),
+    },
+  });
+  const lines = (f: string) => fs.readFileSync(f, "utf8").split("\n").filter(Boolean);
+  const rpc = () =>
+    lines(files.rpc).map(
+      (l) => JSON.parse(l) as { method: string; params?: Record<string, unknown> },
+    );
+  const methods = () => rpc().map((e) => e.method);
+  const sends = () =>
+    rpc()
+      .filter((e) => e.method === "send")
+      .map((e) => e.params as { message?: string; recipient?: string[]; groupId?: string });
+  const tunnelLog = () =>
+    lines(files.tunnel).map(
+      (l) => JSON.parse(l) as { argv?: string[]; stdin?: Record<string, unknown> },
+    );
+  const tunnelStdin = () =>
+    tunnelLog()
+      .map((e) => e.stdin)
+      .filter((m): m is Record<string, unknown> => Boolean(m));
+  const recorderRuns = () =>
+    lines(files.recorder)
+      .map((l) => JSON.parse(l) as string[])
+      .filter((a) => a[0] !== "stopped");
+  const recorderStops = () => lines(files.recorder).filter((l) => l.includes("stopped")).length;
+  const stop = async () => {
+    abort.abort();
+    await done;
+    // Audit invariants: never a call of our own, never a Signal message other than the posts,
+    // never the input device, every recorder stopped, the tunnel only ever in receive-only mode.
+    expect(methods()).not.toContain("startCall");
+    expect(JSON.stringify(recorderRuns())).not.toContain("signal_input");
+    expect(recorderStops()).toBe(recorderRuns().length);
+    for (const entry of tunnelLog()) {
+      if (entry.argv) {
+        expect(entry.argv).toEqual(["--receive-only"]);
+      }
+    }
+  };
+  return {
+    root,
+    audioRoot,
+    runtime,
+    methods,
+    rpc,
+    sends,
+    tunnelLog,
+    tunnelStdin,
+    recorderRuns,
+    stop,
+  };
+}
+
+describe("signal-group call notes over a fake signal-cli socket and a fake group tunnel", () => {
+  it("joins only the enabled group; posts speaker turns to the group; the turn goes to the group session", async () => {
+    const h = await startHarness({ scenario: "join" });
+    try {
+      await waitFor(() => replyMock.mock.calls.length > 0);
+      await waitFor(() => h.sends().length >= 2);
+      // getGroupCallAuth only for the enabled group, once.
+      const auths = h.rpc().filter((e) => e.method === "getGroupCallAuth");
+      expect(auths.map((e) => e.params?.groupId)).toEqual([GROUP]);
+      // The tunnel got the join config with Signal's SFU parameters.
+      const [joinConfig] = h.tunnelStdin();
+      expect(joinConfig).toEqual({
+        groupId: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+        sfuUrl: "https://sfu.voip.signal.org",
+        hkdfExtraInfo: "",
+        membershipProof: Buffer.from("proof-token").toString("base64"),
+        members: [
+          { aci: ALICE, memberId: "QUxJQ0U=" },
+          { aci: BOB, memberId: "Qk9C" },
+          { aci: SELF, memberId: "U0VMRg==" },
+        ],
+      });
+      // Recorder on the tunnel's output device monitor.
+      expect(h.recorderRuns()).toEqual([
+        [
+          "--device=signal_output_group_4242.monitor",
+          "--rate=48000",
+          "--channels=1",
+          "--format=s16le",
+          "--file-format=wav",
+        ],
+      ]);
+      // The post goes to the group, with names and speaker turns.
+      const [post, reply] = h.sends();
+      expect(post?.groupId).toBe(GROUP);
+      expect(post?.recipient).toBeUndefined();
+      expect(post?.message).toMatch(
+        /^Call transcript \(\d{4}-\d{2}-\d{2} \d{2}:\d{2}[^,]*, 0:0\d, Alice Archer, Bob B\):\nAlice Archer: let us move the launch to friday\nBob B: friday works for me$/,
+      );
+      // The session turn: the group's session, attributed to the member who started the call.
+      const ctx = replyMock.mock.calls[0]?.[0] as Record<string, unknown>;
+      expect(ctx.ChatType).toBe("group");
+      expect(ctx.From).toBe(`group:${GROUP}`);
+      expect(String(ctx.SessionKey)).toContain(GROUP.toLowerCase());
+      expect(ctx.BodyForAgent).toMatch(
+        /^\[Signal group call, 0:0\d, Alice Archer, Bob B\] Alice Archer: let us move the launch to friday\nBob B: friday works for me$/,
+      );
+      expect(ctx.CommandAuthorized).toBe(false);
+      expect(reply?.groupId).toBe(GROUP);
+      expect(reply?.message).toBe("noted: launch on friday");
+      // Audio deleted after success.
+      await waitFor(() => !fs.existsSync(h.audioRoot) || fs.readdirSync(h.audioRoot).length === 0);
+      // Ended by the tunnel (empty call): the source does not send leave after the end.
+      expect(h.tunnelStdin().filter((m) => m.type === "leave")).toEqual([]);
+    } finally {
+      await h.stop();
+    }
+  }, 30_000);
+
+  it("forwards opaque call messages from group members only, and only while the call runs", async () => {
+    const h = await startHarness({ scenario: "join" });
+    try {
+      await waitFor(() => h.sends().length >= 1);
+      const callMessages = h.tunnelStdin().filter((m) => m.type === "callMessage");
+      expect(callMessages).toHaveLength(1);
+      expect(callMessages[0]).toMatchObject({
+        type: "callMessage",
+        senderAci: BOB,
+        senderDeviceId: 3,
+        opaque: "S0VZLUJPQg==",
+      });
+      expect(callMessages[0]?.ageMs).toEqual(expect.any(Number));
+      // The one before the call (from a member) and the non-member's never reached the tunnel,
+      // and no opaque payload is ever logged.
+      const logged = JSON.stringify([...h.runtime.log.mock.calls, ...h.runtime.error.mock.calls]);
+      expect(logged).not.toContain("RUFSTFk=");
+      expect(logged).not.toContain("TUFMTE9SWQ==");
+      expect(logged).not.toContain("S0VZLUJPQg==");
+      // Opaque call messages never become session turns or posts.
+      expect(replyMock.mock.calls).toHaveLength(1);
+    } finally {
+      await h.stop();
+    }
+  }, 30_000);
+
+  it("never joins a group that is not enabled", async () => {
+    const h = await startHarness({ scenario: "otherOnly" });
+    try {
+      await waitFor(() => h.methods().includes("subscribeReceive"));
+      await sleep(600);
+      expect(h.methods()).not.toContain("getGroupCallAuth");
+      expect(h.tunnelLog()).toEqual([]);
+      expect(h.sends()).toEqual([]);
+      expect(replyMock).not.toHaveBeenCalled();
+    } finally {
+      await h.stop();
+    }
+  }, 30_000);
+
+  it("never joins when callNotes is off (or has no groups)", async () => {
+    for (const callNotes of [null, { enabled: false }, { groups: [] }]) {
+      const h = await startHarness({ scenario: "join", callNotes });
+      try {
+        await waitFor(() => h.methods().includes("subscribeReceive"));
+        await sleep(600);
+        expect(h.methods()).not.toContain("getGroupCallAuth");
+        expect(h.tunnelLog()).toEqual([]);
+        expect(h.sends()).toEqual([]);
+      } finally {
+        await h.stop();
+      }
+    }
+  }, 30_000);
+
+  it("maxMinutes sends leave to the tunnel; the transcript is still posted to the group", async () => {
+    const h = await startHarness({
+      scenario: "maxMinutes",
+      tunnelMode: "untilLeave",
+      maxCallMs: 700,
+    });
+    try {
+      await waitFor(() => h.sends().length >= 1);
+      expect(h.tunnelStdin().filter((m) => m.type === "leave")).toHaveLength(1);
+      expect(h.sends()[0]?.groupId).toBe(GROUP);
+      expect(h.sends()[0]?.message).toMatch(/^Call transcript \([^)]*Alice Archer, Bob B\):\n/);
+      // The update for the same call after we left does not rejoin it.
+      expect(h.rpc().filter((e) => e.method === "getGroupCallAuth")).toHaveLength(1);
+    } finally {
+      await h.stop();
+    }
+  }, 30_000);
+
+  it("without speaking events: one block plus who was in the call", async () => {
+    const h = await startHarness({ scenario: "noSpeaking" });
+    try {
+      await waitFor(() => h.sends().length >= 1);
+      expect(h.sends()[0]?.message).toMatch(
+        /^Call transcript \([^)]*, Alice Archer, Bob B\):\nthe whole call in one block$/,
+      );
+    } finally {
+      await h.stop();
+    }
+  }, 30_000);
+});

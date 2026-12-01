@@ -1,0 +1,448 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import readline from "node:readline";
+import type { CallParticipant, CallSource, CallSourceSink } from "../call-notes/types.js";
+
+/**
+ * signal-call-notes §6.3/§6.6 source `signal-group`: joins a Signal group call as a silent
+ * note-taker through `signal-group-call-tunnel --receive-only`.
+ *
+ * - Trigger: a data message with `groupCallUpdate` in a group listed in `callNotes.groups`
+ *   (the core checks the allow-list and declines everything else; nothing rings, so a decline
+ *   is a no-op here).
+ * - Join: `getGroupCallAuth {groupId}`, then spawn the tunnel and write the join config.
+ * - Media keys: opaque call messages from members of the group whose call is running go to
+ *   the tunnel's stdin. Others, and any that arrive with no call running, are dropped and never
+ *   logged in full.
+ * - Leave: `{"type":"leave"}` on stdin, then stdin close. A tunnel that does not exit within
+ *   the grace period is killed.
+ * - The source never sends a Signal message and never starts a call.
+ */
+
+const ACI_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+export const SIGNAL_SFU_URL = "https://sfu.voip.signal.org";
+const TUNNEL_EXIT_GRACE_MS = 5_000;
+const TUNNEL_READY_TIMEOUT_MS = 30_000;
+const MAX_TUNNEL_LINE = 64 * 1024;
+
+export type GroupCallAuth = {
+  membershipProof: string;
+  members: Array<{ aci: string; memberId: string }>;
+  groupId: string;
+};
+
+export type GroupTunnelProcess = Pick<ChildProcess, "stdin" | "stdout" | "stderr" | "pid"> & {
+  kill: (signal?: NodeJS.Signals) => boolean;
+  once: ChildProcess["once"];
+  exitCode: number | null;
+  signalCode: NodeJS.Signals | null;
+};
+
+export type SpawnGroupTunnel = (bin: string, args: string[]) => GroupTunnelProcess;
+
+export const spawnGroupTunnel: SpawnGroupTunnel = (bin, args) =>
+  spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"], env: process.env });
+
+export type SignalGroupCallSource = CallSource & {
+  /** A data message with `groupCallUpdate` arrived in this group. */
+  onGroupCallUpdate: (params: {
+    groupId: string;
+    groupName?: string;
+    eraId?: string;
+    starter?: { uuid: string; name?: string };
+  }) => void;
+  /** An opaque call message (callMessage.opaqueMessage) from `senderAci`. */
+  onOpaqueCallMessage: (params: {
+    senderAci: string;
+    senderDeviceId: number;
+    opaque: string;
+    receivedAt?: number;
+    sentAt?: number;
+  }) => void;
+  /** Remember a display name seen in a group (envelope sourceName). */
+  noteName: (aci: string, name: string) => void;
+  /** Kill any tunnel left (channel stopping). */
+  dispose: () => Promise<void>;
+};
+
+type Running = {
+  callId: string;
+  groupId: string;
+  eraId?: string;
+  onReady?: (device: string | undefined) => void;
+  members: Set<string>;
+  tunnel?: GroupTunnelProcess;
+  exited: Promise<void>;
+  ended: boolean;
+  outputDevice?: string;
+};
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function parseAuth(value: unknown): GroupCallAuth {
+  const v = value as Partial<GroupCallAuth> | null;
+  if (!v || typeof v !== "object") {
+    throw new Error("getGroupCallAuth returned nothing");
+  }
+  const ok = (s: unknown) => typeof s === "string" && s.length > 0 && BASE64_RE.test(s);
+  if (!ok(v.membershipProof) || !ok(v.groupId) || !Array.isArray(v.members)) {
+    throw new Error("getGroupCallAuth returned an incomplete result");
+  }
+  const members = v.members
+    .filter(
+      (m): m is { aci: string; memberId: string } =>
+        Boolean(m) &&
+        typeof m.aci === "string" &&
+        ACI_RE.test(m.aci.toLowerCase()) &&
+        ok(m.memberId),
+    )
+    .map((m) => ({ aci: m.aci.toLowerCase(), memberId: m.memberId }));
+  if (members.length === 0) {
+    throw new Error("getGroupCallAuth returned no members");
+  }
+  return { membershipProof: v.membershipProof!, groupId: v.groupId!, members };
+}
+
+export function createSignalGroupCallSource(params: {
+  groupTunnelBin: string;
+  rpc: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+  sink: () => CallSourceSink | undefined;
+  /** Our own ACI: never reported as a participant. */
+  selfAci?: string;
+  spawnTunnel?: SpawnGroupTunnel;
+  log: (message: string) => void;
+  error: (message: string) => void;
+  now?: () => number;
+  exitGraceMs?: number;
+  readyTimeoutMs?: number;
+}): SignalGroupCallSource {
+  const spawnTunnel = params.spawnTunnel ?? spawnGroupTunnel;
+  const now = params.now ?? Date.now;
+  const exitGraceMs = params.exitGraceMs ?? TUNNEL_EXIT_GRACE_MS;
+  const readyTimeoutMs = params.readyTimeoutMs ?? TUNNEL_READY_TIMEOUT_MS;
+  const selfAci = params.selfAci?.toLowerCase();
+  /** Group id -> call id of an offer the core has not answered yet. */
+  const offered = new Map<string, string>();
+  const offeredGroup = new Map<string, { groupId: string; eraId?: string }>();
+  const leftEras = new Map<string, string>();
+  let running: Running | undefined;
+  /** Profile names from signal-cli (listContacts): preferred (§6.3 "profile name"). */
+  const profileNames = new Map<string, string>();
+  /** Names seen on envelopes in groups: a fallback when no profile name is known. */
+  const seenNames = new Map<string, string>();
+  const lookedUp = new Set<string>();
+
+  const send = (call: Running, line: Record<string, unknown>) => {
+    const stdin = call.tunnel?.stdin;
+    if (stdin && !stdin.destroyed && stdin.writable) {
+      stdin.write(`${JSON.stringify(line)}\n`);
+    }
+  };
+
+  const lookupNames = async (acis: string[]) => {
+    const missing = acis.filter((aci) => !lookedUp.has(aci));
+    if (missing.length === 0) {
+      return;
+    }
+    for (const aci of missing) {
+      lookedUp.add(aci);
+    }
+    try {
+      const contacts = await params.rpc("listContacts", { recipient: missing });
+      if (!Array.isArray(contacts)) {
+        return;
+      }
+      for (const c of contacts as Array<Record<string, unknown>>) {
+        const uuid = typeof c.uuid === "string" ? c.uuid.toLowerCase() : undefined;
+        const profile = (c.profile ?? {}) as Record<string, unknown>;
+        const profileName = [profile.givenName, profile.familyName]
+          .filter((p): p is string => typeof p === "string" && p.trim() !== "")
+          .join(" ")
+          .trim();
+        const name =
+          profileName ||
+          (typeof c.name === "string" && c.name.trim()) ||
+          (typeof c.givenName === "string" && c.givenName.trim()) ||
+          "";
+        if (uuid && name) {
+          profileNames.set(uuid, name);
+        }
+      }
+    } catch (err) {
+      params.log(`call notes (signal-group): name lookup failed: ${errorText(err)}`);
+    }
+  };
+
+  const toParticipants = (acis: string[]): CallParticipant[] =>
+    acis.map((aci) => {
+      const name = profileNames.get(aci) ?? seenNames.get(aci);
+      return name ? { id: aci, name } : { id: aci };
+    });
+
+  const handleLine = (call: Running, line: string) => {
+    const sink = params.sink();
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (!sink || call.ended) {
+      return;
+    }
+    switch (msg.type) {
+      case "ready": {
+        const device = typeof msg.outputDeviceName === "string" ? msg.outputDeviceName : "";
+        call.outputDevice = device.trim() || undefined;
+        call.onReady?.(call.outputDevice);
+        return;
+      }
+      case "joined":
+        sink({ type: "connected", callId: call.callId, outputDevice: call.outputDevice });
+        return;
+      case "participants": {
+        const list = Array.isArray(msg.participants) ? msg.participants : [];
+        const acis = [
+          ...new Set(
+            list
+              .map((p) => (p as Record<string, unknown>)?.aci)
+              .filter((a): a is string => typeof a === "string")
+              .map((a) => a.toLowerCase())
+              .filter((a) => ACI_RE.test(a) && a !== selfAci),
+          ),
+        ];
+        void lookupNames(acis).then(() => {
+          if (!call.ended) {
+            sink({ type: "participants", callId: call.callId, list: toParticipants(acis) });
+          }
+        });
+        return;
+      }
+      case "speaking": {
+        const aci = typeof msg.aci === "string" ? msg.aci.toLowerCase() : "";
+        if (
+          ACI_RE.test(aci) &&
+          aci !== selfAci &&
+          (msg.state === "start" || msg.state === "stop")
+        ) {
+          sink({
+            type: "speaking",
+            callId: call.callId,
+            participantId: aci,
+            speaking: msg.state === "start",
+          });
+        }
+        return;
+      }
+      case "ended":
+        finish(call, typeof msg.reason === "string" ? msg.reason : "ended");
+        return;
+      default:
+        return;
+    }
+  };
+
+  const finish = (call: Running, reason: string) => {
+    if (call.ended) {
+      return;
+    }
+    call.ended = true;
+    call.onReady?.(undefined);
+    if (call.eraId) {
+      // Never rejoin a call we left (maxMinutes, empty, leave): later updates of the same era
+      // are other members joining or leaving.
+      leftEras.set(call.groupId, call.eraId);
+    }
+    if (running === call) {
+      running = undefined;
+    }
+    params.sink()?.({ type: "ended", callId: call.callId, reason });
+  };
+
+  const stopTunnel = async (call: Running) => {
+    const tunnel = call.tunnel;
+    if (!tunnel) {
+      return;
+    }
+    send(call, { type: "leave" });
+    tunnel.stdin?.end();
+    const timer = setTimeout(() => {
+      if (tunnel.exitCode === null && tunnel.signalCode === null) {
+        params.error("call notes (signal-group): tunnel did not exit after leave; killing it");
+        tunnel.kill("SIGKILL");
+      }
+    }, exitGraceMs);
+    timer.unref?.();
+    await call.exited;
+    clearTimeout(timer);
+  };
+
+  const join = async (callId: string): Promise<{ outputDevice?: string }> => {
+    const offer = offeredGroup.get(callId);
+    offeredGroup.delete(callId);
+    if (!offer) {
+      throw new Error("no such group call");
+    }
+    const { groupId, eraId } = offer;
+    offered.delete(groupId);
+    if (running) {
+      throw new Error("a group call is already running");
+    }
+    const auth = parseAuth(await params.rpc("getGroupCallAuth", { groupId }));
+    const call: Running = {
+      callId,
+      groupId,
+      ...(eraId ? { eraId } : {}),
+      members: new Set(auth.members.map((m) => m.aci)),
+      exited: Promise.resolve(),
+      ended: false,
+    };
+    running = call;
+    let tunnel: GroupTunnelProcess;
+    try {
+      tunnel = spawnTunnel(params.groupTunnelBin, ["--receive-only"]);
+    } catch (err) {
+      running = undefined;
+      throw new Error(`could not start the group call tunnel (${errorText(err)})`, { cause: err });
+    }
+    call.tunnel = tunnel;
+    call.exited = new Promise<void>((resolve) => {
+      tunnel.once("exit", (code, signal) => {
+        params.log(
+          `call notes (signal-group): tunnel exited (${signal ?? `code ${String(code)}`})`,
+        );
+        finish(call, "tunnel exited");
+        resolve();
+      });
+      tunnel.once("error", (err) => {
+        params.error(`call notes (signal-group): tunnel error: ${errorText(err)}`);
+        finish(call, "tunnel error");
+        resolve();
+      });
+    });
+    tunnel.stdin?.on("error", () => {});
+    if (tunnel.stderr) {
+      const err = readline.createInterface({ input: tunnel.stderr });
+      err.on("line", (line) => {
+        if (line.length <= 2000 && /\b(ERROR|WARN)\b/.test(line)) {
+          params.log(`call notes (signal-group tunnel): ${line}`);
+        }
+      });
+    }
+    if (tunnel.stdout) {
+      const out = readline.createInterface({ input: tunnel.stdout });
+      out.on("line", (line) => {
+        if (line.length <= MAX_TUNNEL_LINE) {
+          handleLine(call, line);
+        }
+      });
+    }
+    const ready = new Promise<string | undefined>((resolve) => {
+      call.onReady = resolve;
+      const timer = setTimeout(() => resolve(undefined), readyTimeoutMs);
+      timer.unref?.();
+    });
+    send(call, {
+      groupId: auth.groupId,
+      sfuUrl: SIGNAL_SFU_URL,
+      hkdfExtraInfo: "",
+      membershipProof: auth.membershipProof,
+      members: auth.members,
+    });
+    const outputDevice = await ready;
+    call.onReady = undefined;
+    if (!outputDevice) {
+      await stopTunnel(call);
+      throw new Error("the group call tunnel did not report an output device");
+    }
+    params.log(
+      `call notes (signal-group): joining the group call (${auth.members.length} members)`,
+    );
+    return { outputDevice };
+  };
+
+  return {
+    id: "signal-group",
+    turnLabel: "Signal group call",
+    // Receive-only: the tunnel runs with --receive-only and has no input for us to write.
+    capabilities: { receive: true, send: false },
+    accept: join,
+    decline: async (callId) => {
+      const offer = offeredGroup.get(callId);
+      offeredGroup.delete(callId);
+      if (offer && offered.get(offer.groupId) === callId) {
+        offered.delete(offer.groupId);
+      }
+    },
+    hangup: async (callId) => {
+      const call = running;
+      if (!call || call.callId !== callId) {
+        return;
+      }
+      await stopTunnel(call);
+    },
+    isLive: async (callId) => running?.callId === callId && !running.ended,
+    onGroupCallUpdate: ({ groupId, groupName, eraId, starter }) => {
+      const sink = params.sink();
+      if (!sink) {
+        return;
+      }
+      if (starter?.name && ACI_RE.test(starter.uuid.toLowerCase())) {
+        seenNames.set(starter.uuid.toLowerCase(), starter.name);
+      }
+      if (running?.groupId === groupId || offered.has(groupId)) {
+        // An update for the call we are on (someone joined/left): nothing to do.
+        return;
+      }
+      if (eraId && leftEras.get(groupId) === eraId) {
+        return;
+      }
+      const callId = `g${randomBytes(8).toString("hex")}`;
+      offered.set(groupId, callId);
+      offeredGroup.set(callId, eraId ? { groupId, eraId } : { groupId });
+      sink({
+        type: "offered",
+        callId,
+        conversation: {
+          kind: "group",
+          groupId,
+          ...(groupName ? { groupName } : {}),
+          ...(starter ? { startedBy: { id: starter.uuid.toLowerCase() } } : {}),
+        },
+      });
+    },
+    onOpaqueCallMessage: ({ senderAci, senderDeviceId, opaque, receivedAt, sentAt }) => {
+      const call = running;
+      const aci = senderAci.toLowerCase();
+      if (!call || call.ended || !call.tunnel) {
+        // No group call running: ignored, never logged in full.
+        return;
+      }
+      if (!call.members.has(aci)) {
+        params.log("call notes (signal-group): call message from a non-member dropped");
+        return;
+      }
+      if (!Number.isInteger(senderDeviceId) || senderDeviceId < 1 || !BASE64_RE.test(opaque)) {
+        return;
+      }
+      const ageMs =
+        typeof sentAt === "number" && sentAt > 0 ? Math.max(0, (receivedAt ?? now()) - sentAt) : 0;
+      send(call, { type: "callMessage", senderAci: aci, senderDeviceId, opaque, ageMs });
+    },
+    noteName: (aci, name) => {
+      const id = aci.toLowerCase();
+      if (ACI_RE.test(id) && name.trim()) {
+        seenNames.set(id, name.trim());
+      }
+    },
+    dispose: async () => {
+      const call = running;
+      if (call) {
+        await stopTunnel(call);
+      }
+    },
+  };
+}
