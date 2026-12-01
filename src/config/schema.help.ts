@@ -1555,13 +1555,17 @@ export const FIELD_HELP: Record<string, string> = {
   "channels.signal.callNotes.enabled":
     "Turn call notes on (default: false). Requires callNotes.allowFrom and callNotes.tunnelBin.",
   "channels.signal.callNotes.allowFrom":
-    "Signal uuids whose 1:1 calls are answered. Everyone else is rejected; [] means nobody. Groups are never answered.",
+    "Signal uuids whose 1:1 calls are answered. Everyone else is rejected; [] means nobody. Group calls are joined only in callNotes.groups.",
   "channels.signal.callNotes.maxMinutes":
     "Longest call the agent stays on; it hangs up when reached and still posts the transcript (default: 60).",
   "channels.signal.callNotes.keepAudio":
     "Keep the call recording after a successful transcript (default: false). Recordings live in <stateDir>/call-notes with mode 0600.",
   "channels.signal.callNotes.tunnelBin":
     "Absolute path of signal-call-tunnel (RingRTC 2.72.0 or newer). A gateway-owned daemon gets it as SIGNAL_CALL_TUNNEL_BIN; an external daemon must be started with that variable.",
+  "channels.signal.callNotes.groups":
+    "Signal group ids whose group calls the agent joins as a silent note-taker; the transcript is posted to the group and handed to its session. Absent or [] = no group calls.",
+  "channels.signal.callNotes.groupTunnelBin":
+    "Absolute path of signal-group-call-tunnel (receive-only; RingRTC 2.72.0 or newer). Required when callNotes.groups is non-empty.",
   "channels.signal.account":
     "Signal account identifier (phone/number handle) used to bind this channel config to a specific Signal identity. Keep this aligned with your linked device/session state.",
   "channels.imessage.configWrites":

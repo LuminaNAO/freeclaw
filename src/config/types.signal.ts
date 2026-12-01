@@ -42,6 +42,13 @@ export type SignalCallNotesConfig = {
   keepAudio?: boolean;
   /** Absolute path of signal-call-tunnel (RingRTC >= 2.72.0). Required when enabled. */
   tunnelBin?: string;
+  /**
+   * Group ids (signal-cli base64) whose group calls the agent joins silently. Absent or empty =
+   * no group calls.
+   */
+  groups?: string[];
+  /** Absolute path of signal-group-call-tunnel. Required when groups is non-empty. */
+  groupTunnelBin?: string;
 };
 
 export type SignalGroupConfig = {

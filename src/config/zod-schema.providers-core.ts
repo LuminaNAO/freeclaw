@@ -989,6 +989,8 @@ const SignalGroupEntrySchema = z
 
 const SIGNAL_CALL_NOTES_UUID_RE =
   /^(?:uuid:)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+/** signal-cli group ids: base64 of the 32-byte group identifier (v2) or 16 bytes (v1). */
+const SIGNAL_CALL_NOTES_GROUP_ID_RE = /^[A-Za-z0-9+/]{20,64}={0,2}$/;
 
 // signal-call-notes §3: off by default; when enabled, allowFrom (stable uuids, empty = nobody)
 // and an absolute tunnelBin are required, so an incomplete config is refused at load.
@@ -1004,6 +1006,8 @@ export const SignalCallNotesSchema = z
       .optional(),
     keepAudio: z.boolean().optional(),
     tunnelBin: z.string().optional(),
+    groups: z.array(z.string()).optional(),
+    groupTunnelBin: z.string().optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -1015,6 +1019,30 @@ export const SignalCallNotesSchema = z
           message: "callNotes.allowFrom entries must be Signal uuids",
         });
       }
+    }
+    for (const [index, entry] of (value.groups ?? []).entries()) {
+      if (!SIGNAL_CALL_NOTES_GROUP_ID_RE.test(entry.trim())) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["groups", index],
+          message: "callNotes.groups entries must be Signal group ids (base64)",
+        });
+      }
+    }
+    const groupTunnelBin = value.groupTunnelBin?.trim();
+    if (groupTunnelBin && !groupTunnelBin.startsWith("/")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["groupTunnelBin"],
+        message: "callNotes.groupTunnelBin must be an absolute path",
+      });
+    }
+    if (value.enabled === true && (value.groups?.length ?? 0) > 0 && !groupTunnelBin) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["groupTunnelBin"],
+        message: "callNotes.groups requires callNotes.groupTunnelBin (absolute path)",
+      });
     }
     const tunnelBin = value.tunnelBin?.trim();
     if (tunnelBin && !tunnelBin.startsWith("/")) {

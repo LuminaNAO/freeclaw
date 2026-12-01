@@ -79,4 +79,38 @@ describe("channels.signal.callNotes schema", () => {
       }).ok,
     ).toBe(true);
   });
+
+  describe("group calls (§6.3)", () => {
+    const GROUP = "Z3JvdXAtaWQtMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=";
+    const GROUP_TUNNEL = "/opt/tunnel/signal-group-call-tunnel";
+
+    it("accepts groups with a group tunnel; absent or empty groups need no group tunnel", () => {
+      for (const callNotes of [
+        {
+          enabled: true,
+          allowFrom: [],
+          tunnelBin: TUNNEL,
+          groups: [GROUP],
+          groupTunnelBin: GROUP_TUNNEL,
+        },
+        { enabled: true, allowFrom: [], tunnelBin: TUNNEL, groups: [] },
+        { enabled: true, allowFrom: [], tunnelBin: TUNNEL },
+      ]) {
+        expect(SignalConfigSchema.safeParse({ callNotes }).success).toBe(true);
+      }
+    });
+
+    it.each([
+      [{ groups: [GROUP] }, "groupTunnelBin"],
+      [{ groups: [GROUP], groupTunnelBin: "signal-group-call-tunnel" }, "groupTunnelBin"],
+      [{ groups: ["not a group id!"], groupTunnelBin: GROUP_TUNNEL }, "groups"],
+      [{ groups: [PEER], groupTunnelBin: GROUP_TUNNEL }, "groups"],
+    ])("refuses %j", (extra, field) => {
+      const parsed = SignalConfigSchema.safeParse({
+        callNotes: { enabled: true, allowFrom: [], tunnelBin: TUNNEL, ...extra },
+      });
+      expect(parsed.success).toBe(false);
+      expect(parsed.error?.issues.some((issue) => issue.path.includes(field))).toBe(true);
+    });
+  });
 });
