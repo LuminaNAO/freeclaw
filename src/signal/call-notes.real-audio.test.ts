@@ -3,9 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createParecRecorder, CALL_RECORDER_COMMAND } from "../call-notes/recorder.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { transcribeAudioFile } from "../media-understanding/transcribe-audio.js";
-import { createParecRecorder, CALL_RECORDER_COMMAND } from "./call-notes-recorder.js";
 import { createSignalCallNotes } from "./call-notes.js";
 
 // signal-call-notes §4, the one real-audio test: a sentence synthesized with local TTS is played

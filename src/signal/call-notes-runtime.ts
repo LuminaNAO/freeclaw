@@ -2,12 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveDefaultAgentId, resolveAgentDir } from "../agents/agent-scope.js";
 import { chunkTextWithMode } from "../auto-reply/chunk.js";
+import { startParecRecorder, type StartCallRecorder } from "../call-notes/recorder.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { SignalCallNotesConfig } from "../config/types.signal.js";
 import { transcribeAudioFile } from "../media-understanding/transcribe-audio.js";
 import type { RuntimeEnv } from "../runtime.js";
-import { startParecRecorder, type StartCallRecorder } from "./call-notes-recorder.js";
 import {
   CALL_NOTES_DIRNAME,
   createSignalCallNotes,

@@ -1,0 +1,570 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createCallNotesCore, type CallNotesCoreDeps } from "./core.js";
+import type { CallRecorder, StartCallRecorder } from "./recorder.js";
+import type {
+  CallConversation,
+  CallNotesTranscription,
+  CallSource,
+  CallSourceEvent,
+} from "./types.js";
+
+// §6.4 "Core: every milestone 1 behaviour, now through a fake CallSource", plus groups, speaker
+// turns and one-call-at-a-time across sources. No Signal code is involved.
+
+const PEER = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+const STRANGER = "11111111-2222-4333-8444-555555555555";
+const GROUP = "Z3JvdXAtb25l";
+const OTHER_GROUP = "Z3JvdXAtdHdv";
+const OUT = "signal_output_1_42";
+const ALICE = "a1a1a1a1-0000-4000-8000-000000000001";
+const BOB = "b2b2b2b2-0000-4000-8000-000000000002";
+
+let root: string;
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), "callcore-"));
+});
+afterEach(() => {
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+/** A WAV of `seconds` of 48 kHz mono s16 silence (so it can be cut into turns). */
+function wavBytes(seconds: number): Buffer {
+  const data = 48_000 * 2 * seconds;
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(0x7fffffff, 4);
+  header.write("WAVEfmt ", 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(48_000, 24);
+  header.writeUInt32LE(96_000, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(0x7fffffff, 40);
+  return Buffer.concat([header, Buffer.alloc(data)]);
+}
+
+function fakeRecorder(seconds = 1) {
+  const started: Array<{ outputDeviceName: string; filePath: string }> = [];
+  let running = 0;
+  const start: StartCallRecorder = async ({ outputDeviceName, filePath }) => {
+    started.push({ outputDeviceName, filePath });
+    fs.writeFileSync(filePath, wavBytes(seconds), { mode: 0o600, flag: "wx" });
+    running += 1;
+    let alive = true;
+    const exited = Promise.resolve({ code: 0, signal: null });
+    const recorder: CallRecorder = {
+      exited,
+      isRunning: () => alive,
+      stop: async () => {
+        if (alive) {
+          alive = false;
+          running -= 1;
+        }
+        return { code: 0, signal: "SIGTERM" as const };
+      },
+    };
+    return recorder;
+  };
+  return { start, started, running: () => running };
+}
+
+type Action = { action: "accept" | "decline" | "hangup"; callId: string; reason?: string };
+
+function fakeSource(id: string, opts: { live?: () => boolean; acceptFails?: boolean } = {}) {
+  const actions: Action[] = [];
+  const source: CallSource = {
+    id,
+    turnLabel: id === "group" ? "Signal group call" : "Signal voice call",
+    accept: async (callId) => {
+      actions.push({ action: "accept", callId });
+      if (opts.acceptFails) {
+        throw new Error("no such call");
+      }
+      return { outputDevice: OUT };
+    },
+    decline: async (callId, reason) => {
+      actions.push({ action: "decline", callId, reason });
+    },
+    hangup: async (callId) => {
+      actions.push({ action: "hangup", callId });
+    },
+    isLive: async () => opts.live?.() ?? false,
+  };
+  return { source, actions, kinds: () => actions.map((a) => a.action) };
+}
+
+const direct = (id = PEER): CallConversation => ({ kind: "direct", peer: { id } });
+const group = (groupId = GROUP): CallConversation => ({
+  kind: "group",
+  groupId,
+  groupName: "Planning",
+});
+
+function setup(overrides: Partial<CallNotesCoreDeps> & { recorderSeconds?: number } = {}) {
+  const posts: Array<{ to: CallConversation; text: string }> = [];
+  const turns: Array<{ to: CallConversation; text: string }> = [];
+  const errors: string[] = [];
+  const recorder = fakeRecorder(overrides.recorderSeconds);
+  let clock = 1_700_000_000_000;
+  const transcribe = vi.fn(
+    async (): Promise<CallNotesTranscription> => ({
+      text: "please move the budget meeting to thursday",
+      outcome: "transcribed",
+    }),
+  );
+  const core = createCallNotesCore({
+    allowDirect: new Set([PEER]),
+    allowGroups: new Set([GROUP]),
+    maxCallMs: 60 * 60_000,
+    keepAudio: false,
+    audioRoot: path.join(root, "call-notes"),
+    userTimezone: "UTC",
+    startRecorder: recorder.start,
+    transcribe,
+    post: async (to, text) => {
+      posts.push({ to, text });
+    },
+    handToSession: async (to, text) => {
+      turns.push({ to, text });
+    },
+    log: () => {},
+    error: (m) => errors.push(m),
+    now: () => clock,
+    stuckCheckMs: 1,
+    ...overrides,
+  });
+  return {
+    core,
+    posts,
+    postTexts: () => posts.map((p) => p.text),
+    turns,
+    turnTexts: () => turns.map((t) => t.text),
+    errors,
+    recorder,
+    transcribe,
+    advance: (ms: number) => (clock += ms),
+  };
+}
+
+const offered = (callId: string, conversation = direct()): CallSourceEvent => ({
+  type: "offered",
+  callId,
+  conversation,
+});
+
+describe("call notes core: milestone 1 behaviour through a fake source", () => {
+  it("allowed peer: accept, record on connected, transcribe, post, hand off, delete the WAV", async () => {
+    const t = setup();
+    const s = fakeSource("direct");
+    const sink = t.core.attach(s.source);
+    sink(offered("9223372036854775807"));
+    sink({ type: "connected", callId: "9223372036854775807" });
+    await t.core.idle();
+    const wav = t.recorder.started[0]?.filePath ?? "";
+    expect(wav).toBe(path.join(root, "call-notes", "9223372036854775807", "call.wav"));
+    expect(t.recorder.started[0]?.outputDeviceName).toBe(OUT);
+    expect(fs.statSync(path.dirname(wav)).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(path.join(root, "call-notes")).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(wav).mode & 0o777).toBe(0o600);
+    t.advance(83_000);
+    sink({ type: "ended", callId: "9223372036854775807", reason: "remote_hangup" });
+    await t.core.idle();
+    expect(s.kinds()).toEqual(["accept"]);
+    expect(t.recorder.running()).toBe(0);
+    expect(t.transcribe).toHaveBeenCalledWith({ filePath: wav, conversation: direct() });
+    expect(t.posts).toEqual([
+      {
+        to: direct(),
+        text: "Call transcript (2023-11-14 22:13 UTC, 1:23):\nplease move the budget meeting to thursday",
+      },
+    ]);
+    expect(t.turns).toEqual([
+      {
+        to: direct(),
+        text: "[Signal voice call, 1:23] please move the budget meeting to thursday",
+      },
+    ]);
+    expect(fs.existsSync(path.dirname(wav))).toBe(false);
+    expect(t.core.activeCallId()).toBeUndefined();
+    expect(t.errors).toEqual([]);
+  });
+
+  it("keeps the WAV after a successful transcript when keepAudio is set", async () => {
+    const t = setup({ keepAudio: true });
+    const sink = t.core.attach(fakeSource("direct").source);
+    sink(offered("5"));
+    sink({ type: "connected", callId: "5" });
+    sink({ type: "ended", callId: "5" });
+    await t.core.idle();
+    expect(fs.existsSync(t.recorder.started[0]?.filePath ?? "")).toBe(true);
+    expect(t.posts).toHaveLength(1);
+  });
+
+  it("peer not allowed (or without an id): declined, never accepted, nothing recorded", async () => {
+    const t = setup();
+    const s = fakeSource("direct");
+    const sink = t.core.attach(s.source);
+    sink(offered("7", direct(STRANGER)));
+    sink(offered("8", direct("")));
+    sink({ type: "connected", callId: "7" });
+    sink({ type: "ended", callId: "7" });
+    await t.core.idle();
+    expect(s.actions).toEqual([
+      { action: "decline", callId: "7", reason: "not-allowed" },
+      { action: "decline", callId: "8", reason: "not-allowed" },
+    ]);
+    expect(t.recorder.started).toEqual([]);
+    expect(t.posts).toEqual([]);
+  });
+
+  it("outgoing offers are never accepted; an empty allow list answers nobody", async () => {
+    const t = setup({ allowDirect: new Set() });
+    const s = fakeSource("direct");
+    const sink = t.core.attach(s.source);
+    sink({ ...offered("9"), outgoing: true } as CallSourceEvent);
+    sink(offered("3"));
+    await t.core.idle();
+    expect(s.actions).toEqual([{ action: "decline", callId: "3", reason: "not-allowed" }]);
+  });
+
+  it("the extra gate can still refuse an allowed peer", async () => {
+    const t = setup({ isAllowed: async () => false });
+    const s = fakeSource("direct");
+    const sink = t.core.attach(s.source);
+    sink(offered("3"));
+    sink(offered("4"));
+    await t.core.idle();
+    expect(s.kinds()).toEqual(["decline", "decline"]);
+    expect(t.core.activeCallId()).toBeUndefined();
+  });
+
+  it("a second call while busy is declined as busy; the first continues", async () => {
+    const t = setup();
+    const s = fakeSource("direct");
+    const sink = t.core.attach(s.source);
+    sink(offered("1"));
+    sink({ type: "connected", callId: "1" });
+    sink(offered("2"));
+    sink(offered("1"));
+    await t.core.idle();
+    expect(s.actions).toEqual([
+      { action: "accept", callId: "1" },
+      { action: "decline", callId: "2", reason: "busy" },
+    ]);
+    sink({ type: "ended", callId: "2" });
+    sink({ type: "ended", callId: "1" });
+    await t.core.idle();
+    expect(t.posts).toHaveLength(1);
+  });
+
+  it("maxMinutes: hang up, recorder stopped, transcript still posted once", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const t = setup({ maxCallMs: 60_000 });
+      const s = fakeSource("direct");
+      const sink = t.core.attach(s.source);
+      sink(offered("11"));
+      sink({ type: "connected", callId: "11" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.recorder.running()).toBe(1);
+      t.advance(60_000);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.runAllTimersAsync();
+      await t.core.idle();
+      expect(s.kinds()).toEqual(["accept", "hangup"]);
+      expect(t.recorder.running()).toBe(0);
+      expect(t.postTexts()).toEqual([
+        "Call transcript (2023-11-14 22:13 UTC, 1:00):\nplease move the budget meeting to thursday",
+      ]);
+      sink({ type: "ended", callId: "11", reason: "local_hangup" });
+      await t.core.idle();
+      expect(t.posts).toHaveLength(1);
+      expect(t.turns).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("empty transcript: the no-speech line, WAV deleted", async () => {
+    const t = setup({ transcribe: async () => ({ text: undefined, outcome: "empty" }) });
+    const sink = t.core.attach(fakeSource("direct").source);
+    sink(offered("12"));
+    sink({ type: "connected", callId: "12" });
+    await t.core.idle();
+    t.advance(4_000);
+    sink({ type: "ended", callId: "12" });
+    await t.core.idle();
+    expect(t.postTexts()).toEqual(["Call transcript: no speech detected (0:04)"]);
+    expect(t.turnTexts()).toEqual(["[Signal voice call, 0:04] no speech detected"]);
+    expect(fs.existsSync(t.recorder.started[0]?.filePath ?? "")).toBe(false);
+  });
+
+  it("transcription failure (or a throwing transcriber): one failure line, WAV kept, no turn", async () => {
+    for (const transcribe of [
+      async () => ({ text: undefined, outcome: "failed" as const, reason: "whisper exited 6" }),
+      async (): Promise<CallNotesTranscription> => {
+        throw new Error("whisper exited 6");
+      },
+    ]) {
+      const t = setup({ transcribe });
+      const sink = t.core.attach(fakeSource("direct").source);
+      sink(offered("13"));
+      sink({ type: "connected", callId: "13" });
+      sink({ type: "ended", callId: "13" });
+      await t.core.idle();
+      expect(t.postTexts()).toEqual([
+        "Call notes failed: could not transcribe the call (whisper exited 6)",
+      ]);
+      expect(t.turns).toEqual([]);
+      const wav = t.recorder.started[0]?.filePath ?? "";
+      expect(fs.statSync(wav).mode & 0o777).toBe(0o600);
+      fs.rmSync(path.join(root, "call-notes"), { recursive: true, force: true });
+    }
+  });
+
+  it("accept failure posts the failure line and ends the call", async () => {
+    const t = setup();
+    const s = fakeSource("direct", { acceptFails: true });
+    const sink = t.core.attach(s.source);
+    sink(offered("15"));
+    await t.core.idle();
+    expect(t.postTexts()).toEqual(["Call notes failed: could not answer the call (no such call)"]);
+    expect(s.kinds()).toEqual(["accept", "hangup"]);
+    expect(t.core.activeCallId()).toBeUndefined();
+  });
+
+  it("recorder failure posts the failure line and hangs up", async () => {
+    const t = setup({
+      startRecorder: async () => {
+        throw new Error("recorder exited at start (code 1)");
+      },
+    });
+    const s = fakeSource("direct");
+    const sink = t.core.attach(s.source);
+    sink(offered("16"));
+    sink({ type: "connected", callId: "16" });
+    await t.core.idle();
+    expect(t.postTexts()).toEqual([
+      "Call notes failed: could not record the call (recorder exited at start (code 1))",
+    ]);
+    expect(s.kinds()).toContain("hangup");
+    sink({ type: "ended", callId: "16" });
+    await t.core.idle();
+    expect(t.posts).toHaveLength(1);
+  });
+
+  it("a call that ends before connecting posts nothing and frees the line", async () => {
+    const t = setup();
+    const sink = t.core.attach(fakeSource("direct").source);
+    sink(offered("17"));
+    sink({ type: "ended", callId: "17" });
+    await t.core.idle();
+    expect(t.posts).toEqual([]);
+    expect(t.core.activeCallId()).toBeUndefined();
+  });
+
+  it("hang-up is absolute: a call still live after ended is hung up and logged as stuck", async () => {
+    const t = setup();
+    const s = fakeSource("direct", { live: () => true });
+    const sink = t.core.attach(s.source);
+    sink(offered("18"));
+    sink({ type: "connected", callId: "18" });
+    sink({ type: "ended", callId: "18" });
+    await t.core.idle();
+    expect(s.kinds().filter((k) => k === "hangup")).toHaveLength(1);
+    expect(t.errors.some((e) => /still listed .* \(stuck\)/.test(e))).toBe(true);
+  });
+
+  it("reconcile finishes a call whose end was missed", async () => {
+    const t = setup();
+    const s = fakeSource("direct");
+    const sink = t.core.attach(s.source);
+    sink(offered("19"));
+    sink({ type: "connected", callId: "19" });
+    await t.core.idle();
+    t.core.reconcile(s.source);
+    await t.core.idle();
+    expect(t.recorder.running()).toBe(0);
+    expect(t.posts).toHaveLength(1);
+  });
+
+  it("stop() hangs up, stops the recorder, posts nothing, keeps the audio, declines later offers", async () => {
+    const t = setup();
+    const s = fakeSource("direct");
+    const sink = t.core.attach(s.source);
+    sink(offered("20"));
+    sink({ type: "connected", callId: "20" });
+    await t.core.idle();
+    await t.core.stop();
+    await t.core.idle();
+    expect(s.kinds()).toEqual(["accept", "hangup"]);
+    expect(t.recorder.running()).toBe(0);
+    expect(t.posts).toEqual([]);
+    expect(fs.existsSync(t.recorder.started[0]?.filePath ?? "")).toBe(true);
+    sink(offered("21"));
+    await t.core.idle();
+    expect(s.actions.at(-1)).toEqual({ action: "decline", callId: "21", reason: "stopping" });
+  });
+
+  it("records only the output device the source reports, never an input device", async () => {
+    const t = setup();
+    const sink = t.core.attach(fakeSource("direct").source);
+    sink({ ...offered("22"), outputDevice: "signal_output_22" } as CallSourceEvent);
+    sink({ type: "connected", callId: "22", outputDevice: "signal_output_22" });
+    sink({ type: "ended", callId: "22" });
+    await t.core.idle();
+    expect(t.recorder.started.map((r) => r.outputDeviceName)).toEqual(["signal_output_22"]);
+  });
+
+  it("events with an unsafe call id are ignored (the id names a directory)", async () => {
+    const t = setup();
+    const s = fakeSource("direct");
+    const sink = t.core.attach(s.source);
+    sink(offered("../x"));
+    sink(offered(""));
+    await t.core.idle();
+    expect(s.actions).toEqual([]);
+  });
+});
+
+describe("call notes core: group calls", () => {
+  it("joins only allow-listed groups; posts and hands the turn to the group with the names", async () => {
+    const t = setup();
+    const s = fakeSource("group");
+    const sink = t.core.attach(s.source);
+    sink(offered("g2", group(OTHER_GROUP)));
+    sink(offered("g1", group()));
+    sink({ type: "connected", callId: "g1" });
+    sink({
+      type: "participants",
+      callId: "g1",
+      list: [
+        { id: ALICE, name: "Alice" },
+        { id: BOB, name: "Bob" },
+      ],
+    });
+    await t.core.idle();
+    t.advance(65_000);
+    sink({ type: "ended", callId: "g1", reason: "empty" });
+    await t.core.idle();
+    expect(s.actions).toEqual([
+      { action: "decline", callId: "g2", reason: "not-allowed" },
+      { action: "accept", callId: "g1" },
+    ]);
+    expect(t.posts).toEqual([
+      {
+        to: group(),
+        text: "Call transcript (2023-11-14 22:13 UTC, 1:05, Alice, Bob):\nplease move the budget meeting to thursday",
+      },
+    ]);
+    expect(t.turnTexts()).toEqual([
+      "[Signal group call, 1:05, Alice, Bob] please move the budget meeting to thursday",
+    ]);
+  });
+
+  it("an empty group allow list joins nothing", async () => {
+    const t = setup({ allowGroups: new Set() });
+    const s = fakeSource("group");
+    t.core.attach(s.source)(offered("g1", group()));
+    await t.core.idle();
+    expect(s.kinds()).toEqual(["decline"]);
+  });
+
+  it("speaker turns: the recording is cut by the speaking timeline and labelled by name", async () => {
+    const said: Record<number, string> = { 0: "hello everyone", 1: "hi alice", 2: "let us start" };
+    let index = 0;
+    const segments: Array<{ file: string; seconds: number }> = [];
+    const t = setup({
+      recorderSeconds: 9,
+      transcribe: async ({ filePath }) => {
+        const size = fs.statSync(filePath).size;
+        segments.push({ file: path.basename(filePath), seconds: (size - 44) / 96_000 });
+        return { text: said[index++], outcome: "transcribed" };
+      },
+    });
+    const s = fakeSource("group");
+    const sink = t.core.attach(s.source);
+    sink(offered("g1", group()));
+    sink({ type: "connected", callId: "g1" });
+    sink({
+      type: "participants",
+      callId: "g1",
+      list: [
+        { id: ALICE, name: "Alice" },
+        { id: BOB, name: "Bob" },
+      ],
+    });
+    await t.core.idle();
+    sink({ type: "speaking", callId: "g1", participantId: ALICE, speaking: true });
+    t.advance(3_000);
+    sink({ type: "speaking", callId: "g1", participantId: ALICE, speaking: false });
+    sink({ type: "speaking", callId: "g1", participantId: BOB, speaking: true });
+    t.advance(3_000);
+    sink({ type: "speaking", callId: "g1", participantId: ALICE, speaking: true });
+    t.advance(3_000);
+    sink({ type: "ended", callId: "g1" });
+    await t.core.idle();
+    expect(segments).toEqual([
+      { file: "turn-0.wav", seconds: 3 },
+      { file: "turn-1.wav", seconds: 3 },
+      { file: "turn-2.wav", seconds: 3 },
+    ]);
+    expect(t.postTexts()).toEqual([
+      "Call transcript (2023-11-14 22:13 UTC, 0:09, Alice, Bob):\nAlice: hello everyone\nBob: hi alice\nAlice: let us start",
+    ]);
+    expect(t.turnTexts()).toEqual([
+      "[Signal group call, 0:09, Alice, Bob] Alice: hello everyone\nBob: hi alice\nAlice: let us start",
+    ]);
+    // Segments are temporary; the whole call directory is gone after success.
+    expect(fs.existsSync(path.join(root, "call-notes", "g1"))).toBe(false);
+  });
+
+  it("without speaking events: one block plus who was in the call", async () => {
+    const t = setup();
+    const sink = t.core.attach(fakeSource("group").source);
+    sink(offered("g1", group()));
+    sink({ type: "connected", callId: "g1" });
+    sink({ type: "participants", callId: "g1", list: [{ id: ALICE, name: "Alice" }] });
+    sink({ type: "participants", callId: "g1", list: [{ id: BOB }] });
+    sink({ type: "ended", callId: "g1" });
+    await t.core.idle();
+    expect(t.transcribe).toHaveBeenCalledTimes(1);
+    expect(t.postTexts()[0]).toBe(
+      "Call transcript (2023-11-14 22:13 UTC, 0:00, Alice, Unknown):\nplease move the budget meeting to thursday",
+    );
+  });
+
+  it("one call at a time across sources; maxMinutes applies to group calls", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const t = setup({ maxCallMs: 30_000 });
+      const d = fakeSource("direct");
+      const g = fakeSource("group");
+      const directSink = t.core.attach(d.source);
+      const groupSink = t.core.attach(g.source);
+      groupSink(offered("g1", group()));
+      groupSink({ type: "connected", callId: "g1" });
+      directSink(offered("5"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(d.actions).toEqual([{ action: "decline", callId: "5", reason: "busy" }]);
+      // An event for another source's call id never touches the group call.
+      directSink({ type: "ended", callId: "g1" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.core.activeCallId()).toBe("g1");
+      t.advance(30_000);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.runAllTimersAsync();
+      await t.core.idle();
+      expect(g.kinds()).toEqual(["accept", "hangup"]);
+      expect(t.posts).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

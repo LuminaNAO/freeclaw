@@ -7,7 +7,7 @@ import {
   createParecRecorder,
   ensurePrivateDir,
   isSafeAudioDeviceName,
-} from "./call-notes-recorder.js";
+} from "./recorder.js";
 
 let root: string;
 beforeEach(() => {

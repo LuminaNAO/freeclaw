@@ -31,7 +31,7 @@ vi.mock("../config/sessions.js", () => ({
 }));
 
 const { monitorSignalProvider } = await import("./monitor.js");
-const { createParecRecorder } = await import("./call-notes-recorder.js");
+const { createParecRecorder } = await import("../call-notes/recorder.js");
 
 const ACCOUNT = "+15550001111";
 const PEER = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
