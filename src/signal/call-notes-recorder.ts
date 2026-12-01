@@ -59,12 +59,20 @@ export function ensurePrivateDir(dir: string): void {
   }
 }
 
-/** The real recorder: `parec` writing WAV to a 0600 file opened exclusively by the gateway. */
-export const startParecRecorder: StartCallRecorder = async ({
-  outputDeviceName,
-  filePath,
-  log,
-}) => {
+/**
+ * The real recorder: `parec` writing WAV to a 0600 file opened exclusively by the gateway.
+ * `command` is a test seam (a fake recorder with the same argv); production uses `parec`.
+ */
+export function createParecRecorder(command: string = CALL_RECORDER_COMMAND): StartCallRecorder {
+  return async (params) => await startRecorderProcess(command, params);
+}
+
+export const startParecRecorder: StartCallRecorder = createParecRecorder();
+
+async function startRecorderProcess(
+  command: string,
+  { outputDeviceName, filePath, log }: Parameters<StartCallRecorder>[0],
+): Promise<CallRecorder> {
   const args = buildCallRecorderArgs(outputDeviceName);
   ensurePrivateDir(path.dirname(filePath));
   // O_EXCL + O_NOFOLLOW: never write through a planted file or symlink.
@@ -75,7 +83,7 @@ export const startParecRecorder: StartCallRecorder = async ({
   );
   let child: ReturnType<typeof spawn>;
   try {
-    child = spawn(CALL_RECORDER_COMMAND, args, { stdio: ["ignore", fd, "pipe"] });
+    child = spawn(command, args, { stdio: ["ignore", fd, "pipe"] });
   } finally {
     fs.closeSync(fd);
   }
@@ -126,4 +134,4 @@ export const startParecRecorder: StartCallRecorder = async ({
       return await exited;
     },
   };
-};
+}

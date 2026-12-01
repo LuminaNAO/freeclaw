@@ -59,6 +59,24 @@ describe("transcribeAudioFile", () => {
     );
   });
 
+  it("carries the chat context for scope rules", async () => {
+    runAudioTranscription.mockResolvedValue({ transcript: "hi", attachments: [] });
+    await transcribeAudioFile({
+      filePath: "/tmp/a.wav",
+      cfg: {} as OpenClawConfig,
+      context: { sessionKey: "agent:main:signal:direct:x", channel: "signal", chatType: "direct" },
+    });
+    expect(runAudioTranscription).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ctx: expect.objectContaining({
+          SessionKey: "agent:main:signal:direct:x",
+          Surface: "signal",
+          ChatType: "direct",
+        }),
+      }),
+    );
+  });
+
   it("reports empty when a model ran and heard nothing", async () => {
     runAudioTranscription.mockResolvedValue({
       transcript: undefined,

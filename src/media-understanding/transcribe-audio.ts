@@ -60,6 +60,8 @@ export async function transcribeAudioFile(params: {
   mime?: string;
   /** Extra directories the file may live in (beyond the default media roots). */
   localPathRoots?: readonly string[];
+  /** Chat context so `tools.media.audio.scope` rules apply as for media in that chat. */
+  context?: { sessionKey?: string; channel?: string; chatType?: "direct" | "group" | "channel" };
 }): Promise<{
   text: string | undefined;
   /** transcribed | empty (a model ran and heard nothing) | failed (see reason). */
@@ -69,6 +71,11 @@ export async function transcribeAudioFile(params: {
   const ctx = {
     MediaPath: params.filePath,
     MediaType: params.mime,
+    ...(params.context?.sessionKey ? { SessionKey: params.context.sessionKey } : {}),
+    ...(params.context?.channel
+      ? { Provider: params.context.channel, Surface: params.context.channel }
+      : {}),
+    ...(params.context?.chatType ? { ChatType: params.context.chatType } : {}),
   };
   const { transcript, decision } = await runAudioTranscription({
     ctx,

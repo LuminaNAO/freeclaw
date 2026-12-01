@@ -108,6 +108,7 @@ export function startSignalCallNotes(params: {
       agentDir: resolveAgentDir(cfg, agentId),
       mime: "audio/wav",
       localPathRoots: [audioRoot],
+      context: { sessionKey: route.sessionKey, channel: "signal", chatType: "direct" },
     });
   };
 
