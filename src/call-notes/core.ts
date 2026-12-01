@@ -27,7 +27,8 @@ import { readWavInfo, wavDurationMs, writeWavSegment } from "./wav.js";
  *   allowGroups); everything else is declined;
  * - one call at a time across every source; a second call is declined as busy;
  * - the core never starts a call and never writes to an input device: it only records the
- *   output device the source reports;
+ *   output device the source reports; a source that can send audio is refused at attach (§6.7);
+ * - who may be in a call with the agent is decided here, in one place (allowDirect/allowGroups);
  * - ended, maxMinutes and stop always stop the recorder and end the call (hang up / leave);
  * - audio lives in <audioRoot>/<callId>/ (dir 0700, files 0600) and is deleted after a
  *   successful transcript unless keepAudio is set; it is kept when transcription fails.
@@ -518,12 +519,20 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
   let chain: Promise<void> = Promise.resolve();
 
   return {
-    attach: (source) => (event) => {
-      const receivedAt = now();
-      chain = chain
-        .then(() => handle(source, event, receivedAt))
-        .catch((err) => deps.error(`${tag(source)}: event failed: ${errorText(err)}`));
-      void track(chain);
+    attach: (source) => {
+      // §6.7: call notes never speak. A source that can send is refused outright.
+      if (source.capabilities?.send || !source.capabilities?.receive) {
+        throw new Error(
+          `call notes: source ${source.id} reports send capability; call notes are receive-only`,
+        );
+      }
+      return (event) => {
+        const receivedAt = now();
+        chain = chain
+          .then(() => handle(source, event, receivedAt))
+          .catch((err) => deps.error(`${tag(source)}: event failed: ${errorText(err)}`));
+        void track(chain);
+      };
     },
     reconcile: (source) => {
       const call = active;

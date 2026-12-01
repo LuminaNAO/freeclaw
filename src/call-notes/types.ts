@@ -37,9 +37,21 @@ export type CallSourceEvent =
 
 export type CallDeclineReason = "not-allowed" | "busy" | "stopping";
 
+/**
+ * §6.7: what a source can do with audio. Call notes only ever receive; a source that reports
+ * `send: true` is refused by the core in call notes mode (nothing may speak by accident).
+ * `inputDevice` is reported for a later two-way mode and is never written to by call notes.
+ */
+export type CallSourceCapabilities = {
+  receive: true;
+  send: boolean;
+  inputDevice?: string;
+};
+
 export interface CallSource {
   /** Stable source name for logs ("signal-direct", "signal-group"). */
   readonly id: string;
+  readonly capabilities: CallSourceCapabilities;
   /** Label for the session turn, e.g. "Signal voice call". */
   readonly turnLabel: string;
   /** Answer or join. Resolves with the output device when the source knows it by then. */

@@ -81,6 +81,7 @@ function fakeSource(id: string, opts: { live?: () => boolean; acceptFails?: bool
   const source: CallSource = {
     id,
     turnLabel: id === "group" ? "Signal group call" : "Signal voice call",
+    capabilities: { receive: true, send: false },
     accept: async (callId) => {
       actions.push({ action: "accept", callId });
       if (opts.acceptFails) {
@@ -429,6 +430,25 @@ describe("call notes core: milestone 1 behaviour through a fake source", () => {
     sink(offered("../x"));
     sink(offered(""));
     await t.core.idle();
+    expect(s.actions).toEqual([]);
+  });
+});
+
+describe("call notes core: receive-only (§6.7)", () => {
+  it("refuses a source that reports it can send audio; nothing is accepted from it", () => {
+    const t = setup();
+    const s = fakeSource("talker");
+    const talker: CallSource = {
+      ...s.source,
+      capabilities: { receive: true, send: true, inputDevice: "signal_input_1" },
+    };
+    expect(() => t.core.attach(talker)).toThrow(/receive-only/);
+    // A receive-only source with an input device is fine (it is never written to).
+    const listener: CallSource = {
+      ...s.source,
+      capabilities: { receive: true, send: false, inputDevice: "signal_input_1" },
+    };
+    expect(() => t.core.attach(listener)).not.toThrow();
     expect(s.actions).toEqual([]);
   });
 });

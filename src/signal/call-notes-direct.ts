@@ -55,6 +55,8 @@ export function createSignalDirectCallSource(params: {
   return {
     id: "signal-direct",
     turnLabel: "Signal voice call",
+    // The 1:1 tunnel has an input device, but call notes never write to it.
+    capabilities: { receive: true, send: false },
     accept: async (callId) => {
       const accepted = await call("acceptCall", callId);
       if (accepted && typeof accepted === "object") {
