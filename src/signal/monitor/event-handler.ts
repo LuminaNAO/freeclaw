@@ -33,6 +33,7 @@ import {
   resolvePinnedMainDmOwnerFromAllowlist,
 } from "../../security/dm-policy-shared.js";
 import { normalizeE164 } from "../../utils.js";
+import { logTag } from "../call-notes-group.js";
 import { migrateSignalDmSessionToUuid } from "../dm-session-rekey.js";
 import {
   formatSignalPairingIdLine,
@@ -694,12 +695,27 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
           : dataMessage
             ? "dm"
             : "other";
+    // signal-call-notes §6: every group call update is logged at each decision point, so it can
+    // never be dropped silently (tags only: no ids, names or message text).
+    const groupCallUpdate = dataMessage?.groupCallUpdate;
+    const callUpdateWhere = groupCallUpdate
+      ? `group#${gateGroupId ? logTag(gateGroupId) : "none"} era ${
+          groupCallUpdate.eraId?.trim() ? `#${logTag(groupCallUpdate.eraId.trim())}` : "none"
+        }`
+      : "";
+    const dropCallUpdate = (why: string) =>
+      deps.runtime.log?.(
+        `call notes (signal-group): group call update in ${callUpdateWhere} dropped: ${why}`,
+      );
     const gateResult = await deps.trustGate.evaluate({
       envelope,
       kind: gateKind,
       groupId: gateGroupId,
     });
     if (!gateResult.allow) {
+      if (groupCallUpdate) {
+        dropCallUpdate(`sender denied by the trust gate (${gateResult.reason})`);
+      }
       return;
     }
     const trusted = gateResult.trusted;
@@ -722,6 +738,13 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     }
     if (hooks && senderAci && gateGroupId && envelope.sourceName?.trim()) {
       hooks.noteName(senderAci, envelope.sourceName.trim());
+    }
+    if (groupCallUpdate && !gateGroupId) {
+      dropCallUpdate("no group id on the message");
+    } else if (groupCallUpdate && !senderAci) {
+      dropCallUpdate("sender has no uuid");
+    } else if (groupCallUpdate && !hooks) {
+      dropCallUpdate("group call notes are off (callNotes.enabled, groups, groupTunnelBin)");
     }
     if (dataMessage?.groupCallUpdate && gateGroupId && senderAci) {
       if (hooks) {

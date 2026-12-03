@@ -349,6 +349,14 @@ Bob B: friday works for me
   - the agent leaves when nobody else has been in the call for 20 s, at `maxMinutes`, or when the channel stops;
   - the recording, transcription and retention rules are the same as for 1:1 calls;
   - the session turn follows `groupPolicy`/`groupAllowFrom` and the trust gate for the member who started the call.
+- **After a failure:** a call that failed (the tunnel crashed or exited, the join never
+  completed, `getGroupCallAuth` failed) leaves nothing behind; the next group call update for
+  that group is joined again, also within the same call (era). Only a call the agent was in and
+  left cleanly (it left, or everyone else did) is not rejoined.
+- **Logs:** every group call update is logged where it is decided: received, offered, ignored
+  or dropped with the reason (trust gate, call notes off, no group id, already in or already
+  left that call, an offer still pending), declined by the core with the reason, and how the
+  call ended. Lines carry short hashes of the group and era, never ids, names or message text.
 - **Needs:**
   - the forked signal-cli with `getGroupCallAuth` and the `callMessage.opaqueMessage` envelope field;
   - `signal-group-call-tunnel` (RingRTC 2.72.0 or newer) at `callNotes.groupTunnelBin` (absolute path);
