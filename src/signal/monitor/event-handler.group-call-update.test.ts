@@ -26,11 +26,12 @@ function callUpdate(overrides: Record<string, unknown> = {}) {
   });
 }
 
-function setup(gate?: Partial<SignalTrustGate>) {
+function setup(gate?: Partial<SignalTrustGate>, extra: { accountUuid?: string } = {}) {
   const logs: string[] = [];
   const deps = createBaseSignalEventHandlerDeps({
     // oxlint-disable-next-line typescript/no-explicit-any
     runtime: { log: (m: string) => logs.push(m), error: (m: string) => logs.push(m) } as any,
+    ...(extra.accountUuid ? { accountUuid: extra.accountUuid } : {}),
     ...(gate
       ? {
           trustGate: {
@@ -112,5 +113,86 @@ describe("group call updates in the event handler", () => {
     for (const secret of [GROUP, "era-1", ALICE, "Planning"]) {
       expect(all).not.toContain(secret);
     }
+  });
+
+  describe("drops before the trust gate are logged when the envelope carries a call update", () => {
+    const SELF = "99999999-9999-4999-8999-999999999999";
+    const update = {
+      timestamp: 1,
+      groupInfo: { groupId: GROUP },
+      groupCallUpdate: { eraId: "era-1" },
+    };
+    const cases: Array<{ name: string; event: { event?: string; data?: string }; reason: RegExp }> =
+      [
+        {
+          name: "no sender",
+          event: callUpdate({ sourceUuid: null, sourceNumber: null }),
+          reason: /dropped: no sender on the envelope$/,
+        },
+        {
+          name: "own account",
+          event: callUpdate({ sourceUuid: SELF }),
+          reason: /dropped: sent by our own account$/,
+        },
+        {
+          name: "sync message (sentMessage from a linked device)",
+          event: createSignalReceiveEvent({
+            sourceUuid: ALICE,
+            sourceNumber: null,
+            syncMessage: { sentMessage: update },
+          }),
+          reason: /dropped: sync message from a linked device$/,
+        },
+        {
+          name: "malformed event",
+          event: { event: "receive", data: '{"envelope":{"dataMessage":{"groupCallUpdate":' },
+          reason: /dropped: malformed event$/,
+        },
+        {
+          name: "non-receive event",
+          event: { event: "other", data: JSON.stringify({ envelope: { dataMessage: update } }) },
+          reason: /dropped: not a receive event$/,
+        },
+        {
+          name: "event without an envelope",
+          event: { event: "receive", data: JSON.stringify({ result: { groupCallUpdate: {} } }) },
+          reason: /dropped: event without an envelope$/,
+        },
+      ];
+    for (const c of cases) {
+      it(c.name, async () => {
+        const t = setup(undefined, { accountUuid: SELF });
+        t.handler.setCallNotesHooks(hooksFor(t.onGroupCallUpdate));
+        await t.handler(c.event);
+        expect(t.onGroupCallUpdate).not.toHaveBeenCalled();
+        const lines = t.logs.filter((l) => l.startsWith("call notes (signal-group):"));
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toMatch(
+          /^call notes \(signal-group\): group call update dropped: [a-z ]+$/,
+        );
+        expect(lines[0]).toMatch(c.reason);
+        for (const secret of [GROUP, "era-1", ALICE, SELF]) {
+          expect(lines[0]).not.toContain(secret);
+        }
+      });
+    }
+
+    it("other sync messages, own messages and plain events log nothing", async () => {
+      const t = setup(undefined, { accountUuid: SELF });
+      t.handler.setCallNotesHooks(hooksFor(t.onGroupCallUpdate));
+      await t.handler(
+        createSignalReceiveEvent({
+          sourceUuid: ALICE,
+          syncMessage: { sentMessage: { timestamp: 1, message: "hi" } },
+        }),
+      );
+      await t.handler(createSignalReceiveEvent({ sourceUuid: ALICE, syncMessage: null }));
+      await t.handler(
+        createSignalReceiveEvent({ sourceUuid: SELF, dataMessage: { timestamp: 1, message: "x" } }),
+      );
+      await t.handler({ event: "keepalive", data: "" });
+      await t.handler(createSignalReceiveEvent({ sourceUuid: null, sourceNumber: null }));
+      expect(t.logs.filter((l) => l.startsWith("call notes"))).toEqual([]);
+    });
   });
 });

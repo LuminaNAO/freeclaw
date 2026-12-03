@@ -52,6 +52,7 @@ import type { SignalTrustedSender } from "../trust/gate.js";
 import { handleSignalDirectMessageAccess, resolveSignalAccessState } from "./access-policy.js";
 import type {
   SignalCallNotesHooks,
+  SignalDataMessage,
   SignalEnvelope,
   SignalEventHandlerDeps,
   SignalReactionMessage,
@@ -631,7 +632,16 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
   };
 
   const handleEvent = async (event: { event?: string; data?: string }) => {
+    // signal-call-notes §6: an event carrying a group call update is never dropped silently,
+    // even before it is parsed (tags only; never ids, names or text).
+    const earlyCallUpdateDrop = (why: string) =>
+      deps.runtime.log?.(`call notes (signal-group): group call update dropped: ${why}`);
+    const mentionsCallUpdate =
+      typeof event.data === "string" && event.data.includes('"groupCallUpdate"');
     if (event.event !== "receive" || !event.data) {
+      if (mentionsCallUpdate) {
+        earlyCallUpdateDrop("not a receive event");
+      }
       return;
     }
 
@@ -640,6 +650,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       payload = JSON.parse(event.data) as SignalReceivePayload;
     } catch (err) {
       deps.runtime.error?.(`failed to parse event: ${String(err)}`);
+      if (mentionsCallUpdate) {
+        earlyCallUpdateDrop("malformed event");
+      }
       return;
     }
     if (payload?.exception?.message) {
@@ -647,13 +660,26 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     }
     const envelope = payload?.envelope;
     if (!envelope) {
+      if (mentionsCallUpdate) {
+        earlyCallUpdateDrop("event without an envelope");
+      }
       return;
     }
+    const syncSent = (envelope.syncMessage as { sentMessage?: SignalDataMessage | null } | null)
+      ?.sentMessage;
+    const carriesCallUpdate = Boolean(
+      envelope.dataMessage?.groupCallUpdate ??
+      envelope.editMessage?.dataMessage?.groupCallUpdate ??
+      syncSent?.groupCallUpdate,
+    );
 
     // Check for syncMessage (e.g., sentTranscript from other devices)
     // We need to check if it's from our own account to prevent self-reply loops
     const sender = resolveSignalSender(envelope);
     if (!sender) {
+      if (carriesCallUpdate) {
+        earlyCallUpdateDrop("no sender on the envelope");
+      }
       return;
     }
 
@@ -666,6 +692,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       (normalizedAccount != null && sender.e164 === normalizedAccount) ||
       (sender.kind === "uuid" && accountUuid != null && sender.raw.toLowerCase() === accountUuid);
     if (isOwnMessage) {
+      if (carriesCallUpdate) {
+        earlyCallUpdateDrop("sent by our own account");
+      }
       return;
     }
 
@@ -674,6 +703,10 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     // check property existence rather than truthiness to avoid replaying
     // the bot's own sent messages on daemon restart.
     if ("syncMessage" in envelope) {
+      if (carriesCallUpdate) {
+        // A call started from another device of this account: not a call to take notes of.
+        earlyCallUpdateDrop("sync message from a linked device");
+      }
       return;
     }
 
