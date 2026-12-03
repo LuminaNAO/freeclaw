@@ -456,7 +456,10 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
         }
         return;
       case "ended":
-        await finishCall(call, event.reason ?? "ended");
+        // Not awaited: transcription and the agent's turn can take minutes and must not hold
+        // up later events (a new call in any source). finishCall is tracked and frees the
+        // slot itself; until then a new call is declined as busy, and that is logged.
+        void finishCall(call, event.reason ?? "ended");
         return;
       default:
         return;
