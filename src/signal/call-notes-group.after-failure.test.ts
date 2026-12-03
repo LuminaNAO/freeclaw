@@ -16,7 +16,7 @@ import { createSignalGroupCallSource, type GroupTunnelProcess } from "./call-not
 const ALICE = "a1a1a1a1-0000-4000-8000-000000000001";
 const GROUP = "Z3JvdXAtZW5hYmxlZC0wMDAwMDAwMDAwMDAwMDAwMDA=";
 
-type TunnelMode = "crash-after-ready" | "never-ready" | "ok";
+type TunnelMode = "crash-after-ready" | "exit-before-ready" | "never-ready" | "ok";
 
 function fakeTunnel(mode: TunnelMode) {
   const emitter = new EventEmitter();
@@ -53,7 +53,10 @@ function fakeTunnel(mode: TunnelMode) {
       const msg = JSON.parse(buf.slice(0, nl)) as Record<string, unknown>;
       buf = buf.slice(nl + 1);
       written.push(msg);
-      if (written.length === 1 && mode !== "never-ready") {
+      if (written.length === 1 && mode === "exit-before-ready") {
+        setTimeout(() => exit(1, null), 5);
+      }
+      if (written.length === 1 && mode !== "never-ready" && mode !== "exit-before-ready") {
         stdout.write(
           `${JSON.stringify({ type: "ready", outputDeviceName: "signal_output_group_7" })}\n`,
         );
@@ -148,7 +151,8 @@ function setup(modes: TunnelMode[], opts: { slowHandOff?: boolean; noSink?: bool
     exitGraceMs: 50,
     readyTimeoutMs: 500,
   });
-  sink = core.attach(source);
+  const coreSink = core.attach(source);
+  sink = coreSink;
   const auths = () => rpc.mock.calls.filter(([m]) => m === "getGroupCallAuth").length;
   return {
     core,
@@ -160,6 +164,7 @@ function setup(modes: TunnelMode[], opts: { slowHandOff?: boolean; noSink?: bool
     auths,
     failAuth,
     handOffs: () => handOffs,
+    coreSink,
   };
 }
 
@@ -180,6 +185,102 @@ describe("signal-group: a failed call never blocks the next one", () => {
     expect(t.auths()).toBe(2);
     expect(t.spawned).toHaveLength(2);
     expect(t.core.activeCallId()).toMatch(/^g[0-9a-f]{16}$/);
+    await t.core.stop();
+  });
+
+  const failures: Array<{ kind: string; mode: TunnelMode; failAuth?: boolean; waitMs: number }> = [
+    { kind: "tunnel crash after ready", mode: "crash-after-ready", waitMs: 100 },
+    { kind: "tunnel exit before ready", mode: "exit-before-ready", waitMs: 100 },
+    { kind: "join timeout (no ready)", mode: "never-ready", waitMs: 700 },
+    { kind: "getGroupCallAuth failure", mode: "ok", failAuth: true, waitMs: 60 },
+  ];
+  for (const f of failures) {
+    it(`${f.kind}: clears all state, is logged, and the same era is joined next`, async () => {
+      const t = setup([f.mode, "ok"]);
+      t.failAuth.next = f.failAuth === true;
+      t.source.onGroupCallUpdate({ groupId: GROUP, eraId: "era-X", starter: { uuid: ALICE } });
+      await sleep(f.waitMs);
+      await t.core.idle();
+      expect(t.core.activeCallId()).toBeUndefined();
+      expect(await t.source.isLive?.("anything")).not.toBe(true);
+      if (!f.failAuth) {
+        expect(
+          t.logs.some((l) =>
+            /ended \(.+\); the next update for this group is offered again$/.test(l),
+          ),
+        ).toBe(true);
+      }
+      t.source.onGroupCallUpdate({ groupId: GROUP, eraId: "era-X", starter: { uuid: ALICE } });
+      await sleep(60);
+      await t.core.idle();
+      expect(t.core.activeCallId()).toMatch(/^g[0-9a-f]{16}$/);
+      expect(t.logs.some((l) => /ignored/.test(l))).toBe(false);
+      // Nothing secret in any line: no ids, proofs or member ids.
+      const all = [...t.logs, ...t.errors].join("\n");
+      for (const secret of [GROUP, "era-X", ALICE, "cHJvb2Y=", "QQ=="]) {
+        expect(all).not.toContain(secret);
+      }
+      await t.core.stop();
+    });
+  }
+
+  it("logs every decision on the path: received, offered (source and core), answered", async () => {
+    const t = setup(["ok"]);
+    t.source.onGroupCallUpdate({ groupId: GROUP, eraId: "era-L", starter: { uuid: ALICE } });
+    await sleep(60);
+    await t.core.idle();
+    const id = t.core.activeCallId();
+    const want = [
+      /^call notes \(signal-group\): group call update received in group#[0-9a-f]{8} era #[0-9a-f]{8}$/,
+      new RegExp(`^call notes \\(signal-group\\): offered call ${id} for group#`),
+      new RegExp(`^call notes \\(signal-group\\): call ${id} offered \\(group\\)$`),
+      new RegExp(`^call notes \\(signal-group\\): answered call ${id}$`),
+    ];
+    for (const re of want) {
+      expect(
+        t.logs.some((l) => re.test(l)),
+        String(re),
+      ).toBe(true);
+    }
+    // A repeated update for the running call: ignored, with the reason.
+    t.source.onGroupCallUpdate({ groupId: GROUP, eraId: "era-L", starter: { uuid: ALICE } });
+    expect(t.logs.at(-1)).toMatch(/ignored: already in this group's call/);
+    await t.core.stop();
+  });
+
+  it("a group not in callNotes.groups is declined by the core, logged with the reason", async () => {
+    const t = setup(["ok"]);
+    const other = "T3RoZXItZ3JvdXAtMDAwMDAwMDAwMDAwMDAwMDAwMDA=";
+    t.source.onGroupCallUpdate({ groupId: other, eraId: "era-O", starter: { uuid: ALICE } });
+    await t.core.idle();
+    expect(
+      t.logs.some((l) => /declining call g[0-9a-f]+: group not in callNotes.groups/.test(l)),
+    ).toBe(true);
+    expect(
+      t.logs.some((l) => /offer g[0-9a-f]+ for group#[0-9a-f]{8} declined \(not-allowed\)/.test(l)),
+    ).toBe(true);
+    expect(t.auths()).toBe(0);
+    // The decline cleared the offer: the next update is offered (and declined) again, not ignored.
+    t.source.onGroupCallUpdate({ groupId: other, eraId: "era-O", starter: { uuid: ALICE } });
+    await t.core.idle();
+    expect(t.logs.filter((l) => /declining call/.test(l))).toHaveLength(2);
+  });
+
+  it("a second group's call while one runs is declined as busy, naming the running call", async () => {
+    const t = setup(["ok"]);
+    t.source.onGroupCallUpdate({ groupId: GROUP, eraId: "era-P", starter: { uuid: ALICE } });
+    await sleep(60);
+    await t.core.idle();
+    const id = t.core.activeCallId();
+    // The core's busy path (the second group is allowed too).
+    const busy = t.logs.length;
+    t.coreSink({
+      type: "offered",
+      callId: "g00000000000000ff",
+      conversation: { kind: "group", groupId: GROUP },
+    });
+    await t.core.idle();
+    expect(t.logs.slice(busy).some((l) => l.includes(`busy with another call (${id})`))).toBe(true);
     await t.core.stop();
   });
 

@@ -344,11 +344,13 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
         deps.error(`${tag(source)}: decline failed for call ${callId}: ${errorText(err)}`);
       }
     };
+    deps.log(`${tag(source)}: call ${callId} offered (${conversation.kind})`);
     if (stopped) {
       await decline("stopping", "channel stopping");
       return;
     }
     if (event.outgoing === true) {
+      deps.log(`${tag(source)}: ignoring call ${callId}: outgoing (never answered by call notes)`);
       return;
     }
     const notAllowed = isConversationAllowed(conversation);
@@ -359,7 +361,12 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
     if (active) {
       // A repeated offer of the call we are on is not a second call.
       if (!(active.source === source && active.callId === callId)) {
-        await decline("busy", "busy with another call");
+        await decline(
+          "busy",
+          `busy with another call (${active.callId}${active.finishing ? ", still finishing" : ""})`,
+        );
+      } else {
+        deps.log(`${tag(source)}: ignoring repeated offer of call ${callId}: already on it`);
       }
       return;
     }
