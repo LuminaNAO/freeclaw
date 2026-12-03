@@ -47,6 +47,7 @@ function fakeTunnel(opts: { ready?: boolean; ignoreLeave?: boolean } = {}) {
         stdout.write(
           `${JSON.stringify({ type: "ready", outputDeviceName: "signal_output_group_1" })}\n`,
         );
+        stdout.write(`${JSON.stringify({ type: "joined" })}\n`);
       }
       if (msg.type === "leave" && !opts.ignoreLeave) {
         stdout.write(`${JSON.stringify({ type: "ended", reason: "leave" })}\n`);

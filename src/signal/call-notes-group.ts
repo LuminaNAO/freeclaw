@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import readline from "node:readline";
 import type { CallParticipant, CallSource, CallSourceSink } from "../call-notes/types.js";
 
@@ -25,6 +25,13 @@ export const SIGNAL_SFU_URL = "https://sfu.voip.signal.org";
 const TUNNEL_EXIT_GRACE_MS = 5_000;
 const TUNNEL_READY_TIMEOUT_MS = 30_000;
 const MAX_TUNNEL_LINE = 64 * 1024;
+/** An offer the core has not answered within this time is stale and never blocks the group. */
+const OFFER_STALE_MS = 60_000;
+
+/** Log-safe short tag for a group or era id (never the id itself). */
+export function logTag(value: string): string {
+  return createHash("sha256").update(value).digest("hex").slice(0, 8);
+}
 
 export type GroupCallAuth = {
   membershipProof: string;
@@ -76,7 +83,18 @@ type Running = {
   exited: Promise<void>;
   ended: boolean;
   outputDevice?: string;
+  /** The tunnel reported `joined` (the call was really up). */
+  joined: boolean;
+  /** We asked the tunnel to leave (hang-up, maxMinutes, channel stop). */
+  leaving: boolean;
 };
+
+/**
+ * Tunnel end reasons after which the call is over for us, so later updates of the same era
+ * (members joining or leaving) must not rejoin it. Anything else (a crash, an exit, a join that
+ * never completed) is a failure and must never block the next attempt.
+ */
+const CLEAN_END_REASONS = new Set(["leave", "empty", "stdinClosed", "signal"]);
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -118,15 +136,17 @@ export function createSignalGroupCallSource(params: {
   now?: () => number;
   exitGraceMs?: number;
   readyTimeoutMs?: number;
+  offerStaleMs?: number;
 }): SignalGroupCallSource {
   const spawnTunnel = params.spawnTunnel ?? spawnGroupTunnel;
   const now = params.now ?? Date.now;
   const exitGraceMs = params.exitGraceMs ?? TUNNEL_EXIT_GRACE_MS;
   const readyTimeoutMs = params.readyTimeoutMs ?? TUNNEL_READY_TIMEOUT_MS;
+  const offerStaleMs = params.offerStaleMs ?? OFFER_STALE_MS;
   const selfAci = params.selfAci?.toLowerCase();
   /** Group id -> call id of an offer the core has not answered yet. */
   const offered = new Map<string, string>();
-  const offeredGroup = new Map<string, { groupId: string; eraId?: string }>();
+  const offeredGroup = new Map<string, { groupId: string; eraId?: string; at: number }>();
   const leftEras = new Map<string, string>();
   let running: Running | undefined;
   /** Profile names from signal-cli (listContacts): preferred (§6.3 "profile name"). */
@@ -201,6 +221,7 @@ export function createSignalGroupCallSource(params: {
         return;
       }
       case "joined":
+        call.joined = true;
         sink({ type: "connected", callId: call.callId, outputDevice: call.outputDevice });
         return;
       case "participants": {
@@ -251,11 +272,22 @@ export function createSignalGroupCallSource(params: {
     }
     call.ended = true;
     call.onReady?.(undefined);
-    if (call.eraId) {
-      // Never rejoin a call we left (maxMinutes, empty, leave): later updates of the same era
-      // are other members joining or leaving.
+    // Only a call we were really in and that ended cleanly (we left, or everyone else did)
+    // marks its era as left. A failed call (tunnel crash, exit before joining, join timeout)
+    // leaves nothing behind: the next update for the group is offered again.
+    const clean = call.joined && (call.leaving || CLEAN_END_REASONS.has(reason));
+    if (call.eraId && clean) {
       leftEras.set(call.groupId, call.eraId);
+    } else if (leftEras.get(call.groupId) === call.eraId) {
+      leftEras.delete(call.groupId);
     }
+    params.log(
+      `call notes (signal-group): call ${call.callId} in group#${logTag(call.groupId)} ended (${reason}); ${
+        clean && call.eraId
+          ? "this call will not be rejoined"
+          : "the next update for this group is offered again"
+      }`,
+    );
     if (running === call) {
       running = undefined;
     }
@@ -267,6 +299,7 @@ export function createSignalGroupCallSource(params: {
     if (!tunnel) {
       return;
     }
+    call.leaving = true;
     send(call, { type: "leave" });
     tunnel.stdin?.end();
     const timer = setTimeout(() => {
@@ -299,6 +332,8 @@ export function createSignalGroupCallSource(params: {
       members: new Set(auth.members.map((m) => m.aci)),
       exited: Promise.resolve(),
       ended: false,
+      joined: false,
+      leaving: false,
     };
     running = call;
     let tunnel: GroupTunnelProcess;
@@ -370,12 +405,15 @@ export function createSignalGroupCallSource(params: {
     // Receive-only: the tunnel runs with --receive-only and has no input for us to write.
     capabilities: { receive: true, send: false },
     accept: join,
-    decline: async (callId) => {
+    decline: async (callId, reason) => {
       const offer = offeredGroup.get(callId);
       offeredGroup.delete(callId);
       if (offer && offered.get(offer.groupId) === callId) {
         offered.delete(offer.groupId);
       }
+      params.log(
+        `call notes (signal-group): offer ${callId}${offer ? ` for group#${logTag(offer.groupId)}` : ""} declined (${reason})`,
+      );
     },
     hangup: async (callId) => {
       const call = running;
@@ -386,23 +424,43 @@ export function createSignalGroupCallSource(params: {
     },
     isLive: async (callId) => running?.callId === callId && !running.ended,
     onGroupCallUpdate: ({ groupId, groupName, eraId, starter }) => {
-      const sink = params.sink();
-      if (!sink) {
-        return;
-      }
+      const where = `group#${logTag(groupId)} era ${eraId ? `#${logTag(eraId)}` : "none"}`;
+      const ignored = (why: string) =>
+        params.log(`call notes (signal-group): group call update in ${where} ignored: ${why}`);
+      params.log(`call notes (signal-group): group call update received in ${where}`);
       if (starter?.name && ACI_RE.test(starter.uuid.toLowerCase())) {
         seenNames.set(starter.uuid.toLowerCase(), starter.name);
       }
-      if (running?.groupId === groupId || offered.has(groupId)) {
-        // An update for the call we are on (someone joined/left): nothing to do.
+      const sink = params.sink();
+      if (!sink) {
+        ignored("call notes are not attached");
         return;
       }
+      if (running?.groupId === groupId && !running.ended) {
+        // An update for the call we are on (someone joined or left): nothing to do.
+        ignored(`already in this group's call (${running.callId})`);
+        return;
+      }
+      const pending = offered.get(groupId);
+      if (pending) {
+        const at = offeredGroup.get(pending)?.at ?? 0;
+        if (now() - at < offerStaleMs) {
+          ignored(`an offer for this group is waiting for the call notes core (${pending})`);
+          return;
+        }
+        // Never answered: drop it so it cannot block the group.
+        params.log(`call notes (signal-group): offer ${pending} was never answered; dropped`);
+        offered.delete(groupId);
+        offeredGroup.delete(pending);
+      }
       if (eraId && leftEras.get(groupId) === eraId) {
+        ignored("already left this call (same era)");
         return;
       }
       const callId = `g${randomBytes(8).toString("hex")}`;
       offered.set(groupId, callId);
-      offeredGroup.set(callId, eraId ? { groupId, eraId } : { groupId });
+      offeredGroup.set(callId, eraId ? { groupId, eraId, at: now() } : { groupId, at: now() });
+      params.log(`call notes (signal-group): offered call ${callId} for ${where}`);
       sink({
         type: "offered",
         callId,
