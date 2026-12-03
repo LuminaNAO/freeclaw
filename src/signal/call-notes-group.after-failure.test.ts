@@ -368,22 +368,22 @@ describe("signal-group: a failed call never blocks the next one", () => {
       now: () => now,
       offerStaleMs: 60_000,
     });
-    source.onGroupCallUpdate({ groupId: GROUP, eraId: "e1", starter: { uuid: ALICE } });
+    source.onGroupCallUpdate({ groupId: GROUP, eraId: "era-secret-1", starter: { uuid: ALICE } });
     expect(logs.at(-1)).toMatch(/ignored: call notes are not attached$/);
     // A sink that swallows offers (a core that never answers).
     sink = (e) => offers.push((e as { callId: string }).callId);
-    source.onGroupCallUpdate({ groupId: GROUP, eraId: "e1", starter: { uuid: ALICE } });
-    source.onGroupCallUpdate({ groupId: GROUP, eraId: "e1", starter: { uuid: ALICE } });
+    source.onGroupCallUpdate({ groupId: GROUP, eraId: "era-secret-1", starter: { uuid: ALICE } });
+    source.onGroupCallUpdate({ groupId: GROUP, eraId: "era-secret-1", starter: { uuid: ALICE } });
     expect(offers).toHaveLength(1);
     expect(logs.at(-1)).toMatch(/ignored: an offer for this group is waiting/);
     now += 61_000;
-    source.onGroupCallUpdate({ groupId: GROUP, eraId: "e1", starter: { uuid: ALICE } });
+    source.onGroupCallUpdate({ groupId: GROUP, eraId: "era-secret-1", starter: { uuid: ALICE } });
     expect(offers).toHaveLength(2);
     expect(logs.some((l) => /offer g[0-9a-f]+ was never answered; dropped/.test(l))).toBe(true);
     // No group id, era id or ACI in any line: only short hashes.
     const all = logs.join("\n");
     expect(all).not.toContain(GROUP);
-    expect(all).not.toContain("e1 ");
+    expect(all).not.toContain("era-secret-1");
     expect(all).not.toContain(ALICE);
   });
 });
