@@ -59,9 +59,10 @@ const envelope = (env) => {
     c.write(JSON.stringify({ jsonrpc: "2.0", method: "receive", params: { subscription: 0, result: { envelope: env, account: "${ACCOUNT}" } } }) + "\n");
   }
 };
-const groupCallUpdate = (groupId, source, name) => envelope({
+let subscribes = 0;
+const groupCallUpdate = (groupId, source, name, eraId = "era-1") => envelope({
   sourceUuid: source, sourceName: name, sourceDevice: 1, timestamp: Date.now(),
-  dataMessage: { timestamp: Date.now(), groupInfo: { groupId, groupName: groupId === "${GROUP}" ? "Planning" : "Other", type: "DELIVER" }, groupCallUpdate: { eraId: "era-1" } },
+  dataMessage: { timestamp: Date.now(), groupInfo: { groupId, groupName: groupId === "${GROUP}" ? "Planning" : "Other", type: "DELIVER" }, groupCallUpdate: { eraId } },
 });
 const opaque = (source, device, bytes) => envelope({
   sourceUuid: source, sourceDevice: device, timestamp: Date.now() - 30,
@@ -82,7 +83,24 @@ const server = net.createServer((c) => {
       const req = JSON.parse(line);
       if (req.method === "subscribeReceive") {
         receivers.add(c);
+        subscribes += 1;
         send({ result: 0, id: req.id });
+        if (scenario === "crashReconnectNewEra") {
+          if (subscribes === 1) {
+            // 2 Dec: a call whose tunnel crashes before it connects...
+            play(250, () => groupCallUpdate("${GROUP}", "${ALICE}", "Alice", "era-dec2"));
+            // ...then the daemon connection drops (a daemon reconnect / restart).
+            play(1500, () => { for (const r of receivers) r.destroy(); receivers.clear(); });
+          } else {
+            // 3 Dec: a new call (new era) in the same group, after the re-subscribe.
+            play(250, () => groupCallUpdate("${GROUP}", "${ALICE}", "Alice", "era-dec3"));
+          }
+          return;
+        }
+        if (scenario === "afterRestart") {
+          play(250, () => groupCallUpdate("${GROUP}", "${ALICE}", "Alice", "era-dec3"));
+          return;
+        }
         // An opaque message before any call runs: ignored.
         play(50, () => opaque("${ALICE}", 2, "RUFSTFk="));
         if (scenario === "join" || scenario === "maxMinutes" || scenario === "noSpeaking") {
@@ -133,6 +151,11 @@ log({ argv: process.argv.slice(2) });
 const mode = process.env.FAKE_TUNNEL_MODE;
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
 let configured = false;
+let run = 1;
+if (process.env.FAKE_TUNNEL_COUNT) {
+  run = (Number(fs.readFileSync(process.env.FAKE_TUNNEL_COUNT, "utf8") || "0") || 0) + 1;
+  fs.writeFileSync(process.env.FAKE_TUNNEL_COUNT, String(run));
+}
 let ended = false;
 const end = (reason) => { if (!ended) { ended = true; out({ type: "ended", reason }); setTimeout(() => process.exit(0), 20); } };
 const rl = readline.createInterface({ input: process.stdin });
@@ -142,6 +165,11 @@ rl.on("line", (line) => {
   if (!configured) {
     configured = true;
     out({ type: "ready", outputDeviceName: "signal_output_group_4242" });
+    if (mode === "crashFirst" && run === 1) {
+      // 2 Dec: SIGSEGV in the tunnel ~0.2 s after ready, before joined.
+      setTimeout(() => process.kill(process.pid, "SIGSEGV"), 20);
+      return;
+    }
     setTimeout(() => out({ type: "joined" }), 50);
     setTimeout(() => out({ type: "participants", participants: [
       { aci: "${ALICE}", demuxId: 32 }, { aci: "${BOB}", demuxId: 64 }, { aci: "${SELF}", demuxId: 96 } ] }), 80);
@@ -239,6 +267,7 @@ async function startHarness(params: {
     tunnel: path.join(root, "tunnel.log"),
     recorder: path.join(root, "recorder.log"),
     stt: path.join(root, "stt.log"),
+    tunnelCount: path.join(root, "tunnel.count"),
   };
   for (const f of Object.values(files)) {
     fs.writeFileSync(f, "");
@@ -247,6 +276,7 @@ async function startHarness(params: {
     FAKE_LOG_FILE: files.rpc,
     FAKE_SCENARIO: params.scenario,
     FAKE_TUNNEL_LOG: files.tunnel,
+    FAKE_TUNNEL_COUNT: files.tunnelCount,
     FAKE_TUNNEL_MODE: params.tunnelMode ?? params.scenario,
     FAKE_RECORDER_LOG: files.recorder,
     FAKE_STT_LOG: files.stt,
@@ -285,17 +315,28 @@ async function startHarness(params: {
   };
   replyMock.mockResolvedValue({ text: "noted: launch on friday" });
   const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() as never };
-  const abort = new AbortController();
-  const done = monitorSignalProvider({
-    abortSignal: abort.signal,
-    runtime: runtime as never,
-    callNotesDeps: {
-      audioRoot,
-      startRecorder: createParecRecorder(recorderBin),
-      stuckCheckMs: 50,
-      ...(params.maxCallMs ? { maxCallMs: params.maxCallMs } : {}),
-    },
-  });
+  const startMonitor = (signal: AbortSignal) =>
+    monitorSignalProvider({
+      abortSignal: signal,
+      runtime: runtime as never,
+      reconnectPolicy: { initialMs: 100, maxMs: 200, jitter: 0 },
+      callNotesDeps: {
+        audioRoot,
+        startRecorder: createParecRecorder(recorderBin),
+        stuckCheckMs: 50,
+        ...(params.maxCallMs ? { maxCallMs: params.maxCallMs } : {}),
+      },
+    });
+  let abort = new AbortController();
+  let done = startMonitor(abort.signal);
+  /** A channel restart (what a config reload of channels.signal does): stop, start anew. */
+  const restart = async (scenario: string) => {
+    abort.abort();
+    await done;
+    process.env.FAKE_SCENARIO = scenario;
+    abort = new AbortController();
+    done = startMonitor(abort.signal);
+  };
   const lines = (f: string) => fs.readFileSync(f, "utf8").split("\n").filter(Boolean);
   const rpc = () =>
     lines(files.rpc).map(
@@ -333,10 +374,13 @@ async function startHarness(params: {
       }
     }
   };
+  const logLines = () => runtime.log.mock.calls.map((c) => String(c[0]));
   return {
     root,
     audioRoot,
     runtime,
+    restart,
+    logLines,
     methods,
     rpc,
     sends,
@@ -490,4 +534,50 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
       await h.stop();
     }
   }, 30_000);
+
+  // Round 3 (3 Dec, live): after the 2 Dec crash nothing was logged for a new call. These run the
+  // real monitor, socket client, event handler, trust gate, core and source end to end.
+  it("2 Dec crash, then a daemon reconnect, then a new call (new era): joined and transcribed", async () => {
+    const h = await startHarness({ scenario: "crashReconnectNewEra", tunnelMode: "crashFirst" });
+    try {
+      await waitFor(() => h.sends().length >= 1, 25_000);
+      const auths = h.rpc().filter((e) => e.method === "getGroupCallAuth");
+      expect(auths).toHaveLength(2);
+      expect(h.methods().filter((m) => m === "subscribeReceive").length).toBeGreaterThanOrEqual(2);
+      expect(h.tunnelLog().filter((e) => e.argv)).toHaveLength(2);
+      expect(h.sends()[0]?.groupId).toBe(GROUP);
+      expect(h.sends()[0]?.message).toMatch(/^Call transcript \(/);
+      const logs = h.logLines();
+      expect(logs.some((l) => /tunnel exited \(SIGSEGV\)/.test(l))).toBe(true);
+      expect(
+        logs.some((l) =>
+          /ended \(tunnel exited\); the next update for this group is offered again/.test(l),
+        ),
+      ).toBe(true);
+      // Both updates are visible in the log (received, offered), the second after the crash.
+      expect(
+        logs.filter((l) => /group call update received in group#[0-9a-f]{8}/.test(l)),
+      ).toHaveLength(2);
+      expect(logs.filter((l) => /offered call g[0-9a-f]{16} for group#/.test(l))).toHaveLength(2);
+      // Call notes lines carry tags only (the channel's own reply log is not ours).
+      const callNotesLines = JSON.stringify(logs.filter((l) => l.startsWith("call notes")));
+      expect(callNotesLines).not.toContain(GROUP);
+      expect(JSON.stringify(logs)).not.toContain("era-dec");
+    } finally {
+      await h.stop();
+    }
+  }, 40_000);
+
+  it("a channel restart (config reload) rebuilds call notes: the next call is joined", async () => {
+    const h = await startHarness({ scenario: "otherOnly" });
+    try {
+      await waitFor(() => h.methods().includes("subscribeReceive"));
+      await h.restart("afterRestart");
+      await waitFor(() => h.sends().length >= 1, 25_000);
+      expect(h.rpc().filter((e) => e.method === "getGroupCallAuth")).toHaveLength(1);
+      expect(h.sends()[0]?.groupId).toBe(GROUP);
+    } finally {
+      await h.stop();
+    }
+  }, 40_000);
 });

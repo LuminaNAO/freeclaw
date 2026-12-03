@@ -624,3 +624,39 @@ describe("call notes core: group calls", () => {
     }
   });
 });
+
+describe("call notes core: a group call that ends before it connects leaves nothing behind", () => {
+  it("2 Dec crash, then a new group call, then a 1:1 call: each is accepted, the queue is free", async () => {
+    const t = setup();
+    const g = fakeSource("group");
+    const d = fakeSource("direct");
+    const gSink = t.core.attach(g.source);
+    const dSink = t.core.attach(d.source);
+    // The crashed call: accepted, then ended before connected (the tunnel died).
+    gSink(offered("g0000000000000001", group()));
+    gSink({ type: "ended", callId: "g0000000000000001", reason: "tunnel exited" });
+    await t.core.idle();
+    expect(t.core.activeCallId()).toBeUndefined();
+    expect(t.recorder.started).toHaveLength(0);
+    // A new group call: accepted and recorded.
+    gSink(offered("g0000000000000002", group()));
+    gSink({ type: "connected", callId: "g0000000000000002" });
+    await t.core.idle();
+    expect(t.core.activeCallId()).toBe("g0000000000000002");
+    expect(g.actions.filter((a) => a.action === "accept").map((a) => a.callId)).toEqual([
+      "g0000000000000001",
+      "g0000000000000002",
+    ]);
+    gSink({ type: "ended", callId: "g0000000000000002", reason: "empty" });
+    await t.core.idle();
+    // The 1:1 source was never touched by the group calls, and its next call is taken.
+    expect(d.actions).toEqual([]);
+    dSink(offered("1001"));
+    dSink({ type: "connected", callId: "1001" });
+    await t.core.idle();
+    expect(t.core.activeCallId()).toBe("1001");
+    expect(d.kinds()).toEqual(["accept"]);
+    expect(g.kinds().filter((k) => k === "decline")).toEqual([]);
+    await t.core.stop();
+  });
+});
