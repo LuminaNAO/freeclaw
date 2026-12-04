@@ -76,13 +76,19 @@ export async function resolveSessionAuthProfileOverride(params: {
     current = undefined;
   }
 
-  if (current && order.length > 0 && !order.includes(current)) {
+  // A profile the user picked stays pinned even when the automatic order skips it (for example an
+  // api_key profile while config sets models.providers.<id>.apiKey); the run checks it again.
+  const userPinned =
+    sessionEntry.authProfileOverrideSource === "user" &&
+    current !== undefined &&
+    resolveAuthProfileOrder({ cfg, store, provider, preferredProfile: current }).includes(current);
+  if (current && order.length > 0 && !order.includes(current) && !userPinned) {
     await clearSessionAuthProfileOverride({ sessionEntry, sessionStore, sessionKey, storePath });
     current = undefined;
   }
 
   if (order.length === 0) {
-    return undefined;
+    return userPinned ? current : undefined;
   }
 
   const pickFirstAvailable = () =>

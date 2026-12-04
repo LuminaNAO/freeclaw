@@ -50,4 +50,59 @@ describe("resolveSessionAuthProfileOverride", () => {
       expect(sessionEntry.authProfileOverride).toBe("zai:work");
     });
   });
+
+  it("keeps a user-picked api_key profile when config sets the provider apiKey", async () => {
+    await withStateDirEnv("openclaw-auth-", async ({ stateDir }) => {
+      const agentDir = path.join(stateDir, "agent");
+      await fs.mkdir(agentDir, { recursive: true });
+      await fs.writeFile(
+        path.join(agentDir, "auth-profiles.json"),
+        JSON.stringify({
+          version: 1,
+          profiles: {
+            "custom:default": { type: "api_key", provider: "custom", key: "sk-stored" }, // pragma: allowlist secret
+          },
+        }),
+        "utf-8",
+      );
+      const cfg = {
+        models: {
+          providers: {
+            custom: { baseUrl: "https://config.example/v1", apiKey: "sk-config", models: [] }, // pragma: allowlist secret
+          },
+        },
+      } as OpenClawConfig;
+      const pinned: SessionEntry = {
+        sessionId: "s1",
+        updatedAt: Date.now(),
+        authProfileOverride: "custom:default",
+        authProfileOverrideSource: "user",
+      };
+      const auto: SessionEntry = {
+        sessionId: "s2",
+        updatedAt: Date.now(),
+        authProfileOverride: "custom:default",
+        authProfileOverrideSource: "auto",
+        authProfileOverrideCompactionCount: 0,
+      };
+      const sessionStore = { "agent:main:a": pinned, "agent:main:b": auto };
+      const common = { cfg, provider: "custom", agentDir, sessionStore, isNewSession: false };
+
+      expect(
+        await resolveSessionAuthProfileOverride({
+          ...common,
+          sessionEntry: pinned,
+          sessionKey: "agent:main:a",
+        }),
+      ).toBe("custom:default");
+      // An automatic pick of the stale api_key profile is dropped so the config key is used.
+      expect(
+        await resolveSessionAuthProfileOverride({
+          ...common,
+          sessionEntry: auto,
+          sessionKey: "agent:main:b",
+        }),
+      ).toBeUndefined();
+    });
+  });
 });
