@@ -74,13 +74,13 @@ const URL_B = "https://new.example.test/v1";
 const KEY_1 = "sk-old-key-1"; // pragma: allowlist secret
 const KEY_2 = "sk-new-key-2"; // pragma: allowlist secret
 
-function providerConfig(params: { baseUrl?: string; apiKey?: string }): OpenClawConfig {
+function providerConfig(params: { baseUrl: string; apiKey?: string }): OpenClawConfig {
   return {
     models: {
       mode: "merge",
       providers: {
         [PROVIDER]: {
-          ...(params.baseUrl ? { baseUrl: params.baseUrl } : {}),
+          baseUrl: params.baseUrl,
           ...(params.apiKey ? { apiKey: params.apiKey } : {}),
           api: "openai-completions",
           models: [
