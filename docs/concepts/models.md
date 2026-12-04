@@ -212,8 +212,10 @@ is merged by default unless `models.mode` is set to `replace`.
 
 Merge mode precedence for matching provider IDs:
 
-- Non-empty `baseUrl` already present in the agent `models.json` wins.
-- Non-empty `apiKey` in the agent `models.json` wins only when that provider is not SecretRef-managed in current config/auth-profile context.
+- A `baseUrl` or `apiKey` set for the provider in config `models.providers` always wins, so changing either in `openclaw.json` takes effect on the next turn (hot reload, no restart).
+- When config does not set them, a non-empty `baseUrl` already present in the agent `models.json` is kept.
+- When config does not set it, a non-empty `apiKey` in the agent `models.json` is kept only when that provider is not SecretRef-managed in current config/auth-profile context.
+- When config sets a literal `apiKey` for a provider, static `api_key` profiles for that provider in `auth-profiles.json` are skipped, unless `auth.order` lists them or the session picked one explicitly. OAuth and token profiles are not affected.
 - SecretRef-managed provider `apiKey` values are refreshed from source markers (`ENV_VAR_NAME` for env refs, `secretref-managed` for file/exec refs) instead of persisting resolved secrets.
 - SecretRef-managed provider header values are refreshed from source markers (`secretref-env:ENV_VAR_NAME` for env refs, `secretref-managed` for file/exec refs).
 - Empty or missing agent `apiKey`/`baseUrl` fall back to config `models.providers`.
