@@ -1392,7 +1392,14 @@ export const chatHandlers: GatewayRequestHandlers = {
           });
         })
         .catch((err) => {
-          const error = errorShape(ErrorCodes.UNAVAILABLE, String(err));
+          // gateway-plain-errors §1: the client (and a cached idempotent retry) gets one plain line;
+          // the full error is logged once, with the run id.
+          const plain = toPlainFailureText(err, {
+            runId: clientRunId,
+            sessionKey: rawSessionKey,
+            source: "chat.send",
+          });
+          const error = errorShape(ErrorCodes.UNAVAILABLE, plain);
           setGatewayDedupeEntry({
             dedupe: context.dedupe,
             key: `chat:${clientRunId}`,
@@ -1402,32 +1409,33 @@ export const chatHandlers: GatewayRequestHandlers = {
               payload: {
                 runId: clientRunId,
                 status: "error" as const,
-                summary: String(err),
+                summary: plain,
               },
               error,
             },
           });
-          // gateway-plain-errors §1: the chat gets one plain line; the full error is logged.
           broadcastChatError({
             context,
             runId: clientRunId,
             sessionKey: rawSessionKey,
-            errorMessage: toPlainFailureText(err, {
-              runId: clientRunId,
-              sessionKey: rawSessionKey,
-              source: "chat.send",
-            }),
+            errorMessage: plain,
           });
         })
         .finally(() => {
           context.chatAbortControllers.delete(clientRunId);
         });
     } catch (err) {
-      const error = errorShape(ErrorCodes.UNAVAILABLE, String(err));
+      // gateway-plain-errors §1: plain line to the client and the dedupe cache; full error logged.
+      const plain = toPlainFailureText(err, {
+        runId: clientRunId,
+        sessionKey: rawSessionKey,
+        source: "chat.send",
+      });
+      const error = errorShape(ErrorCodes.UNAVAILABLE, plain);
       const payload = {
         runId: clientRunId,
         status: "error" as const,
-        summary: String(err),
+        summary: plain,
       };
       setGatewayDedupeEntry({
         dedupe: context.dedupe,
