@@ -6,15 +6,14 @@ import { getCliSessionId } from "../../agents/cli-session.js";
 import { runWithModelFallback } from "../../agents/model-fallback.js";
 import { isCliProvider } from "../../agents/model-selection.js";
 import {
-  BILLING_ERROR_USER_MESSAGE,
   isCompactionFailureError,
   isContextOverflowError,
   isBillingErrorMessage,
-  isLikelyContextOverflowError,
   isTransientHttpError,
   sanitizeUserFacingText,
 } from "../../agents/pi-embedded-helpers.js";
 import { runEmbeddedPiAgent } from "../../agents/pi-embedded.js";
+import { toPlainFailureText } from "../../agents/plain-failure.js";
 import {
   assertRunDeadline,
   createRunDeadline,
@@ -78,7 +77,12 @@ export type AgentRunLoopResult =
       /** Payload keys sent directly (not via pipeline) during tool flush. */
       directlySentBlockKeys?: Set<string>;
     }
-  | { kind: "final"; payload: ReplyPayload };
+  | {
+      kind: "final";
+      payload: ReplyPayload;
+      /** Full error behind a plain failure line: operator-facing only (log, quiet-session status). */
+      errorText?: string;
+    };
 
 export async function runAgentTurnWithFallback(params: {
   commandBody: string;
@@ -115,6 +119,19 @@ export async function runAgentTurnWithFallback(params: {
   const directlySentBlockKeys = new Set<string>();
 
   const runId = params.opts?.runId ?? crypto.randomUUID();
+  // gateway-plain-errors §1: every failure notice is one plain line; the full error is logged.
+  const plainFinal = (error: unknown): AgentRunLoopResult => ({
+    kind: "final",
+    errorText: error instanceof Error ? error.message : String(error),
+    payload: {
+      text: toPlainFailureText(error, {
+        runId,
+        sessionKey: params.sessionKey,
+        source: "agent run",
+      }),
+      isError: true,
+    },
+  });
   const normalizeReplyMediaPaths = createReplyMediaPathNormalizer({
     cfg: params.followupRun.run.config,
     sessionKey: params.sessionKey,
@@ -528,22 +545,14 @@ export async function runAgentTurnWithFallback(params: {
         (await params.resetSessionAfterCompactionFailure(embeddedError.message))
       ) {
         didResetAfterCompactionFailure = true;
-        return {
-          kind: "final",
-          payload: {
-            text: "⚠️ Context limit exceeded. I've reset our conversation to start fresh - please try again.\n\nTo prevent this, increase your compaction buffer by setting `agents.defaults.compaction.reserveTokensFloor` to 20000 or higher in your config.",
-          },
-        };
+        return plainFinal(
+          `context limit exceeded; session reset (raise agents.defaults.compaction.reserveTokensFloor): ${embeddedError.message}`,
+        );
       }
       if (embeddedError?.kind === "role_ordering") {
         const didReset = await params.resetSessionAfterRoleOrderingConflict(embeddedError.message);
         if (didReset) {
-          return {
-            kind: "final",
-            payload: {
-              text: "⚠️ Message ordering conflict. I've reset the conversation - please try again.",
-            },
-          };
+          return plainFinal(`message ordering conflict; session reset: ${embeddedError.message}`);
         }
       }
 
@@ -551,7 +560,6 @@ export async function runAgentTurnWithFallback(params: {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const isBilling = isBillingErrorMessage(message);
-      const isContextOverflow = !isBilling && isLikelyContextOverflowError(message);
       const isCompactionFailure = !isBilling && isCompactionFailureError(message);
       const isSessionCorruption = /function call turn comes immediately after/i.test(message);
       const isRoleOrderingError = /incorrect role information|roles must alternate/i.test(message);
@@ -563,22 +571,14 @@ export async function runAgentTurnWithFallback(params: {
         (await params.resetSessionAfterCompactionFailure(message))
       ) {
         didResetAfterCompactionFailure = true;
-        return {
-          kind: "final",
-          payload: {
-            text: "⚠️ Context limit exceeded during compaction. I've reset our conversation to start fresh - please try again.\n\nTo prevent this, increase your compaction buffer by setting `agents.defaults.compaction.reserveTokensFloor` to 20000 or higher in your config.",
-          },
-        };
+        return plainFinal(
+          `context limit exceeded during compaction; session reset (raise agents.defaults.compaction.reserveTokensFloor): ${message}`,
+        );
       }
       if (isRoleOrderingError) {
         const didReset = await params.resetSessionAfterRoleOrderingConflict(message);
         if (didReset) {
-          return {
-            kind: "final",
-            payload: {
-              text: "⚠️ Message ordering conflict. I've reset the conversation - please try again.",
-            },
-          };
+          return plainFinal(`message ordering conflict; session reset: ${message}`);
         }
       }
 
@@ -619,17 +619,12 @@ export async function runAgentTurnWithFallback(params: {
           );
         }
 
-        return {
-          kind: "final",
-          payload: {
-            text: "⚠️ Session history was corrupted. I've reset the conversation - please try again!",
-          },
-        };
+        return plainFinal(`session history corrupted; session reset: ${message}`);
       }
 
       // Whole-run limit spent (before a fallback candidate or retry could start): say so honestly.
       if (err instanceof RunDeadlineExceededError) {
-        return { kind: "final", payload: { text: err.message, isError: true } };
+        return plainFinal(err);
       }
 
       if (
@@ -651,25 +646,9 @@ export async function runAgentTurnWithFallback(params: {
         continue;
       }
 
-      defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
-      const safeMessage = isTransientHttp
-        ? sanitizeUserFacingText(message, { errorContext: true })
-        : message;
-      const trimmedMessage = safeMessage.replace(/\.\s*$/, "");
-      const fallbackText = isBilling
-        ? BILLING_ERROR_USER_MESSAGE
-        : isContextOverflow
-          ? "⚠️ Context overflow — prompt too large for this model. Try a shorter message or a larger-context model."
-          : isRoleOrderingError
-            ? "⚠️ Message ordering conflict - please try again. If this persists, use /new to start a fresh session."
-            : `⚠️ Agent failed before reply: ${trimmedMessage}.\nLogs: openclaw logs --follow`;
-
-      return {
-        kind: "final",
-        payload: {
-          text: fallbackText,
-        },
-      };
+      // gateway-plain-errors §1: the full error goes to the log (with the run id), the channel gets
+      // one plain line.
+      return plainFinal(err);
     }
   }
 
@@ -681,12 +660,7 @@ export async function runAgentTurnWithFallback(params: {
   const finalEmbeddedError = runResult?.meta?.error;
   const hasPayloadText = runResult?.payloads?.some((p) => p.text?.trim());
   if (finalEmbeddedError && isContextOverflowError(finalEmbeddedError.message) && !hasPayloadText) {
-    return {
-      kind: "final",
-      payload: {
-        text: "⚠️ Context overflow — this conversation is too large for the model. Use /new to start a fresh session.",
-      },
-    };
+    return plainFinal(`context overflow: ${finalEmbeddedError.message}`);
   }
 
   return {

@@ -11,6 +11,7 @@ import {
 } from "../../acp/runtime/session-identity.js";
 import { readAcpSessionEntry } from "../../acp/runtime/session-meta.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
+import { toPlainFailureText } from "../../agents/plain-failure.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
   loadSessionStore,
@@ -402,8 +403,9 @@ export async function tryDispatchAcpReply(params: {
         text: errorText,
       });
     } else {
+      // gateway-plain-errors §1: one plain line on the channel, full ACP error in the log.
       const delivered = await delivery.deliver("final", {
-        text: errorText,
+        text: toPlainFailureText(errorText, { sessionKey, source: "acp turn" }),
         isError: true,
       });
       queuedFinal = queuedFinal || delivered;

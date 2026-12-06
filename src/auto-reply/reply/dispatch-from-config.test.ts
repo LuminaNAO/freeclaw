@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AcpRuntimeError } from "../../acp/runtime/errors.js";
+import { PLAIN_FAILURE_TEXT } from "../../agents/plain-failure.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
 import { createInternalHookEventPayload } from "../../test-utils/internal-hook-event-payload.js";
@@ -1758,7 +1759,8 @@ describe("dispatchReplyFromConfig", () => {
     expect(acpMocks.requireAcpRuntimeBackend).not.toHaveBeenCalled();
     const finalPayload = (dispatcher.sendFinalReply as ReturnType<typeof vi.fn>).mock
       .calls[0]?.[0] as ReplyPayload | undefined;
-    expect(finalPayload?.text).toContain("ACP dispatch is disabled by policy");
+    // gateway-plain-errors §1: the failed turn is one plain line on the channel.
+    expect(finalPayload?.text).toBe(PLAIN_FAILURE_TEXT);
   });
 
   it("fails closed when ACP metadata is missing for an ACP session key", async () => {
@@ -1786,7 +1788,7 @@ describe("dispatchReplyFromConfig", () => {
     expect(acpMocks.requireAcpRuntimeBackend).not.toHaveBeenCalled();
     const finalPayload = (dispatcher.sendFinalReply as ReturnType<typeof vi.fn>).mock
       .calls[0]?.[0] as ReplyPayload | undefined;
-    expect(finalPayload?.text).toContain("ACP metadata is missing");
+    expect(finalPayload?.text).toBe(PLAIN_FAILURE_TEXT);
   });
 
   it("surfaces backend-missing ACP errors in-thread without falling back", async () => {
@@ -1833,8 +1835,7 @@ describe("dispatchReplyFromConfig", () => {
     expect(replyResolver).not.toHaveBeenCalled();
     const finalPayload = (dispatcher.sendFinalReply as ReturnType<typeof vi.fn>).mock
       .calls[0]?.[0] as ReplyPayload | undefined;
-    expect(finalPayload?.text).toContain("ACP error (ACP_BACKEND_MISSING)");
-    expect(finalPayload?.text).toContain("Install and enable the acpx runtime plugin");
+    expect(finalPayload?.text).toBe(PLAIN_FAILURE_TEXT);
   });
 
   it("deduplicates inbound messages by MessageSid and origin", async () => {

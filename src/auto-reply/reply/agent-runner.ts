@@ -4,6 +4,7 @@ import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { resolveModelAuthMode } from "../../agents/model-auth.js";
 import { isCliProvider } from "../../agents/model-selection.js";
 import { queueEmbeddedPiMessage, waitForEmbeddedPiRunEnd } from "../../agents/pi-embedded.js";
+import { toPlainFailurePayloads } from "../../agents/plain-failure.js";
 import { applySessionContextLimitToTokens } from "../../agents/session-context-limit.js";
 import { hasNonzeroUsage } from "../../agents/usage.js";
 import {
@@ -402,7 +403,7 @@ export async function runReplyAgent(params: {
         await reportSuppressedTurnError({
           sessionKey,
           storePath,
-          text: runOutcome.payload.text ?? "",
+          text: runOutcome.errorText ?? runOutcome.payload.text ?? "",
         });
         return finalizeWithFollowup(undefined, queueKey, runFollowupTurn);
       }
@@ -444,11 +445,18 @@ export async function runReplyAgent(params: {
 
     // Quiet sessions ARCH §3.1: provider error text (`isError` payloads) is not posted when the
     // session has `errorReplies: false`. Unset: unchanged.
-    const payloadArray = await filterErrorPayloadsForQuietSession({
+    const quietFiltered = await filterErrorPayloadsForQuietSession({
       entry: activeSessionEntry,
       sessionKey,
       storePath,
       payloads: runResult.payloads ?? [],
+    });
+    // gateway-plain-errors §1: a failed run reaches the channel as one plain line; the full error
+    // is logged here with the run id.
+    const payloadArray = toPlainFailurePayloads(quietFiltered, {
+      runId,
+      sessionKey,
+      source: "agent run",
     });
 
     if (blockReplyPipeline) {
