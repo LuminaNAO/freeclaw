@@ -340,7 +340,6 @@ export async function runEmbeddedPiAgent(
         config: params.config,
         workspaceDir: resolvedWorkspace,
       });
-      const prevCwd = process.cwd();
 
       let provider = (params.provider ?? DEFAULT_PROVIDER).trim() || DEFAULT_PROVIDER;
       let modelId = (params.model ?? DEFAULT_MODEL).trim() || DEFAULT_MODEL;
@@ -882,7 +881,6 @@ export async function runEmbeddedPiAgent(
       } catch (err) {
         if (err instanceof RunWatchdogAbort) {
           stopCopilotRefreshTimer();
-          process.chdir(prevCwd);
           return {
             payloads: [{ text: err.message, isError: true }],
             meta: {
@@ -1965,7 +1963,6 @@ export async function runEmbeddedPiAgent(
       } finally {
         await contextEngine.dispose?.();
         stopCopilotRefreshTimer();
-        process.chdir(prevCwd);
         // ARCH §2.3: the turn is over; close the browser tabs it opened (except keep: true).
         void closeTrackedBrowserTabsForRun({
           runId: params.runId,

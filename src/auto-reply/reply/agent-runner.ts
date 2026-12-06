@@ -728,7 +728,8 @@ export async function runReplyAgent(params: {
 
       // Inject post-compaction workspace context for the next agent turn
       if (sessionKey) {
-        const workspaceDir = process.cwd();
+        // The run's own agent workspace, never the process cwd (stale-cwd design §2).
+        const workspaceDir = followupRun.run.workspaceDir;
         readPostCompactionContext(workspaceDir, cfg)
           .then((contextContent) => {
             if (contextContent) {
