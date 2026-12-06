@@ -177,6 +177,25 @@ export function createDesktopLinkStore(params?: {
       });
     },
 
+    /**
+     * §2.1: burn an unclaimed token (the pairing message could not be sent). Marked used, so a
+     * token that may have left the box can never be claimed. False when it is unknown.
+     */
+    async burnPairToken(token: string): Promise<boolean> {
+      return await withLock(async () => {
+        const at = now();
+        const hash = hashDesktopPairToken(token);
+        const tokens = await readTokens();
+        const entry = tokens.find((record) => record.hash === hash);
+        if (!entry) {
+          return false;
+        }
+        entry.usedAtMs ??= at;
+        await writeTokens(pruneTokens(tokens, at));
+        return true;
+      });
+    },
+
     /** §2 claim: check the token (hash, unused, not expired), bind the device key, mark used. */
     async claimPairToken(params: {
       token: unknown;
