@@ -37,7 +37,7 @@ function buildConfig(tmpDir: string, storePath: string): OpenClawConfig {
         heartbeat: { every: "5m", target: "telegram", to: HEARTBEAT_GROUP, compactAt: "off" },
       },
     },
-    channels: { telegram: { token: "test-token", allowFrom: ["*"] } },
+    channels: { telegram: { botToken: "test-token", allowFrom: ["*"] } },
     session: { store: storePath },
   };
 }
@@ -169,6 +169,34 @@ describe("heartbeat delivery for a session other than the heartbeat session", ()
       const entry = loadSessionStore(storePath, { skipCache: true })[webchatKey];
       expect(entry?.lastTo).not.toBe(HEARTBEAT_GROUP);
       expect(entry?.deliveryContext?.to).not.toBe(HEARTBEAT_GROUP);
+    });
+  });
+
+  it("delivers a cron wakeMode=now turn (target last merged over heartbeat.to) to the own group", async () => {
+    await withTempTelegramHeartbeatSandbox(async ({ tmpDir, storePath, replySpy }) => {
+      const cfg = buildConfig(tmpDir, storePath);
+      await writeStore(storePath, {
+        [resolveMainSessionKey(cfg)]: heartbeatSessionEntry(),
+        [GROUP_SESSION_KEY]: ownGroupEntry(),
+      });
+      enqueueSystemEvent("Reminder: renew the domain", {
+        sessionKey: GROUP_SESSION_KEY,
+        contextKey: "cron:domain",
+      });
+      replySpy.mockResolvedValue({ text: "Renew the domain today" });
+      const sendTelegram = telegramSender();
+
+      // Same shape the gateway cron wiring passes: agent heartbeat config + { target: "last" }.
+      await runHeartbeatOnce({
+        cfg,
+        sessionKey: GROUP_SESSION_KEY,
+        reason: "cron:domain",
+        heartbeat: { ...cfg.agents!.defaults!.heartbeat, target: "last" },
+        deps: { sendTelegram, getQueueSize: () => 0, nowMs: () => 0 },
+      });
+
+      expect(sendTelegram).toHaveBeenCalledTimes(1);
+      expect(sendTelegram.mock.calls[0]?.[0]).toBe(OWN_GROUP);
     });
   });
 
