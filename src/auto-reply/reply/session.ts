@@ -456,6 +456,18 @@ export async function initSessionState(params: {
   if (metaPatch) {
     sessionEntry = { ...sessionEntry, ...metaPatch };
   }
+  if (ctx.PreserveSessionRoute === true) {
+    // Heartbeat turn forced onto this session: its stored route stays its own chat.
+    sessionEntry = {
+      ...sessionEntry,
+      deliveryContext: entry?.deliveryContext,
+      lastChannel: entry?.lastChannel,
+      lastTo: entry?.lastTo,
+      lastAccountId: entry?.lastAccountId,
+      lastThreadId: entry?.lastThreadId,
+      origin: entry?.origin,
+    };
+  }
   if (!sessionEntry.chatType) {
     sessionEntry.chatType = "direct";
   }

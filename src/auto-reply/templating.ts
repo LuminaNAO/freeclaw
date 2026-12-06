@@ -182,6 +182,12 @@ export type MsgContext = {
    */
   ExplicitDeliverRoute?: boolean;
   /**
+   * True for a heartbeat turn forced onto a session other than the heartbeat session:
+   * keep that session's stored route (lastChannel/lastTo/deliveryContext/origin) as is
+   * instead of recording OriginatingChannel/OriginatingTo as its new route.
+   */
+  PreserveSessionRoute?: boolean;
+  /**
    * Provider-specific parent conversation id for threaded contexts.
    * For Discord threads, this is the parent channel id.
    */
