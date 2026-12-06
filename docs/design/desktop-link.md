@@ -113,3 +113,24 @@ table? } }`, sent to the subscribed devices of that session's human (the section
 - **Event:** `desk`: `{ sessionKey, op: open|close, url, reason, at }`, sent to the subscribed devices in scope
   (section 3).
 - **Tests:** refused without a desktop; URL host and port rules; open and close events reach only in-scope devices.
+
+## 2.1 Pairing just works (operator, 7 Dec 2026 00:38)
+
+Supersedes the "agent sends the block" step of section 2. Found live: the agent wrapped the block in prose, the
+channel formatter stripped the fence, the app found nothing, and the human was told to paste JSON. The human must only
+ask; nothing to paste or read.
+
+- `desktop_pair` sends the pairing message **itself**, straight to the requesting DM through the Signal channel's
+  outbound send (same account, same recipient), never through the model's reply text:
+  - an attachment `freeclaw-pair.json`, content type `application/vnd.freeclaw-pair+json`, holding exactly the block
+    `{ v, agent, url, fp, token, exp }`, and the message body "FreeClaw Desktop pairing".
+  - The tool result given to the model holds **no token and no block**: only `{ sent: true, agent, expiresAt }` and the
+    instruction "Tell the person, in one short sentence, that their desktop is pairing; do not repeat any code."
+  - The model therefore cannot leak, reformat or paste the token.
+- `agent` in the block is the agent's clean display name: the configured name with any parenthesised note stripped
+  (e.g. "Test Claw (given by X, date)" -> "Test Claw").
+- When the link is unreachable for that person is not knowable here: no network advice in the result.
+- After a successful claim, the gateway posts nothing extra to the chat (the app shows its own line).
+- Tests: the tool sends one attachment message with the right name, type and block; the model-facing result has no
+  token; group and non-allowFrom refusals unchanged; the name is cleaned; a send failure returns a plain error and
+  burns the token.
