@@ -1,11 +1,19 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
 import { createDesktopLinkStore, hashDesktopPairToken } from "../../gateway/desktop-link/store.js";
-import { makeSelfSignedCert, makeTempDir } from "../../gateway/desktop-link/test-helpers.js";
+import {
+  makeDeviceKeyPair,
+  makeSelfSignedCert,
+  makeTempDir,
+} from "../../gateway/desktop-link/test-helpers.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
-import { createDesktopPairTool, shouldOfferDesktopPairTool } from "./desktop-pair-tool.js";
+import {
+  cleanDesktopAgentName,
+  createDesktopPairTool,
+  shouldOfferDesktopPairTool,
+} from "./desktop-pair-tool.js";
 
 const A_UUID = "00000000-0000-4000-8000-00000000000a";
 const B_UUID = "00000000-0000-4000-8000-00000000000b";
@@ -19,12 +27,12 @@ afterEach(() => {
   }
 });
 
-function setup(overrides?: { enabled?: boolean; allowFrom?: string[] }) {
+function setup(overrides?: { enabled?: boolean; allowFrom?: string[]; name?: string }) {
   const dir = makeTempDir("desktop-pair-tool-");
   dirs.push(dir);
   const tls = makeSelfSignedCert(dir);
   const config = {
-    ui: { assistant: { name: "Placeholder Agent" } },
+    ui: { assistant: { name: overrides?.name ?? "Placeholder Agent" } },
     channels: { signal: { allowFrom: overrides?.allowFrom ?? [`uuid:${A_UUID}`] } },
     gateway: {
       desktopLink: {
@@ -46,8 +54,11 @@ async function run(params: {
   channel?: string;
   groupId?: string | null;
   senderId?: string;
+  sendSignal?: ReturnType<typeof vi.fn>;
 }) {
+  const sendSignal = params.sendSignal ?? vi.fn(async () => ({ messageId: "1", timestamp: 1 }));
   const tool = createDesktopPairTool({
+    sendSignal: sendSignal as never,
     config: params.config,
     store: params.store,
     agentSessionKey: params.sessionKey ?? A_DM,
@@ -55,16 +66,46 @@ async function run(params: {
     agentGroupId: params.groupId ?? null,
     requesterSenderId: params.senderId ?? `uuid:${A_UUID}`,
   });
-  const result = await tool.execute("call-1", {});
-  return (result as { details: Record<string, unknown> }).details;
+  const result = (await tool.execute("call-1", {})) as {
+    details: Record<string, unknown>;
+    content: Array<{ type: string; text?: string }>;
+  };
+  return Object.assign(result.details, {
+    sendSignal,
+    modelText: result.content.map((part) => part.text ?? "").join("\n"),
+  });
+}
+
+type SendCall = [
+  string,
+  string,
+  {
+    accountId?: string;
+    textMode?: string;
+    attachmentData?: { fileName: string; contentType: string; data: Buffer };
+  },
+];
+
+function sentBlock(sendSignal: ReturnType<typeof vi.fn>): Record<string, unknown> {
+  expect(sendSignal).toHaveBeenCalledTimes(1);
+  const [, , opts] = sendSignal.mock.calls[0] as SendCall;
+  return JSON.parse(opts.attachmentData?.data.toString("utf8") ?? "null");
 }
 
 describe("desktop_pair tool (desktop-link §2, §5)", () => {
-  it("returns the pairing block in a Signal DM for an allowed sender", async () => {
+  it("sends one attachment message with the pairing block to the requesting DM (§2.1)", async () => {
     const { config, store } = setup();
     const out = await run({ config, store });
-    expect(out.status).toBe("ok");
-    const block = out.block as Record<string, unknown>;
+    expect(out.sendSignal).toHaveBeenCalledTimes(1);
+    const [to, body, opts] = out.sendSignal.mock.calls[0] as SendCall;
+    expect(to).toBe(`uuid:${A_UUID}`);
+    expect(body).toBe("FreeClaw Desktop pairing");
+    expect(opts.accountId).toBe("default");
+    expect(opts.textMode).toBe("plain");
+    expect(opts.attachmentData?.fileName).toBe("freeclaw-pair.json");
+    expect(opts.attachmentData?.contentType).toBe("application/vnd.freeclaw-pair+json");
+    const block = sentBlock(out.sendSignal);
+    expect(Object.keys(block).toSorted()).toEqual(["agent", "exp", "fp", "token", "url", "v"]);
     expect(block).toMatchObject({ v: 1, agent: "Placeholder Agent" });
     expect(block.url).toBe("wss://127.0.0.1:18800/desktop");
     expect(block.fp).toMatch(/^[0-9a-f]{64}$/);
@@ -72,24 +113,77 @@ describe("desktop_pair tool (desktop-link §2, §5)", () => {
     const now = Date.now() / 1000;
     expect(Number(block.exp)).toBeGreaterThan(now + 590);
     expect(Number(block.exp)).toBeLessThanOrEqual(now + 601);
-    expect(String(out.reply)).toMatch(/^```freeclaw-pair\n\{.*\}\n```$/);
     // Only the hash is stored, bound to the DM sender.
     const records = await store.readTokenRecords();
     expect(records).toHaveLength(1);
     expect(records[0].hash).toBe(hashDesktopPairToken(String(block.token)));
     expect(records[0].signalId).toBe(`uuid:${A_UUID}`);
+    expect(records[0].usedAtMs).toBeUndefined();
     expect(fs.readFileSync(store.tokensPath, "utf8")).not.toContain(String(block.token));
+    // The sent token can be claimed.
+    const { deviceKey } = makeDeviceKeyPair();
+    expect((await store.claimPairToken({ token: block.token, deviceKey })).ok).toBe(true);
+  });
+
+  it("gives the model no token and no block (§2.1)", async () => {
+    const { config, store } = setup();
+    const out = await run({ config, store });
+    const block = sentBlock(out.sendSignal);
+    const { sendSignal: _send, modelText, ...details } = out;
+    expect(details).toEqual({
+      sent: true,
+      agent: "Placeholder Agent",
+      expiresAt: new Date(Number(block.exp) * 1000).toISOString(),
+      instruction:
+        "Tell the person, in one short sentence, that their desktop is pairing; do not repeat any code.",
+    });
+    for (const text of [modelText, JSON.stringify(details)]) {
+      expect(text).not.toContain(String(block.token));
+      expect(text).not.toContain(String(block.fp));
+      expect(text).not.toContain("freeclaw-pair");
+    }
+  });
+
+  it("uses the clean agent name in the block (§2.1)", async () => {
+    const { config, store } = setup({ name: "Test Claw (given by X, date)" });
+    const out = await run({ config, store });
+    expect(sentBlock(out.sendSignal).agent).toBe("Test Claw");
+    expect(out.agent).toBe("Test Claw");
+  });
+
+  it("a send failure returns a plain error and burns the token (§2.1)", async () => {
+    const { config, store } = setup();
+    const sendSignal = vi.fn(async () => {
+      throw new Error("Signal RPC -1: boom");
+    });
+    const out = await run({ config, store, sendSignal });
+    expect(sendSignal).toHaveBeenCalledTimes(1);
+    const block = sentBlock(sendSignal);
+    expect(out.sent).toBe(false);
+    expect(typeof out.error).toBe("string");
+    expect(out.modelText).not.toContain(String(block.token));
+    expect(out.modelText).not.toContain("boom");
+    const records = await store.readTokenRecords();
+    expect(records).toHaveLength(1);
+    expect(records[0].usedAtMs).toBeTypeOf("number");
+    const { deviceKey } = makeDeviceKeyPair();
+    expect(await store.claimPairToken({ token: block.token, deviceKey })).toEqual({
+      ok: false,
+      reason: "used-token",
+    });
   });
 
   it("refuses in a group", async () => {
     const { config, store } = setup();
-    expect(
-      (await run({ config, store, sessionKey: GROUP, groupId: "placeholder-group" })).reason,
-    ).toBe("not-signal-dm");
+    const group = await run({ config, store, sessionKey: GROUP, groupId: "placeholder-group" });
+    expect(group.reason).toBe("not-signal-dm");
+    expect(group.sendSignal).not.toHaveBeenCalled();
     expect((await run({ config, store, groupId: "placeholder-group" })).reason).toBe(
       "not-signal-dm",
     );
-    expect((await run({ config, store, channel: "telegram" })).reason).toBe("not-signal-dm");
+    const telegram = await run({ config, store, channel: "telegram" });
+    expect(telegram.reason).toBe("not-signal-dm");
+    expect(telegram.sendSignal).not.toHaveBeenCalled();
     expect(await store.readTokenRecords()).toEqual([]);
   });
 
@@ -100,7 +194,10 @@ describe("desktop_pair tool (desktop-link §2, §5)", () => {
 
   it("refuses a sender not in allowFrom (and a wildcard does not count)", async () => {
     const { config, store } = setup({ allowFrom: [`uuid:${B_UUID}`] });
-    expect((await run({ config, store })).reason).toBe("not-allowed");
+    const refused = await run({ config, store });
+    expect(refused.reason).toBe("not-allowed");
+    expect(refused.sendSignal).not.toHaveBeenCalled();
+    expect(await store.readTokenRecords()).toEqual([]);
     const wildcard = setup({ allowFrom: ["*"] });
     expect((await run({ config: wildcard.config, store: wildcard.store })).reason).toBe(
       "not-allowed",
@@ -112,6 +209,14 @@ describe("desktop_pair tool (desktop-link §2, §5)", () => {
     expect((await run({ config, store, senderId: `uuid:${B_UUID}` })).reason).toBe(
       "unknown-sender",
     );
+  });
+
+  it("cleans parenthesised notes from the agent name (§2.1)", () => {
+    expect(cleanDesktopAgentName("Test Claw (given by X, date)")).toBe("Test Claw");
+    expect(cleanDesktopAgentName("Test Claw")).toBe("Test Claw");
+    expect(cleanDesktopAgentName("  Test  (a) Claw (b (c)) ")).toBe("Test Claw");
+    expect(cleanDesktopAgentName("Test Claw (unclosed")).toBe("Test Claw");
+    expect(cleanDesktopAgentName("(only a note)")).toBe("(only a note)");
   });
 
   it("is offered only in a Signal DM with the link enabled", () => {
