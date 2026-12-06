@@ -59,12 +59,31 @@ function resolveExplicitBaseUrlProviders(
   );
 }
 
+function resolveExplicitApiKeyProviders(
+  providers: OpenClawConfig["models"] | undefined,
+): ReadonlySet<string> {
+  return new Set(
+    Object.entries(providers?.providers ?? {})
+      .map(([key, provider]) => [key.trim(), provider] as const)
+      .filter(([key, provider]) => {
+        if (!key) {
+          return false;
+        }
+        const apiKey: unknown = provider?.apiKey;
+        // SecretRef objects count too; their models.json value is always the source marker.
+        return typeof apiKey === "string" ? apiKey.trim().length > 0 : isRecord(apiKey);
+      })
+      .map(([key]) => key),
+  );
+}
+
 async function resolveProvidersForMode(params: {
   mode: NonNullable<ModelsConfig["mode"]>;
   existingParsed: unknown;
   providers: Record<string, ProviderConfig>;
   secretRefManagedProviders: ReadonlySet<string>;
   explicitBaseUrlProviders: ReadonlySet<string>;
+  explicitApiKeyProviders: ReadonlySet<string>;
 }): Promise<Record<string, ProviderConfig>> {
   if (params.mode !== "merge") {
     return params.providers;
@@ -82,6 +101,7 @@ async function resolveProvidersForMode(params: {
     existingProviders: existingProviders as Record<string, ExistingProviderConfig>,
     secretRefManagedProviders: params.secretRefManagedProviders,
     explicitBaseUrlProviders: params.explicitBaseUrlProviders,
+    explicitApiKeyProviders: params.explicitApiKeyProviders,
   });
 }
 
@@ -118,6 +138,7 @@ export async function planOpenClawModelsJson(params: {
     providers: normalizedProviders,
     secretRefManagedProviders,
     explicitBaseUrlProviders: resolveExplicitBaseUrlProviders(cfg.models),
+    explicitApiKeyProviders: resolveExplicitApiKeyProviders(cfg.models),
   });
   const secretEnforcedProviders =
     enforceSourceManagedProviderSecrets({
