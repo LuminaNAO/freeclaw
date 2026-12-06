@@ -24,6 +24,7 @@ import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { listChannelSupportedActions } from "../channel-tools.js";
 import { channelTargetSchema, channelTargetsSchema, stringEnum } from "../schema/typebox.js";
+import { resolveRelativeToWorkspace } from "../workspace-dir.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult, readNumberParam, readStringParam } from "./common.js";
 import { resolveGatewayOptions } from "./gateway.js";
@@ -498,6 +499,8 @@ type MessageToolOptions = {
   sandboxRoot?: string;
   requireExplicitTarget?: boolean;
   requesterSenderId?: string;
+  /** The run's own workspace: relative media paths resolve here, never against the process cwd. */
+  workspaceDir?: string;
 };
 
 function resolveMessageToolSchemaActions(params: {
@@ -720,6 +723,14 @@ export function createMessageTool(options?: MessageToolOptions): AnyAgentTool {
           throw new Error(
             "Explicit message target required for this run. Provide target/targets (and channel when needed).",
           );
+        }
+      }
+
+      if (!options?.sandboxRoot && options?.workspaceDir) {
+        for (const key of ["media", "path", "filePath"] as const) {
+          if (typeof params[key] === "string") {
+            params[key] = resolveRelativeToWorkspace(params[key], options.workspaceDir);
+          }
         }
       }
 

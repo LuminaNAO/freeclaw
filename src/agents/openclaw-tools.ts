@@ -142,6 +142,7 @@ export function createOpenClawTools(
         sandboxRoot: options?.sandboxRoot,
         requireExplicitTarget: options?.requireExplicitMessageTarget,
         requesterSenderId: options?.requesterSenderId ?? undefined,
+        workspaceDir,
       });
   const tools: AnyAgentTool[] = [
     createBrowserTool({
@@ -150,7 +151,7 @@ export function createOpenClawTools(
       agentSessionKey: options?.agentSessionKey,
       runId: options?.runId,
     }),
-    createCanvasTool({ config: options?.config }),
+    createCanvasTool({ config: options?.config, workspaceDir }),
     createNodesTool({
       agentSessionKey: options?.agentSessionKey,
       agentChannel: options?.agentChannel,
@@ -160,6 +161,7 @@ export function createOpenClawTools(
       config: options?.config,
       modelHasVision: options?.modelHasVision,
       allowMediaInvokeCommands: options?.allowMediaInvokeCommands,
+      workspaceDir,
     }),
     createCronTool({
       agentSessionKey: options?.agentSessionKey,

@@ -154,6 +154,17 @@ describe("lobster plugin tool", () => {
     expect(res.details).toMatchObject({ ok: true, status: "ok" });
   });
 
+  it("runs in the calling agent's workspace, never the process cwd (stale-cwd design §2)", async () => {
+    spawnState.queue.push({
+      stdout: JSON.stringify({ ok: true, status: "ok", output: [], requiresApproval: null }),
+    });
+    const workspace = path.join(os.tmpdir(), "lobster-agent-ws");
+    const tool = createLobsterTool(fakeApi(), { workspaceDir: workspace });
+    await tool.execute("call-ws", { action: "run", pipeline: "noop", cwd: "sub", timeoutMs: 1000 });
+    const options = spawnState.spawn.mock.calls[0]?.[2] as { cwd?: string } | undefined;
+    expect(options?.cwd).toBe(path.join(workspace, "sub"));
+  });
+
   it("tolerates noisy stdout before the JSON envelope", async () => {
     const payload = { ok: true, status: "ok", output: [], requiresApproval: null };
     spawnState.queue.push({

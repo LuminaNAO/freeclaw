@@ -31,6 +31,7 @@ import {
   discoverAuthStorage,
   discoverModels,
   ensureOpenClawModelsJson,
+  resolveRelativeToWorkspace,
   resolveSandboxedBridgeMediaPath,
   runWithImageModelFallback,
   type AnyAgentTool,
@@ -457,7 +458,7 @@ export function createPdfTool(options?: {
           if (trimmed.startsWith("~")) {
             return resolveUserPath(trimmed);
           }
-          return trimmed;
+          return resolveRelativeToWorkspace(trimmed, options?.workspaceDir);
         })();
 
         const resolvedPathInfo: { resolved: string; rewrittenFrom?: string } = sandboxConfig
