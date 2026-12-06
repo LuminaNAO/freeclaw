@@ -3,6 +3,7 @@ import path from "node:path";
 import { CURRENT_SESSION_VERSION } from "@mariozechner/pi-coding-agent";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { resolveThinkingDefault } from "../../agents/model-selection.js";
+import { toPlainFailureText } from "../../agents/plain-failure.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
@@ -1406,11 +1407,16 @@ export const chatHandlers: GatewayRequestHandlers = {
               error,
             },
           });
+          // gateway-plain-errors §1: the chat gets one plain line; the full error is logged.
           broadcastChatError({
             context,
             runId: clientRunId,
             sessionKey: rawSessionKey,
-            errorMessage: String(err),
+            errorMessage: toPlainFailureText(err, {
+              runId: clientRunId,
+              sessionKey: rawSessionKey,
+              source: "chat.send",
+            }),
           });
         })
         .finally(() => {
