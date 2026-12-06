@@ -247,6 +247,12 @@ Use `accountId` to target a specific account on multi-account channels like Tele
 - `session` only affects the run context; delivery is controlled by `target` and `to`.
 - To deliver to a specific channel/recipient, set `target` + `to`. With
   `target: "last"`, delivery uses the last external channel for that session.
+- `target`, `to` and `accountId` route the heartbeat session's own beats only. When a
+  wake, cron reminder or exec event runs a heartbeat turn in a different session (for
+  example another group chat), the reply goes to that session's own chat and its stored
+  route is left unchanged. Only a session with no deliverable route of its own (for
+  example a webchat-only session) falls back to `target`/`to`. `target: "none"` still
+  keeps every heartbeat turn silent.
 - Heartbeat deliveries allow direct/DM targets by default. Set `directPolicy: "block"` to suppress direct-target sends while still running the heartbeat turn.
 - If the main queue is busy, the heartbeat is skipped and retried later.
 - If `target` resolves to no external destination, the run still happens but no
