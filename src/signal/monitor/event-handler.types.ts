@@ -139,6 +139,8 @@ export type SignalEventHandlerDeps = {
     runtime: RuntimeEnv;
     maxBytes: number;
     textLimit: number;
+    /** desktop-link §4 `delivered`: told the Signal timestamp of each successful send. */
+    onSent?: (messageTimestamp: number) => void;
   }) => Promise<void>;
   resolveSignalReactionTargets: (reaction: SignalReactionMessage) => SignalReactionTarget[];
   isSignalReactionMessage: (

@@ -11,6 +11,12 @@ import { createBrowserTool } from "./tools/browser-tool.js";
 import { createCanvasTool } from "./tools/canvas-tool.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { createCronTool } from "./tools/cron-tool.js";
+import {
+  createDesktopCanvasTool,
+  shouldOfferDesktopCanvasTool,
+} from "./tools/desktop-canvas-tool.js";
+import { createDesktopDeskTool, shouldOfferDesktopDeskTool } from "./tools/desktop-desk-tool.js";
+import { createDesktopPairTool, shouldOfferDesktopPairTool } from "./tools/desktop-pair-tool.js";
 import { createGatewayTool } from "./tools/gateway-tool.js";
 import { createImageTool } from "./tools/image-tool.js";
 import { createMessageTool } from "./tools/message-tool.js";
@@ -143,6 +149,38 @@ export function createOpenClawTools(
         requireExplicitTarget: options?.requireExplicitMessageTarget,
         requesterSenderId: options?.requesterSenderId ?? undefined,
       });
+  // desktop-link §2: `desktop_pair` is offered in a Signal DM only, when the link is enabled.
+  const desktopPairOptions = {
+    config: options?.config,
+    agentSessionKey: options?.agentSessionKey,
+    agentChannel: options?.agentChannel,
+    agentAccountId: options?.agentAccountId,
+    agentGroupId: options?.agentGroupId,
+    requesterSenderId: options?.requesterSenderId,
+  };
+  const desktopPairTool = shouldOfferDesktopPairTool(desktopPairOptions)
+    ? createDesktopPairTool(desktopPairOptions)
+    : null;
+  // desktop-link §6: `desktop_canvas` is offered in Signal DM and group sessions when the link
+  // is enabled; it refuses at run time unless a FreeClaw Desktop is connected for the chat.
+  const desktopCanvasOptions = {
+    config: options?.config,
+    agentSessionKey: options?.agentSessionKey,
+    workspaceDir,
+    // Sandboxed: the sandbox root is the only readable root (no host media directory).
+    sandboxRoot: options?.sandboxRoot,
+  };
+  const desktopCanvasTool = shouldOfferDesktopCanvasTool(desktopCanvasOptions)
+    ? createDesktopCanvasTool(desktopCanvasOptions)
+    : null;
+  // desktop-link §7: `desktop_desk` is offered where `desktop_canvas` is, and refuses the same way.
+  const desktopDeskOptions = {
+    config: options?.config,
+    agentSessionKey: options?.agentSessionKey,
+  };
+  const desktopDeskTool = shouldOfferDesktopDeskTool(desktopDeskOptions)
+    ? createDesktopDeskTool(desktopDeskOptions)
+    : null;
   const tools: AnyAgentTool[] = [
     createBrowserTool({
       sandboxBridgeUrl: options?.sandboxBrowserBridgeUrl,
@@ -222,6 +260,9 @@ export function createOpenClawTools(
       sandboxed: options?.sandboxed,
       senderIsOwner: options?.senderIsOwner,
     }),
+    ...(desktopPairTool ? [desktopPairTool] : []),
+    ...(desktopCanvasTool ? [desktopCanvasTool] : []),
+    ...(desktopDeskTool ? [desktopDeskTool] : []),
     ...(webSearchTool ? [webSearchTool] : []),
     ...(webFetchTool ? [webFetchTool] : []),
     ...(imageTool ? [imageTool] : []),

@@ -1,0 +1,125 @@
+import type { DesktopCanvasItem } from "./canvas.js";
+
+/**
+ * docs/design/desktop-link.md §2, §4 and §6: the plain-JSON messages on `/desktop`.
+ * The challenge signature covers DESKTOP_CHALLENGE_PREFIX + nonce (UTF-8), see docs/gateway/desktop-link.md.
+ */
+export const DESKTOP_PROTOCOL_VERSION = 1;
+export const DESKTOP_CHALLENGE_PREFIX = "freeclaw-desktop-link/v1\n";
+
+export function desktopChallengePayload(nonce: string): string {
+  return `${DESKTOP_CHALLENGE_PREFIX}${nonce}`;
+}
+
+/**
+ * §6 blob route, signed-challenge variant: the device signs
+ * DESKTOP_CHALLENGE_PREFIX + "blob\n" + sha256 + "\n" + nonce (UTF-8). The "blob" line keeps
+ * these signatures apart from login signatures; the sha256 binds one signature to one blob.
+ */
+export function desktopBlobChallengePayload(nonce: string, sha256: string): string {
+  return `${DESKTOP_CHALLENGE_PREFIX}blob\n${sha256}\n${nonce}`;
+}
+
+export type DesktopRunMessage = {
+  type: "run";
+  runId: string;
+  sessionKey: string;
+  phase: "start" | "end" | "error";
+  model: string | null;
+  thinking: string | null;
+};
+
+export type DesktopAssistantMessage = {
+  type: "assistant";
+  runId: string;
+  sessionKey: string;
+  seq: number;
+  text: string;
+  delta?: string;
+};
+
+export type DesktopToolMessage = {
+  type: "tool";
+  runId: string;
+  sessionKey: string;
+  seq: number;
+  phase: string;
+  toolCallId?: string;
+  name?: string;
+  args?: unknown;
+  result?: unknown;
+  partialResult?: unknown;
+  durationMs?: number;
+  error?: string;
+};
+
+export type DesktopStatus = {
+  sessionKey: string;
+  model: string | null;
+  thinking: string | null;
+  contextUsed: number | null;
+  contextLimit: number | null;
+  compactions: number;
+  queueDepth: number;
+};
+
+export type DesktopStatusMessage = { type: "status" } & DesktopStatus;
+
+export type DesktopDeliveredMessage = {
+  type: "delivered";
+  runId: string;
+  sessionKey: string;
+  channel: "signal";
+  messageTimestamp: number;
+};
+
+/** §6 `canvas`: `item` is omitted for `clear` (the whole canvas of the session is cleared). */
+export type DesktopCanvasMessage = {
+  type: "canvas";
+  sessionKey: string;
+  op: "show" | "clear";
+  item?: DesktopCanvasItem;
+};
+
+/** §7 `desk`: the agentdesk web viewer link opened (or closed) for that session. */
+export type DesktopDeskMessage = {
+  type: "desk";
+  sessionKey: string;
+  op: "open" | "close";
+  /** The checked, normalized viewer link (§7 host and port rules); null on a close without one. */
+  url: string | null;
+  reason: string | null;
+  /** Unix milliseconds when the gateway sent it. */
+  at: number;
+};
+
+export type DesktopServerMessage =
+  | { type: "paired"; agent: string; signalId: string; deviceId: string; sessionToken: string }
+  | { type: "challenge"; nonce: string }
+  | {
+      type: "ready";
+      agent: string;
+      signalId: string;
+      deviceId: string;
+      v: number;
+      sessionToken: string;
+    }
+  | { type: "subscribed"; mode: "list" | "all-mine"; sessions: string[]; refused: string[] }
+  | { type: "revoked" }
+  | { type: "error"; code: string; message: string }
+  | DesktopRunMessage
+  | DesktopAssistantMessage
+  | DesktopToolMessage
+  | DesktopStatusMessage
+  | DesktopDeliveredMessage
+  | DesktopCanvasMessage
+  | DesktopDeskMessage
+  | {
+      type: "uploaded";
+      sessionKey: string;
+      name: string;
+      mime: string;
+      size: number;
+      sha256: string;
+    }
+  | { type: "upload-refused"; sessionKey: string | null; code: string; message: string };
