@@ -647,7 +647,8 @@ export async function runAgentTurnWithFallback(params: {
       }
 
       // gateway-plain-errors §1: the full error goes to the log (with the run id), the channel gets
-      // one plain line.
+      // one plain line. This log line's prefix is parsed by `openclaw status --all`: keep it.
+      defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
       return plainFinal(err);
     }
   }
