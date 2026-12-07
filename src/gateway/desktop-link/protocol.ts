@@ -56,6 +56,8 @@ export type DesktopToolMessage = {
 export type DesktopStatus = {
   sessionKey: string;
   model: string | null;
+  /** collaboration-mode §2: the configured alias of `model` (first match), else null. */
+  modelAlias: string | null;
   thinking: string | null;
   contextUsed: number | null;
   contextLimit: number | null;

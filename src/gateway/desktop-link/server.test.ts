@@ -141,6 +141,7 @@ function statusFor(sessionKey: string): DesktopStatus {
   return {
     sessionKey,
     model: "provider-x/model-y",
+    modelAlias: "fast",
     thinking: "low",
     contextUsed: 1200,
     contextLimit: 200000,
@@ -509,6 +510,7 @@ describe("desktop link listener (desktop-link §5)", () => {
     expect(status).toMatchObject({
       sessionKey: A_DM,
       model: "provider-x/model-y",
+      modelAlias: "fast",
       thinking: "low",
       contextUsed: 1200,
       contextLimit: 200000,

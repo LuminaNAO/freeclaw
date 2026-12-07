@@ -81,6 +81,7 @@ function statusFor(sessionKey: string): DesktopStatus {
   return {
     sessionKey,
     model: null,
+    modelAlias: null,
     thinking: null,
     contextUsed: null,
     contextLimit: null,
