@@ -1,6 +1,7 @@
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import { modelKey, parseModelRef, resolveThinkingDefault } from "../../agents/model-selection.js";
 import { getFollowupQueueDepth } from "../../auto-reply/reply/queue/enqueue.js";
+import { readCollaborationStatus } from "../../collaboration/manager.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { resolveFreshSessionTotalTokens } from "../../config/sessions/types.js";
 import { resolveSessionContextWindowSummary } from "../../sessions/context-limit-summary.js";
@@ -60,6 +61,7 @@ export function readDesktopSessionStatus(sessionKey: string): DesktopStatus {
       contextLimit: window.tokens ?? null,
       compactions: entry?.compactionCount ?? 0,
       queueDepth: getFollowupQueueDepth(sessionKey),
+      collaboration: readCollaborationStatus(sessionKey),
     };
   } catch {
     return {
@@ -71,6 +73,7 @@ export function readDesktopSessionStatus(sessionKey: string): DesktopStatus {
       contextLimit: null,
       compactions: 0,
       queueDepth: 0,
+      collaboration: readCollaborationStatus(sessionKey),
     };
   }
 }

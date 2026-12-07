@@ -8,6 +8,7 @@ import type { CanvasHostServer } from "../canvas-host/server.js";
 import { type ChannelId, listChannelPlugins } from "../channels/plugins/index.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { createDefaultDeps } from "../cli/deps.js";
+import { stopCollaborationWatches } from "../collaboration/manager.js";
 import { isRestartEnabled } from "../config/commands.js";
 import {
   CONFIG_PATH,
@@ -1118,6 +1119,8 @@ export async function startGatewayServer(
       browserAuthRateLimiter.dispose();
       channelHealthMonitor?.stop();
       clearSecretsRuntimeSnapshot();
+      // collaboration-mode §1: no watcher outlives the gateway.
+      stopCollaborationWatches();
       if (desktopLink) {
         setActiveDesktopLinkServer(null);
         await desktopLink.close().catch(() => {});

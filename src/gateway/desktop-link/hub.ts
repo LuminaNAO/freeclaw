@@ -391,6 +391,10 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
         sendStatus(key, { onlyOnChange: true });
       }
     },
+    /** Send one session's status now if it changed (collaboration on/off). */
+    statusChanged(sessionKey: string) {
+      sendStatus(sessionKey, { onlyOnChange: true });
+    },
     /** Test/inspection: runs currently tracked. */
     trackedRuns: () => runs.size,
   };

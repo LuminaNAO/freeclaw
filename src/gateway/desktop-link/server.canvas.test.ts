@@ -99,6 +99,7 @@ function statusFor(sessionKey: string): DesktopStatus {
     contextLimit: null,
     compactions: 0,
     queueDepth: 0,
+    collaboration: { on: false, source: null, since: null },
   };
 }
 
