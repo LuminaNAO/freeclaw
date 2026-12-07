@@ -64,7 +64,7 @@ export function buildSystemPrompt(params: {
     config: params.config,
     agentId: params.agentId,
     workspaceDir: params.workspaceDir,
-    cwd: process.cwd(),
+    cwd: params.workspaceDir,
     runtime: {
       host: "openclaw",
       os: `${os.type()} ${os.release()}`,

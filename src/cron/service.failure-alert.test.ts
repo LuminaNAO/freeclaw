@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PLAIN_FAILURE_TEXT } from "../agents/plain-failure.js";
 import { CronService } from "./service.js";
 
 type CronServiceParams = ConstructorParameters<typeof CronService>[0];
@@ -113,6 +114,37 @@ describe("CronService failure alerts", () => {
       }),
     );
 
+    cron.stop();
+    await store.cleanup();
+  });
+
+  it("a chat alert carries the plain line, never the raw error (gateway-plain-errors §1)", async () => {
+    const store = await makeStorePath();
+    const sendCronFailureAlert = vi.fn(async () => undefined);
+    const runIsolatedAgentJob = vi.fn(async () => ({
+      status: "error" as const,
+      error: "ENOENT: no such file or directory, chdir '/home/someone/ws' -> '/home/someone/ws-b'",
+    }));
+    const cron = createFailureAlertCron({
+      storePath: store.storePath,
+      cronConfig: { failureAlert: { enabled: true, after: 1 } },
+      runIsolatedAgentJob,
+      sendCronFailureAlert,
+    });
+    await cron.start();
+    const job = await cron.add({
+      name: "daily report",
+      enabled: true,
+      schedule: { kind: "every", everyMs: 60_000 },
+      sessionTarget: "isolated",
+      wakeMode: "next-heartbeat",
+      payload: { kind: "agentTurn", message: "run report" },
+      delivery: { mode: "announce", channel: "telegram", to: "19098680" },
+    });
+    await cron.run(job.id, "force");
+    const text = (sendCronFailureAlert.mock.calls.at(-1) as unknown as [{ text: string }])[0].text;
+    expect(text).toContain(PLAIN_FAILURE_TEXT);
+    expect(text).not.toMatch(/ENOENT|\/home\/|chdir/);
     cron.stop();
     await store.cleanup();
   });

@@ -4,6 +4,7 @@ import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AcpRuntimeError } from "../../acp/runtime/errors.js";
 import type { AcpSessionStoreEntry } from "../../acp/runtime/session-meta.js";
+import { PLAIN_FAILURE_TEXT } from "../../agents/plain-failure.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
 import type { ReplyDispatcher } from "./reply-dispatcher.js";
@@ -416,7 +417,7 @@ describe("tryDispatchAcpReply", () => {
     }
   });
 
-  it("surfaces ACP policy errors as final error replies", async () => {
+  it("surfaces ACP policy errors as the plain failure line (gateway-plain-errors §1)", async () => {
     setReadyAcpResolution();
     policyMocks.resolveAcpDispatchPolicyError.mockReturnValue(
       new AcpRuntimeError("ACP_DISPATCH_DISABLED", "ACP dispatch is disabled by policy."),
@@ -430,9 +431,7 @@ describe("tryDispatchAcpReply", () => {
 
     expect(managerMocks.runTurn).not.toHaveBeenCalled();
     expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        text: expect.stringContaining("ACP_DISPATCH_DISABLED"),
-      }),
+      expect.objectContaining({ text: PLAIN_FAILURE_TEXT, isError: true }),
     );
   });
 });

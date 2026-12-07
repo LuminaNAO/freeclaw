@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PLAIN_FAILURE_TEXT } from "../../agents/plain-failure.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { loadSessionStore, saveSessionStore } from "../../config/sessions.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
@@ -188,9 +189,8 @@ describe("runReplyAgent onAgentRunStart", () => {
     });
 
     expect(onAgentRunStart).not.toHaveBeenCalled();
-    expect(result).toMatchObject({
-      text: expect.stringContaining('No API key found for provider "anthropic".'),
-    });
+    // gateway-plain-errors §1: one plain line on the channel; the full error is only logged.
+    expect(result).toMatchObject({ text: PLAIN_FAILURE_TEXT, isError: true });
   });
 
   it("emits start callback when cli runner starts", async () => {
@@ -1769,8 +1769,10 @@ describe("runReplyAgent billing error classification", () => {
       typingMode: "instant",
     });
 
+    // gateway-plain-errors §1: a failed run is one plain line (billing details are logged only),
+    // and never the context-overflow notice.
     const payload = Array.isArray(result) ? result[0] : result;
-    expect(payload?.text).toContain("billing error");
+    expect(payload?.text).toBe(PLAIN_FAILURE_TEXT);
     expect(payload?.text).not.toContain("Context overflow");
   });
 });

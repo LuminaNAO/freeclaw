@@ -1028,6 +1028,7 @@ export async function startGatewayServer(
           logReload,
           createHealthMonitor: (checkIntervalMs: number) =>
             startChannelHealthMonitor({ channelManager, checkIntervalMs }),
+          initialConfig: cfgAtStart,
         });
 
         // Reload baseline (docs/design/config-reload.md, 2026-11-12): the reloader diffs file

@@ -173,6 +173,7 @@ export function buildEmbeddedRunPayloads(params: {
   mediaUrls?: string[];
   replyToId?: string;
   isError?: boolean;
+  isToolWarning?: boolean;
   isReasoning?: boolean;
   audioAsVoice?: boolean;
   replyToTag?: boolean;
@@ -182,6 +183,7 @@ export function buildEmbeddedRunPayloads(params: {
     text: string;
     media?: string[];
     isError?: boolean;
+    isToolWarning?: boolean;
     isReasoning?: boolean;
     audioAsVoice?: boolean;
     replyToId?: string;
@@ -389,6 +391,7 @@ export function buildEmbeddedRunPayloads(params: {
         replyItems.push({
           text: warningText,
           isError: true,
+          isToolWarning: true,
         });
       }
     }
@@ -401,6 +404,7 @@ export function buildEmbeddedRunPayloads(params: {
       mediaUrls: item.media?.length ? item.media : undefined,
       mediaUrl: item.media?.[0],
       isError: item.isError,
+      ...(item.isToolWarning ? { isToolWarning: true } : {}),
       replyToId: item.replyToId,
       replyToTag: item.replyToTag,
       replyToCurrent: item.replyToCurrent,

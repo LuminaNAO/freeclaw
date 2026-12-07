@@ -205,3 +205,28 @@ export function ensureSkillsWatcher(params: { workspaceDir: string; config?: Ope
 
   watchers.set(workspaceDir, state);
 }
+
+/**
+ * Drops the watcher and snapshot version kept for a workspace (an agent removed by config hot
+ * reload, stale-cwd design §2). A later run for that workspace starts from scratch.
+ */
+export function releaseSkillsWorkspace(workspaceDir: string): void {
+  const key = workspaceDir.trim();
+  if (!key) {
+    return;
+  }
+  workspaceVersions.delete(key);
+  const existing = watchers.get(key);
+  if (!existing) {
+    return;
+  }
+  watchers.delete(key);
+  if (existing.timer) {
+    clearTimeout(existing.timer);
+  }
+  void existing.watcher.close().catch(() => {});
+}
+
+export function hasSkillsWatcherForTest(workspaceDir: string): boolean {
+  return watchers.has(workspaceDir.trim());
+}
