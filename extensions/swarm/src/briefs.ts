@@ -1,4 +1,5 @@
 import { parentKeyOf, type Contract } from "./contract.js";
+import { briefEvents, LEAD_FINAL_RULE, WORKER_PLAN_RULE } from "./finality.js";
 import type { Canon, Holon, Lane } from "./holon.js";
 import { ROLE_PLACEHOLDER, TASKMASTER, UPSTREAM } from "./routing.js";
 import { laneRoleOf } from "./sessions.js";
@@ -6,10 +7,9 @@ import { laneRoleOf } from "./sessions.js";
 // Participant briefs, sent as extraSystemPrompt on every delivery (ARCH §2, §5, §6.1).
 // The v1 names are kept: the taskmaster is the holon's lead (ARCH §3.1).
 
+/** Swarm finality §4: every event the role can emit and have routed, with its arguments. */
 function eventsFrom(contract: Contract, role: string): string[] {
-  return [
-    ...new Set(contract.routes.filter((r) => r.from === role || r.from === "*").map((r) => r.on)),
-  ];
+  return briefEvents(contract.routes, role);
 }
 
 function common(contract: Contract): string[] {
@@ -44,6 +44,7 @@ export function workerBrief(contract: Contract, role: string): string {
     `You are the ${role} worker of a swarm task. You hand work on only by calling swarm_emit.`,
     ...common(contract),
     `Events you may emit: ${canEmit.join(", ") || "BLOCKED"}.`,
+    WORKER_PLAN_RULE,
     commitRule,
     "End EVERY turn by calling swarm_emit exactly once. If you cannot proceed, emit BLOCKED " +
       "with the reason. A turn that ends without swarm_emit is reported to the taskmaster.",
@@ -72,6 +73,8 @@ export function taskmasterBrief(contract: Contract): string {
     .filter((r) => r.from === TASKMASTER && r.to === UPSTREAM)
     .map((r) => r.on);
   const canRetry = contract.routes.some((r) => r.from === TASKMASTER && r.to === ROLE_PLACEHOLDER);
+  const canEmit = eventsFrom(contract, TASKMASTER);
+  const answersPlan = canEmit.some((e) => e.startsWith("APPROVED "));
   return [
     "You are the taskmaster of a swarm task. You own the task and report upstream.",
     ...common(contract),
@@ -86,9 +89,20 @@ export function taskmasterBrief(contract: Contract): string {
       : []),
     "- On BLOCKED from a worker: resolve it if you can (RETRY with guidance); if someone above " +
       "you is needed, call swarm_emit BLOCKED.",
+    ...(answersPlan
+      ? [
+          "- On PLAN: answer with swarm_emit APPROVED (role: <role>), or RETRY (role: <role>) " +
+            "with what to change; <role> is the worker whose PLAN you answer. A plan for " +
+            "approval waits for that answer; a plan for information does not (the worker is " +
+            "already going on), but it is still answered.",
+        ]
+      : []),
     "- On OPERATOR: that is the operator answering; act on it.",
     MEMBER_BODY_RULE,
+    `Events you may emit (with their arguments): ${canEmit.join(", ")}.`,
+    `<role> is one of: ${workers}.`,
     `Events you may emit upstream: ${upstreamEvents.join(", ")}.`,
+    LEAD_FINAL_RULE,
     REPEAT_RULE,
   ].join("\n");
 }
