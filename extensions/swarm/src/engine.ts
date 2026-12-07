@@ -5,6 +5,14 @@ import { openChildrenOf, reportToParent } from "./children.js";
 import { loadContract, parentKeyOf, type Contract, type ContractDefaults } from "./contract.js";
 import { formatEnvelope, Mailbox, msgIdFor, type RunEnd, type RuntimeLike } from "./delivery.js";
 import { joinStatus, laneEmits } from "./fanout.js";
+import {
+  canonicalEvent,
+  EMIT_UNROUTED,
+  PLAN_INFO_NOTICE,
+  planNeedsApproval,
+  planRoleToAnswer,
+  validEventsFor,
+} from "./finality.js";
 import { noGroupAdapter, type SwarmGroupAdapter } from "./group.js";
 import { sessionRolesOf } from "./heal.js";
 import { loadHolon, RELAY_ROLE, isMemberRole, targetMembers, type Holon } from "./holon.js";
@@ -68,7 +76,12 @@ export type EmitInput = {
 
 export type EmitResult =
   | { ok: true; seq: number; routedTo: string | null; notice?: string }
-  | { ok: false; error: string };
+  | {
+      ok: false;
+      error: string;
+      /** Swarm finality §1: the events this role can emit, with their arguments. */
+      valid?: string[];
+    };
 
 export type TaskState = {
   contract: Contract;
@@ -273,21 +286,48 @@ export class SwarmEngine {
           `${wrongModel.expected}; the task was escalated upstream`,
       };
     }
-    const event = input.event.trim().toUpperCase();
-    if (!/^[A-Z][A-Z0-9_]{1,63}$/.test(event)) {
+    const named = input.event.trim().toUpperCase();
+    if (!/^[A-Z][A-Z0-9_]{1,63}$/.test(named)) {
       return { ok: false, error: `invalid event name "${input.event}"` };
     }
+    // Swarm finality §1: PLAN_APPROVED is APPROVED (the only alias).
+    const event = canonicalEvent(named);
 
     const route = resolveRoute(state.contract.routes, { event, from: laneRole });
+    if (!route) {
+      // Swarm finality §1: an emit with no route is refused, never "logged only". It is not
+      // the turn's exit (it is no emit in the log); the emitter can emit again in this turn.
+      const valid = validEventsFor(state, from);
+      this.record(taskId, {
+        kind: "system",
+        event: EMIT_UNROUTED,
+        from,
+        sha: input.sha,
+        body: input.body,
+        data: { event: named, valid },
+      });
+      return { ok: false, error: `no route for ${named} from ${from}`, valid };
+    }
     // A lane member shares the lane's routes; its emits record the lane as `to` (§4.5).
-    let to: string | null = route ? route.to : null;
+    let to: string = route.to;
     if (to === ROLE_PLACEHOLDER) {
-      const target = input.role?.trim().toLowerCase();
+      // Swarm finality §1: APPROVED without `role` answers the PLAN it is the answer to.
+      const target =
+        input.role?.trim().toLowerCase().replace(/:\d+$/, "") ||
+        (event === "APPROVED" ? planRoleToAnswer(state) : undefined);
       if (!target || !state.contract.workers[target]) {
-        return { ok: false, error: `${event} needs a "role" naming a worker of task ${taskId}` };
+        return {
+          ok: false,
+          error: `${event} needs a "role" naming a worker of task ${taskId}`,
+          valid: validEventsFor(state, from),
+        };
       }
       to = target;
     }
+    // Swarm finality §4: without `approve: [plan]` a worker's PLAN is information for the lead;
+    // the worker does not wait for an answer.
+    const planInfo = event === "PLAN" && !isTaskmaster && !planNeedsApproval(state.holon);
+    const routeMessage = planInfo ? "plan for information (no approval needed)" : route.message;
 
     // ARCH §5.3: the parent decides what its children's results mean; a lead cannot report
     // its holon done while a child it spawned is still open.
@@ -312,26 +352,43 @@ export class SwarmEngine {
       body: input.body,
     });
 
-    if (!route || !to) {
-      if (!isTaskmaster) {
-        await this.notify(taskId, state, {
-          event: "UNROUTED",
-          body: `worker ${from} emitted ${event} @ ${input.sha}, which has no route.\n${input.body}`,
-        });
-      }
-      return {
-        ok: true,
-        seq: emitted.seq,
-        routedTo: null,
-        notice: `no route for ${event} from ${from}; logged only`,
-      };
+    const result = await this.routeEmit(taskId, state, {
+      from,
+      to,
+      event,
+      emitted,
+      input,
+      routeMessage,
+      isTaskmaster,
+    });
+    if (planInfo && result.ok) {
+      return { ...result, notice: PLAN_INFO_NOTICE };
     }
+    return result;
+  }
 
+  /** Deliver a recorded, routed emit to its target (lane, fan-out join, upstream). */
+  private async routeEmit(
+    taskId: string,
+    state: TaskState,
+    args: {
+      from: string;
+      to: string;
+      event: string;
+      emitted: SwarmEvent;
+      input: EmitInput;
+      routeMessage: string;
+      isTaskmaster: boolean;
+    },
+  ): Promise<EmitResult> {
+    const { from, to, event, emitted, input, isTaskmaster } = args;
+    const laneRole = laneRoleOf(from);
+    const route = { message: args.routeMessage };
     // ARCH §4: an emit between members of fanned-out lanes joins in the engine; the lead
     // gets one event. A fanned-out FROM lane joins its members' verdicts; a fanned-out TO
     // lane gets the message fanned out to every member.
     const fromLane = state.holon.lanes.find((l) => l.role === laneRole);
-    const toLane = to ? state.holon.lanes.find((l) => l.role === to) : undefined;
+    const toLane = state.holon.lanes.find((l) => l.role === to);
     if (!isTaskmaster && fromLane && fromLane.count > 1) {
       return this.joinFanOut(taskId, state, {
         fromLane,
