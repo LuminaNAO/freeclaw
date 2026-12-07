@@ -273,6 +273,8 @@ export function createOpenClawCodingTools(options?: {
   onYield?: (message: string) => Promise<void> | void;
   /** no-reply-tool §5: set only when the run is offered `no_reply`; invoked when the model calls it. */
   onNoReply?: (reason: string | undefined) => void;
+  /** collaboration-mode §1: offer `no_action`; invoked when the model calls it. */
+  onNoAction?: () => void;
 }): AnyAgentTool[] {
   const execToolName = "exec";
   const sandbox = options?.sandbox?.enabled ? options.sandbox : undefined;
@@ -539,6 +541,7 @@ export function createOpenClawCodingTools(options?: {
       sessionId: options?.sessionId,
       onYield: options?.onYield,
       onNoReply: options?.onNoReply,
+      onNoAction: options?.onNoAction,
     }),
   ];
   const toolsForMemoryFlush =

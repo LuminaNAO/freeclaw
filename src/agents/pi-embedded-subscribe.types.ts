@@ -32,6 +32,8 @@ export type SubscribeEmbeddedPiSessionParams = {
   enforceFinalTag?: boolean;
   /** The run offers the `no_reply` tool (no-reply-tool §5): watch for it to silence the run. */
   silentReplyTool?: boolean;
+  /** collaboration-mode §1: the run offers `no_action`; a call silences the run like `no_reply`. */
+  noActionTool?: boolean;
   /** Called once when `no_reply` is called (no-reply-tool §4.4). */
   onSilentReply?: () => void;
   /** Resolved block-streaming state of the turn; "on" means blocks reach the channel during the run. */

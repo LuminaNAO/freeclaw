@@ -162,6 +162,22 @@ const CORE_TOOL_DEFINITIONS: CoreToolDefinition[] = [
     includeInOpenClawGroup: true,
   },
   {
+    id: "no_action",
+    label: "no_action",
+    description: "Nothing needs doing right now: end the turn with no message",
+    sectionId: "messaging",
+    profiles: ["minimal", "coding", "messaging"],
+    includeInOpenClawGroup: true,
+  },
+  {
+    id: "collaborate",
+    label: "collaborate",
+    description: "Collaboration mode: watch a desk or workspace file for the person's changes",
+    sectionId: "sessions",
+    profiles: ["coding", "messaging"],
+    includeInOpenClawGroup: true,
+  },
+  {
     id: "desktop_pair",
     label: "desktop_pair",
     description: "Pair the sender's FreeClaw Desktop (Signal DM only)",

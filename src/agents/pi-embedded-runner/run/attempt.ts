@@ -111,6 +111,7 @@ import {
 import { sanitizeToolCallIdsForCloudCodeAssist } from "../../tool-call-id.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../../tool-fs-policy.js";
 import { normalizeToolName } from "../../tool-policy.js";
+import { NO_ACTION_TOOL_NAME } from "../../tools/no-action-tool.js";
 import {
   applyNoReplyToolWording,
   NO_REPLY_TOOL_NAME,
@@ -1640,6 +1641,11 @@ export async function runEmbeddedAttempt(
                 silentReplyReason ??= reason;
               }
             : undefined,
+          // collaboration-mode §1: `no_action` is always offered and ends the run like `no_reply`.
+          onNoAction: () => {
+            silentReplyRequested = true;
+            silentReplyReason ??= "no_action";
+          },
         });
     const toolsEnabled = supportsModelTools(params.model);
     const tools = sanitizeToolsForGoogle({
@@ -2450,6 +2456,7 @@ export async function runEmbeddedAttempt(
         onAgentEvent: params.onAgentEvent,
         enforceFinalTag: params.enforceFinalTag,
         silentReplyTool: offerNoReplyTool,
+        noActionTool: tools.some((tool) => tool.name === NO_ACTION_TOOL_NAME),
         onSilentReply: params.onSilentReply,
         blockStreaming: params.blockStreaming,
         config: params.config,
