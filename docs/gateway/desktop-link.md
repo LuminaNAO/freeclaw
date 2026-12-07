@@ -76,6 +76,11 @@ stream: `run`, `assistant`, `tool`, `status`, `delivered` (shapes in the design,
 stream message also carries `sessionKey`, and `tool` carries `toolCallId`). `revoked` is sent
 before a revoked device is closed.
 
+`status` also carries `collaboration: { on, source, since }` (see [Collaboration mode](/tools/collaboration));
+it is sent again when collaboration turns on or off. `status` carries `model` (`provider/model`) and `modelAlias`: the configured alias whose target
+equals the session's model (first match in `agents.defaults.models`), else null; show the alias
+when it is set.
+
 `delivered` is sent once per Signal message of the run's reply. A long reply split into chunks,
 or a block-streamed reply, gives several `delivered` for one `runId`, in send order; the last one
 is the final reply. Tool summaries never produce `delivered`.

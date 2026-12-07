@@ -56,11 +56,23 @@ export type DesktopToolMessage = {
 export type DesktopStatus = {
   sessionKey: string;
   model: string | null;
+  /** collaboration-mode §2: the configured alias of `model` (first match), else null. */
+  modelAlias: string | null;
   thinking: string | null;
   contextUsed: number | null;
   contextLimit: number | null;
   compactions: number;
   queueDepth: number;
+  /** collaboration-mode §1: the session's collaboration watch (the app shows a chip when on). */
+  collaboration: DesktopCollaborationStatus;
+};
+
+export type DesktopCollaborationStatus = {
+  on: boolean;
+  /** `{ kind: "desk", desk? }` or `{ kind: "file", path }` (workspace-relative); null when off. */
+  source: { kind: "desk"; desk?: string } | { kind: "file"; path: string } | null;
+  /** Epoch ms when it was turned on; null when off. */
+  since: number | null;
 };
 
 export type DesktopStatusMessage = { type: "status" } & DesktopStatus;

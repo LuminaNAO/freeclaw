@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
+import { onCollaborationStatusChange } from "../../collaboration/manager.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
   DESKTOP_LINK_PATH,
@@ -524,6 +525,10 @@ export async function startDesktopLinkServer(
   const offAgent = onAgentEvent((evt) => hub.handleAgentEvent(evt));
   const offDelivery = onDesktopDelivery((evt) => hub.handleDelivery(evt));
   const offRawTool = onRawToolPayload((payload) => hub.handleRawTool(payload));
+  // collaboration-mode §1: the status carries the collaboration watch; push it when it changes.
+  const offCollaboration = onCollaborationStatusChange((sessionKey) =>
+    hub.statusChanged(sessionKey),
+  );
   // Keep rosters fresh while devices are connected (fail closed when they go stale).
   const rosterTimer = setInterval(() => {
     if (hub.subscribers().length > 0) {
@@ -557,6 +562,7 @@ export async function startDesktopLinkServer(
     offAgent();
     offDelivery();
     offRawTool();
+    offCollaboration();
     clearInterval(rosterTimer);
     clearInterval(statusTimer);
     clearInterval(blobTimer);

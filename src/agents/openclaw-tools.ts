@@ -9,6 +9,7 @@ import type { ToolFsPolicy } from "./tool-fs-policy.js";
 import { createAgentsListTool } from "./tools/agents-list-tool.js";
 import { createBrowserTool } from "./tools/browser-tool.js";
 import { createCanvasTool } from "./tools/canvas-tool.js";
+import { createCollaborateTool } from "./tools/collaborate-tool.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { createCronTool } from "./tools/cron-tool.js";
 import {
@@ -20,6 +21,7 @@ import { createDesktopPairTool, shouldOfferDesktopPairTool } from "./tools/deskt
 import { createGatewayTool } from "./tools/gateway-tool.js";
 import { createImageTool } from "./tools/image-tool.js";
 import { createMessageTool } from "./tools/message-tool.js";
+import { createNoActionTool } from "./tools/no-action-tool.js";
 import { createNoReplyTool } from "./tools/no-reply-tool.js";
 import { createNodesTool } from "./tools/nodes-tool.js";
 import { createPdfTool } from "./tools/pdf-tool.js";
@@ -93,6 +95,11 @@ export function createOpenClawTools(
      * no-reply-tool §5: set only when the run is offered the `no_reply` tool; invoked when the model calls it.
      */
     onNoReply?: (reason: string | undefined) => void;
+    /**
+     * collaboration-mode §1: `no_action` is offered whenever this is set (every agent run); invoked
+     * when the model calls it. Ends the run like `no_reply`.
+     */
+    onNoAction?: () => void;
   } & SpawnedToolContext,
 ): AnyAgentTool[] {
   const workspaceDir = resolveWorkspaceRoot(options?.workspaceDir);
@@ -240,6 +247,18 @@ export function createOpenClawTools(
       onYield: options?.onYield,
     }),
     ...(options?.onNoReply ? [createNoReplyTool({ onNoReply: options.onNoReply })] : []),
+    ...(options?.onNoAction ? [createNoActionTool({ onNoAction: options.onNoAction })] : []),
+    // collaboration-mode §1: `collaborate` in any channel session (needs a session to watch for).
+    ...(options?.agentSessionKey?.trim()
+      ? [
+          createCollaborateTool({
+            agentSessionKey: options.agentSessionKey,
+            runId: options.runId,
+            // A file source is confined like the other file tools: the sandbox root when sandboxed.
+            workspaceDir: options.sandboxRoot ?? workspaceDir,
+          }),
+        ]
+      : []),
     createSessionsSpawnTool({
       agentSessionKey: options?.agentSessionKey,
       agentChannel: options?.agentChannel,

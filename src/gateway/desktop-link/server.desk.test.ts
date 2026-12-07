@@ -81,11 +81,13 @@ function statusFor(sessionKey: string): DesktopStatus {
   return {
     sessionKey,
     model: null,
+    modelAlias: null,
     thinking: null,
     contextUsed: null,
     contextLimit: null,
     compactions: 0,
     queueDepth: 0,
+    collaboration: { on: false, source: null, since: null },
   };
 }
 

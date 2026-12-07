@@ -19,7 +19,8 @@ import type {
 import { filterToolResultMediaUrls } from "./pi-embedded-subscribe.tools.js";
 import type { SubscribeEmbeddedPiSessionParams } from "./pi-embedded-subscribe.types.js";
 import { formatReasoningMessage, stripDowngradedToolCallText } from "./pi-embedded-utils.js";
-import { hasNoReplyToolCall } from "./tools/no-reply-tool.js";
+import { NO_ACTION_TOOL_NAME } from "./tools/no-action-tool.js";
+import { hasNoReplyToolCall, hasToolCallNamed } from "./tools/no-reply-tool.js";
 import { hasNonzeroUsage, normalizeUsage, type UsageLike } from "./usage.js";
 
 const THINKING_TAG_SCAN_RE = /<\s*(\/?)\s*(?:think(?:ing)?|thought|antthinking)\s*>/gi;
@@ -620,7 +621,13 @@ export function subscribeEmbeddedPiSession(params: SubscribeEmbeddedPiSessionPar
   // no-reply-tool §4.2/§4.4: once the model calls `no_reply`, every block still buffered here is dropped,
   // nothing further is streamed, and the reply pipeline is told to drop what it has not sent yet.
   const noteSilentReplyCall = (msg: AgentMessage | undefined) => {
-    if (!params.silentReplyTool || state.silentReply || !hasNoReplyToolCall(msg)) {
+    if (state.silentReply) {
+      return;
+    }
+    const silent =
+      (params.silentReplyTool && hasNoReplyToolCall(msg)) ||
+      (params.noActionTool && hasToolCallNamed(msg, NO_ACTION_TOOL_NAME));
+    if (!silent) {
       return;
     }
     state.silentReply = true;

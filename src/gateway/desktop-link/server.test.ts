@@ -8,6 +8,11 @@ import {
   handleToolExecutionStart,
   handleToolExecutionUpdate,
 } from "../../agents/pi-embedded-subscribe.handlers.tools.js";
+import {
+  createCollaborationManager,
+  readCollaborationStatus,
+  setCollaborationManagerForTest,
+} from "../../collaboration/manager.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
   clearAgentRunContext,
@@ -141,11 +146,13 @@ function statusFor(sessionKey: string): DesktopStatus {
   return {
     sessionKey,
     model: "provider-x/model-y",
+    modelAlias: "fast",
     thinking: "low",
     contextUsed: 1200,
     contextLimit: 200000,
     compactions: 0,
     queueDepth,
+    collaboration: readCollaborationStatus(sessionKey),
   };
 }
 
@@ -509,6 +516,7 @@ describe("desktop link listener (desktop-link §5)", () => {
     expect(status).toMatchObject({
       sessionKey: A_DM,
       model: "provider-x/model-y",
+      modelAlias: "fast",
       thinking: "low",
       contextUsed: 1200,
       contextLimit: 200000,
@@ -551,6 +559,40 @@ describe("desktop link listener (desktop-link §5)", () => {
     expect(changed.sessionKey).toBe(A_DM);
     await settle();
     expect(c.ofType("status")).toHaveLength(before + 1);
+  });
+
+  it("status carries collaboration { on, source, since } and is pushed when it turns on and off", async () => {
+    const manager = createCollaborationManager({
+      runAgent: async () => {},
+      subscribeAgentEvents: () => () => {},
+      snapshotDesk: async () => ({ fingerprint: "f", text: "t", textHash: "t", screenHash: "s" }),
+    });
+    setCollaborationManagerForTest(manager);
+    try {
+      await start();
+      const { c } = await pairDevice(A);
+      await subscribe(c, [A_DM]);
+      const first = await c.waitFor((m) => m.type === "status");
+      expect(first.collaboration).toEqual({ on: false, source: null, since: null });
+      await manager.on({ sessionKey: A_DM, source: { kind: "desk", desk: "main" } });
+      const on = await c.waitFor(
+        (m) => m.type === "status" && (m.collaboration as { on?: boolean })?.on === true,
+      );
+      expect(on.collaboration).toEqual({
+        on: true,
+        source: { kind: "desk", desk: "main" },
+        since: expect.any(Number),
+      });
+      manager.off(A_DM);
+      await c.waitFor(
+        (m) =>
+          m.type === "status" &&
+          (m.collaboration as { on?: boolean })?.on === false &&
+          c.ofType("status").indexOf(m) > c.ofType("status").indexOf(on),
+      );
+    } finally {
+      setCollaborationManagerForTest(null);
+    }
   });
 
   it("tool results are the complete raw values from the tool handler (not the 8000-char cut)", async () => {

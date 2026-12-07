@@ -46,6 +46,7 @@ import type { AnyAgentTool } from "./pi-tools.types.js";
 import type { SandboxContext } from "./sandbox.js";
 import { isXaiProvider } from "./schema/clean-for-xai.js";
 import { createToolFsPolicy, resolveToolFsConfig } from "./tool-fs-policy.js";
+import { applyToolMutationBarrier } from "./tool-mutation-barrier.js";
 import {
   applyToolPolicyPipeline,
   buildDefaultToolPolicyPipelineSteps,
@@ -272,6 +273,8 @@ export function createOpenClawCodingTools(options?: {
   onYield?: (message: string) => Promise<void> | void;
   /** no-reply-tool §5: set only when the run is offered `no_reply`; invoked when the model calls it. */
   onNoReply?: (reason: string | undefined) => void;
+  /** collaboration-mode §1: offer `no_action`; invoked when the model calls it. */
+  onNoAction?: () => void;
 }): AnyAgentTool[] {
   const execToolName = "exec";
   const sandbox = options?.sandbox?.enabled ? options.sandbox : undefined;
@@ -538,6 +541,7 @@ export function createOpenClawCodingTools(options?: {
       sessionId: options?.sessionId,
       onYield: options?.onYield,
       onNoReply: options?.onNoReply,
+      onNoAction: options?.onNoAction,
     }),
   ];
   const toolsForMemoryFlush =
@@ -615,9 +619,12 @@ export function createOpenClawCodingTools(options?: {
   const withAbort = options?.abortSignal
     ? withHooks.map((tool) => wrapToolWithAbortSignal(tool, options.abortSignal))
     : withHooks;
+  // Tool calls of one assistant message run in parallel: a path reader (desktop_canvas) waits for
+  // the file writes started before it in this run (collaboration-mode §3).
+  const withBarrier = applyToolMutationBarrier(withAbort);
 
   // NOTE: Keep canonical (lowercase) tool names here.
   // pi-ai's Anthropic OAuth transport remaps tool names to Claude Code-style names
   // on the wire and maps them back for tool dispatch.
-  return withAbort;
+  return withBarrier;
 }
