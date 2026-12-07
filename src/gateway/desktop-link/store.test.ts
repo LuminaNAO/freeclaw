@@ -64,6 +64,17 @@ describe("desktop link store (desktop-link §2)", () => {
     expect(await store.listDevices()).toHaveLength(1);
   });
 
+  it("a burnt token can never be claimed (desktop-link §2.1)", async () => {
+    const { store } = setup();
+    const { token } = await store.createPairToken(A);
+    expect(await store.burnPairToken(token)).toBe(true);
+    expect(await store.claimPairToken({ token, deviceKey: makeDeviceKeyPair().deviceKey })).toEqual(
+      { ok: false, reason: "used-token" },
+    );
+    expect(await store.burnPairToken("unknown")).toBe(false);
+    expect(await store.listDevices()).toEqual([]);
+  });
+
   it("a token expires after 10 minutes", async () => {
     const nowRef = { t: 1_000_000 };
     const { store } = setup(nowRef);

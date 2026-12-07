@@ -10,12 +10,18 @@ import { createDesktopLinkStore, type DesktopLinkStore } from "../../gateway/des
 import { formatDesktopLinkUrl, loadDesktopLinkTls } from "../../gateway/desktop-link/tls.js";
 import { resolveSignalAccount } from "../../signal/accounts.js";
 import { isSignalSenderAllowed, resolveSignalSender } from "../../signal/identity.js";
+import { sendMessageSignal } from "../../signal/send.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult } from "./common.js";
 
-/** docs/design/desktop-link.md §2: pairing by Signal DM. */
+/** docs/design/desktop-link.md §2 and §2.1: pairing by Signal DM. */
 export const DESKTOP_PAIR_TOOL_NAME = "desktop_pair";
-export const DESKTOP_PAIR_FENCE_TAG = "freeclaw-pair";
+/** §2.1: the pairing message the tool sends itself (never through the model's reply). */
+export const DESKTOP_PAIR_FILE_NAME = "freeclaw-pair.json";
+export const DESKTOP_PAIR_CONTENT_TYPE = "application/vnd.freeclaw-pair+json";
+export const DESKTOP_PAIR_MESSAGE_BODY = "FreeClaw Desktop pairing";
+export const DESKTOP_PAIR_MODEL_INSTRUCTION =
+  "Tell the person, in one short sentence, that their desktop is pairing; do not repeat any code.";
 
 const DesktopPairToolSchema = Type.Object({});
 
@@ -39,7 +45,24 @@ export type DesktopPairToolOptions = {
   /** Injectable for tests. */
   store?: DesktopLinkStore;
   loadTls?: typeof loadDesktopLinkTls;
+  sendSignal?: typeof sendMessageSignal;
 };
+
+/**
+ * §2.1: the agent's clean display name, the configured name with any parenthesised note
+ * stripped ("Test Claw (given by X, date)" -> "Test Claw"). Falls back to the name as given
+ * when nothing is left.
+ */
+export function cleanDesktopAgentName(name: string): string {
+  let cleaned = name;
+  // Innermost first, so nested notes go too; an unclosed "(" drops the rest of the name.
+  for (let prev = ""; prev !== cleaned; ) {
+    prev = cleaned;
+    cleaned = cleaned.replace(/\([^()]*\)/g, " ");
+  }
+  cleaned = cleaned.replace(/\(.*$/s, " ").replace(/\)/g, " ").replace(/\s+/g, " ").trim();
+  return cleaned || name.trim();
+}
 
 function refuse(reason: string, message: string) {
   return jsonResult({ status: "refused", reason, message });
@@ -77,7 +100,7 @@ export function createDesktopPairTool(opts: DesktopPairToolOptions): AnyAgentToo
     label: "Desktop pair",
     name: DESKTOP_PAIR_TOOL_NAME,
     description:
-      "Pair the sender's FreeClaw Desktop app. Call it when the person asks in plain words to pair their FreeClaw Desktop. Signal DM only. Send the returned `block` back in this DM exactly as one fenced code block tagged `freeclaw-pair` (the `reply` field is ready to send). The token is single use and expires in 10 minutes.",
+      "Pair the sender's FreeClaw Desktop app. Call it when the person asks in plain words to pair their FreeClaw Desktop. Signal DM only. The tool sends the pairing message to this DM itself; afterwards tell the person in one short sentence that their desktop is pairing, and never repeat any code.",
     parameters: DesktopPairToolSchema,
     execute: async () => {
       const cfg = opts.config;
@@ -117,17 +140,45 @@ export function createDesktopPairTool(opts: DesktopPairToolOptions): AnyAgentToo
       }
       const store = opts.store ?? createDesktopLinkStore();
       const { token, expiresAtMs } = await store.createPairToken(parsedSender.signalId);
-      const agent = resolveAssistantIdentity({ cfg, agentId: target.agentId }).name;
+      const agent = cleanDesktopAgentName(
+        resolveAssistantIdentity({ cfg, agentId: target.agentId }).name,
+      );
+      const exp = Math.floor(expiresAtMs / 1000);
       const block: DesktopPairBlock = {
         v: 1,
         agent,
         url: formatDesktopLinkUrl(resolved),
         fp: fingerprint,
         token,
-        exp: Math.floor(expiresAtMs / 1000),
+        exp,
       };
-      const reply = `\`\`\`${DESKTOP_PAIR_FENCE_TAG}\n${JSON.stringify(block)}\n\`\`\``;
-      return jsonResult({ status: "ok", block, reply });
+      // §2.1: the block goes straight to the requesting DM (same account, same recipient) as an
+      // attachment. The model never sees the token or the block.
+      try {
+        await (opts.sendSignal ?? sendMessageSignal)(target.peerId, DESKTOP_PAIR_MESSAGE_BODY, {
+          cfg,
+          accountId: account.accountId,
+          textMode: "plain",
+          attachmentData: {
+            fileName: DESKTOP_PAIR_FILE_NAME,
+            contentType: DESKTOP_PAIR_CONTENT_TYPE,
+            data: Buffer.from(JSON.stringify(block), "utf8"),
+          },
+        });
+      } catch {
+        // A token that may have left the box is never left claimable.
+        await store.burnPairToken(token).catch(() => undefined);
+        return jsonResult({
+          sent: false,
+          error: "The pairing message could not be sent. Ask the person to try again shortly.",
+        });
+      }
+      return jsonResult({
+        sent: true,
+        agent,
+        expiresAt: new Date(exp * 1000).toISOString(),
+        instruction: DESKTOP_PAIR_MODEL_INSTRUCTION,
+      });
     },
   };
 }

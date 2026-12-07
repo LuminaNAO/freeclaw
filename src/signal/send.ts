@@ -24,7 +24,26 @@ export type SignalSendOpts = {
    * when the attachment is not audio.
    */
   voiceNote?: boolean;
+  /**
+   * An in-memory attachment with an exact file name and content type (desktop-link §2.1). Sent
+   * to signal-cli as a data URI (`data:<type>;filename=<name>;base64,<data>`), so the bytes never
+   * touch the media store. Ignored when `mediaUrl` is set.
+   */
+  attachmentData?: SignalInlineAttachment;
 };
+
+export type SignalInlineAttachment = {
+  fileName: string;
+  contentType: string;
+  data: Buffer;
+};
+
+/** signal-cli data URI for an inline attachment; `;` and `,` would end the name early. */
+export function formatSignalDataUriAttachment(attachment: SignalInlineAttachment): string {
+  const fileName = attachment.fileName.replace(/[;,\r\n]/g, "_");
+  const contentType = attachment.contentType.replace(/[;,\s]/g, "");
+  return `data:${contentType};filename=${fileName};base64,${attachment.data.toString("base64")}`;
+}
 
 export type SignalSendResult = {
   messageId: string;
@@ -149,6 +168,8 @@ export async function sendMessageSignal(
     // it, and a `<media:kind>` placeholder would be shown to the reader as literal text.
     voiceNote =
       opts.voiceNote === true && kindFromMime(resolved.contentType ?? undefined) === "audio";
+  } else if (opts.attachmentData) {
+    attachments = [formatSignalDataUriAttachment(opts.attachmentData)];
   }
 
   if (message.trim()) {

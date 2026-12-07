@@ -42,13 +42,17 @@ separate HTTPS server with only the `/desktop` WebSocket route. Config changes n
 
 In a Signal DM the person asks the agent to pair their FreeClaw Desktop. The agent calls
 `desktop_pair` (Signal DM only, sender must be in `channels.signal.allowFrom` by id; a `*` wildcard
-does not count) and replies with one fenced block:
+does not count). The tool sends the pairing message to that DM itself, through the same Signal
+account: the body "FreeClaw Desktop pairing" with one attachment, `freeclaw-pair.json`
+(`application/vnd.freeclaw-pair+json`), holding exactly:
 
-````
-```freeclaw-pair
+```json
 {"v":1,"agent":"<name>","url":"wss://<bind>:<port>/desktop","fp":"<sha256>","token":"<base64url>","exp":<unix s>}
 ```
-````
+
+`agent` is the configured name with any parenthesised note stripped. The model only learns
+`{ sent, agent, expiresAt }` and replies with one short sentence; it never sees the token or the
+block. If the send fails, the tool returns a plain error and the token is burnt.
 
 The token is 32 random bytes, valid 10 minutes, single use; only its SHA-256 is stored
 (`<state>/desktop/pair-tokens.json`, 0600). Devices live in `<state>/desktop/devices.json` (0600).

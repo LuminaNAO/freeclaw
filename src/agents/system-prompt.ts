@@ -343,7 +343,7 @@ export function buildAgentSystemPrompt(params: {
       "Show a /status-equivalent status card (usage + time + Reasoning/Verbose/Elevated); use for model-use questions (📊 session_status); optional per-session model override",
     image: "Analyze an image with the configured image model",
     desktop_pair:
-      "Pair the sender's FreeClaw Desktop (Signal DM only); send the returned block back as one ```freeclaw-pair fenced block",
+      "Pair the sender's FreeClaw Desktop (Signal DM only); the tool sends the pairing message itself, so just say the desktop is pairing",
     desktop_canvas:
       "Show a file, markdown or a table on this chat's FreeClaw Desktop canvas (only when a desktop is connected)",
     desktop_desk:
