@@ -91,6 +91,8 @@ export type CollaborationDeps = {
    * `{ on: false, reason }` (§4: the app clears its chip).
    */
   onStatusChange?: (sessionKey: string, change: CollaborationStatusChange) => void;
+  /** Length of one idleOffMin minute (tests shorten it; default 60 s). */
+  idleOffUnitMs?: number;
   /** Subscribe to agent events (default: the process-wide agent event bus). */
   subscribeAgentEvents?: (listener: (evt: AgentEventPayload) => void) => () => void;
 };
@@ -724,7 +726,7 @@ export function createCollaborationManager(deps: CollaborationDeps = {}) {
         source: normalizedSource,
         label: describeCollaborationSource(normalizedSource),
         intervalMs: intervalSec * 1000,
-        idleOffMs: idleOffMin * 60 * 1000,
+        idleOffMs: idleOffMin * (deps.idleOffUnitMs ?? 60_000),
         since: at,
         workspaceDir: params.workspaceDir,
         read,
@@ -785,7 +787,7 @@ export function createCollaborationManager(deps: CollaborationDeps = {}) {
         source: w.source,
         since: w.since,
         intervalSec: w.intervalMs / 1000,
-        idleOffMin: w.idleOffMs / 60_000,
+        idleOffMin: w.idleOffMs / (deps.idleOffUnitMs ?? 60_000),
         wakesLastHour: w.wakes.filter((t) => at - t < HOUR_MS).length,
         ...(w.lastError ? { lastError: w.lastError } : {}),
       };
