@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import net from "node:net";
 import type { ResolvedDesktopLinkConfig } from "../../config/desktop-link.js";
 
@@ -104,4 +105,83 @@ export function normalizeDeskReason(raw: unknown): string | null {
   // eslint-disable-next-line no-control-regex
   const text = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
   return text ? text.slice(0, DESKTOP_DESK_MAX_REASON_LENGTH) : null;
+}
+
+/**
+ * §7.1: a certificate SHA-256 as sent: lowercase hex, no colons (64 hex digits). Colons and
+ * surrounding spaces are accepted on input. Returns null when it is not a SHA-256 fingerprint.
+ */
+export function normalizeCertSha256(raw: unknown): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const hex = raw.trim().replace(/:/g, "").toLowerCase();
+  return /^[0-9a-f]{64}$/.test(hex) ? hex : null;
+}
+
+export const AGENTDESK_STATUS_TIMEOUT_MS = 5_000;
+
+type DeskExecFile = (
+  file: string,
+  args: string[],
+  opts: { timeout: number; maxBuffer: number },
+) => Promise<{ stdout: string }>;
+
+const defaultDeskExecFile: DeskExecFile = (file, args, opts) =>
+  new Promise((resolve, reject) => {
+    execFile(file, args, { ...opts, encoding: "utf8" }, (err, stdout) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      resolve({ stdout });
+    });
+  });
+
+function sameDeskUrl(a: unknown, b: string): boolean {
+  if (typeof a !== "string" || !a.trim()) {
+    return false;
+  }
+  try {
+    return new URL(a.trim()).toString() === new URL(b).toString();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * §7.1: the fingerprint of the desk whose `web` link equals `url`, read from
+ * `agentdesk status --json` (`certSha256`). Null when agentdesk is missing, fails, prints no
+ * JSON, or no open desk has that link or a valid fingerprint.
+ */
+export async function findDeskCertSha256(
+  url: string,
+  deps?: { execFile?: DeskExecFile },
+): Promise<string | null> {
+  let stdout: string;
+  try {
+    ({ stdout } = await (deps?.execFile ?? defaultDeskExecFile)("agentdesk", ["status", "--json"], {
+      timeout: AGENTDESK_STATUS_TIMEOUT_MS,
+      maxBuffer: 1024 * 1024,
+    }));
+  } catch {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout.trim());
+  } catch {
+    return null;
+  }
+  const desks = Array.isArray(parsed) ? parsed : [parsed];
+  for (const desk of desks) {
+    if (!desk || typeof desk !== "object") {
+      continue;
+    }
+    const entry = desk as Record<string, unknown>;
+    if (sameDeskUrl(entry.web, url)) {
+      return normalizeCertSha256(entry.certSha256);
+    }
+  }
+  return null;
 }
