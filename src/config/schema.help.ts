@@ -1584,6 +1584,8 @@ export const FIELD_HELP: Record<string, string> = {
     "Signal group ids whose group calls the agent joins as a silent note-taker; the transcript is posted to the group and handed to its session. Absent or [] = no group calls.",
   "channels.signal.callNotes.groupTunnelBin":
     "Absolute path of signal-group-call-tunnel (receive-only; RingRTC 2.72.0 or newer). Required when callNotes.groups is non-empty.",
+  "channels.signal.linkPreviews":
+    "Send a link preview card with outgoing Signal messages that contain an http(s) URL (default: true). The gateway fetches the first URL's page head itself (5 s, 2 MB, no cookies, public addresses only); any failure sends the message without a card.",
   "channels.signal.account":
     "Signal account identifier (phone/number handle) used to bind this channel config to a specific Signal identity. Keep this aligned with your linked device/session state.",
   "channels.imessage.configWrites":

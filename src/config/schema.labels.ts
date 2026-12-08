@@ -891,6 +891,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "channels.signal.callNotes.tunnelBin": "Signal Call Notes Tunnel Binary",
   "channels.signal.callNotes.groups": "Signal Call Notes Groups",
   "channels.signal.callNotes.groupTunnelBin": "Signal Call Notes Group Tunnel Binary",
+  "channels.signal.linkPreviews": "Signal Link Previews",
   "channels.signal.transport": "Signal Transport",
   "channels.signal.socketPath": "Signal Socket Path",
   "channels.signal.socketGroup": "Signal Socket Group",

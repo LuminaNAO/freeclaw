@@ -149,3 +149,30 @@ every https desk would be refused by the app.
 - The tool description and the agentdesk skill text say the link is now https.
 - Tests: https show with explicit fingerprint; https show where the tool finds it via a fake `agentdesk status`;
   https with none refused; http unchanged; the message field is normalised.
+
+## 8. Commands from the desktop: compact and status (operator, 8 Dec 2026)
+
+FreeClaw Desktop shows Compact and Status buttons in the header of any chat with a paired agent.
+
+- New client message `{ type: "command", id, sessionKey, command: "compact" | "status" }`, accepted only for a session
+  in the device's scope (section 3). Answer `{ type: "command-result", id, sessionKey, ok, text, status? }`.
+- `compact`: runs the same code path as the `/compact` chat command for that session (the model summarises; the
+  session continues), as if the paired human sent it, without posting anything to the Signal chat. Refused while a
+  run of that session is in progress ("busy, try again when it finishes"). The result text is the same short line
+  `/compact` replies with.
+- `status`: returns the same data as `/status` for that session (model and alias, context used / limit, session key,
+  last run, run in progress, collaboration state) as `status` (structured) and `text` (one plain block).
+- Audit: one log line per command (device, session, command, ok).
+- Tests: in-scope compact and status; out-of-scope refused; compact during a run refused; nothing posted to Signal.
+
+## 9. Link previews on agent replies (operator, 8 Dec 2026)
+
+Signal link previews are built by the sender; agent replies with links arrive with no card today.
+
+- When a Signal reply contains an http(s) URL, the Signal channel fetches the page head itself (title, description,
+  og:image; 5 s, 2 MB, no cookies, no private/loopback/WireGuard targets, http(s) only), and sends the message with
+  signal-cli's `--preview-url`, `--preview-title`, `--preview-description`, `--preview-image` (image downloaded to a
+  temp file, removed after send). First URL only. Any failure sends the message without a preview, never blocks it.
+- Config `channels.signal.linkPreviews` (default true).
+- Tests: preview fields passed for a public URL (fake fetch); private address refused; fetch timeout sends without a
+  preview; off switch.

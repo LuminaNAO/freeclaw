@@ -69,6 +69,7 @@ App to gateway:
 | `{ type: "subscribe", sessions: [<key>...] \| "all-mine" }` | after `paired` or `ready`; may be sent again to replace the subscription                                        |
 | `{ type: "ping" }`                                          | any time; answered with `{ type: "pong" }`                                                                      |
 | `{ type: "upload", sessionKey, name, mime, size, data }`    | after `paired` or `ready`; a file for a session in scope (see Agent canvas)                                     |
+| `{ type: "command", id, sessionKey, command }`              | after `paired` or `ready`; `command` is `"compact"` or `"status"` for a session in scope (see Commands)         |
 
 Gateway to app: `paired { agent, signalId, deviceId, sessionToken }`, `challenge { nonce }`,
 `ready { agent, signalId, deviceId, v, sessionToken }`, `subscribed { mode, sessions, refused }`, then the
@@ -200,6 +201,24 @@ Event: `desk { sessionKey, op: "open" | "close", url, reason, certSha256, at }` 
 normalized link, or null on a close without one; `reason` null when not given; `certSha256` the
 desk certificate's SHA-256 in lowercase hex without colons for an https link, null for http; `at`
 in Unix milliseconds), sent only to the subscribed devices that may see that session.
+
+## Commands
+
+FreeClaw Desktop's Compact and Status buttons send `{ type: "command", id, sessionKey, command }`.
+The gateway answers `{ type: "command-result", id, sessionKey, ok, text, status? }` to that device
+only, and posts nothing to the Signal chat.
+
+- The session must be in the device's scope (its person's DM, or a group whose roster includes
+  them). Anything else answers `ok: false` and runs nothing.
+- `compact` runs the `/compact` path for that session as if the paired person sent it: the model
+  summarises and the session continues. `text` is the line `/compact` replies with. While a run of
+  that session is in progress it answers `ok: false`, `"busy, try again when it finishes"`.
+- `status` returns the `/status` card as `text` (plus "Run in progress" and "Collaboration" lines),
+  and `status`: `{ sessionKey, model, modelAlias, thinking, contextUsed, contextLimit, compactions,
+queueDepth, lastRunAt, runInProgress, collaboration }` (`lastRunAt` is the session's last activity
+  in Unix milliseconds, or null).
+- A message without an `id` closes with `invalid-command`. Each command writes one log line:
+  `desktop link: command device=<id prefix> session=<key> command=<name> ok=<bool>`.
 
 ## Devices
 

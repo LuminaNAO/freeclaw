@@ -1,4 +1,5 @@
 import type { DesktopCanvasItem } from "./canvas.js";
+import type { DesktopCommandStatus } from "./commands.js";
 
 /**
  * docs/design/desktop-link.md §2, §4 and §6: the plain-JSON messages on `/desktop`.
@@ -110,6 +111,19 @@ export type DesktopDeskMessage = {
   at: number;
 };
 
+/**
+ * §8: the answer to a client `{ type: "command", id, sessionKey, command }`. `status` is set for
+ * a successful `status` command only.
+ */
+export type DesktopCommandResultMessage = {
+  type: "command-result";
+  id: string;
+  sessionKey: string;
+  ok: boolean;
+  text: string;
+  status?: DesktopCommandStatus;
+};
+
 export type DesktopServerMessage =
   | { type: "paired"; agent: string; signalId: string; deviceId: string; sessionToken: string }
   | { type: "challenge"; nonce: string }
@@ -131,6 +145,7 @@ export type DesktopServerMessage =
   | DesktopDeliveredMessage
   | DesktopCanvasMessage
   | DesktopDeskMessage
+  | DesktopCommandResultMessage
   | {
       type: "uploaded";
       sessionKey: string;

@@ -17,6 +17,12 @@ import { rawDataToString } from "../../infra/ws.js";
 import { resolveAssistantIdentity } from "../assistant-identity.js";
 import { createDesktopBlobStore, type DesktopBlobStore, isDesktopBlobId } from "./blobs.js";
 import type { DesktopCanvasItem } from "./canvas.js";
+import {
+  type DesktopCommandRunner,
+  type DesktopCommandStatus,
+  isDesktopCommand,
+  runDesktopCommand,
+} from "./commands.js";
 import { normalizeCertSha256 } from "./desk.js";
 import { createDesktopLinkHub, type DesktopLinkHub, type DesktopSubscriber } from "./hub.js";
 import {
@@ -57,6 +63,7 @@ const BLOB_ROUTE_PREFIX = `${DESKTOP_LINK_PATH}/blob/`;
 const BLOB_NONCE_TTL_MS = 60_000;
 const MAX_BLOB_NONCES = 1024;
 const BLOB_SWEEP_MS = 60 * 60_000;
+const MAX_COMMAND_ID_CHARS = 128;
 
 export type DesktopLinkServer = {
   port: number;
@@ -119,6 +126,8 @@ export type StartDesktopLinkParams = {
   maxUploadBytes?: number;
   /** Session store override for upload transcript records (tests). */
   sessionStorePath?: string;
+  /** §8: runs a desktop command (tests inject a fake); defaults to the chat commands' paths. */
+  runCommand?: DesktopCommandRunner;
 };
 
 /** §1: true only when a listening socket is bound to one explicit address (never a wildcard). */
@@ -192,6 +201,7 @@ export async function startDesktopLinkServer(
   const blobs = params.blobs ?? createDesktopBlobStore();
   const maxUploadBytes = params.maxUploadBytes ?? DESKTOP_UPLOAD_MAX_BYTES;
   const uploadFrameLimit = desktopUploadFrameLimit(maxUploadBytes);
+  const runCommand = params.runCommand ?? runDesktopCommand;
   // §6: a connection's session token, valid while that connection is open and authenticated.
   // Keyed by sha256 of the token so a lookup never compares secrets directly.
   const sessionTokens = new Map<string, { deviceId: string }>();
@@ -361,6 +371,58 @@ export async function startDesktopLinkServer(
       return { sub, sessionToken };
     };
 
+    /** §8: a Compact or Status button; only for a session in this device's scope (§3). */
+    const handleCommand = async (sub: DesktopSubscriber, msg: Record<string, unknown>) => {
+      const id =
+        typeof msg.id === "string" || typeof msg.id === "number" ? String(msg.id).trim() : "";
+      const sessionKey =
+        typeof msg.sessionKey === "string" ? msg.sessionKey.trim().toLowerCase() : "";
+      if (!id || id.length > MAX_COMMAND_ID_CHARS) {
+        fail(ws, "invalid-command", "a command needs an id");
+        return;
+      }
+      const command = msg.command;
+      const answer = (ok: boolean, text: string, status?: DesktopCommandStatus) => {
+        // Audit (§8): one line per command. The command is logged only when it is a known one.
+        log?.info(
+          `desktop link: command device=${sub.deviceId.slice(0, 12)} session=${sessionKey || "-"} command=${isDesktopCommand(command) ? command : "invalid"} ok=${ok}`,
+        );
+        send(ws, {
+          type: "command-result",
+          id,
+          sessionKey,
+          ok,
+          text,
+          ...(status ? { status } : {}),
+        });
+      };
+      if (!isDesktopCommand(command)) {
+        answer(false, 'unknown command (use "compact" or "status")');
+        return;
+      }
+      await rosters.refreshIfStale();
+      if (
+        !sessionKey ||
+        !parseDesktopSessionTarget(sessionKey) ||
+        !hub.isAllowed(sub, sessionKey)
+      ) {
+        answer(false, "that chat is not one this device may see");
+        return;
+      }
+      let result: Awaited<ReturnType<DesktopCommandRunner>>;
+      try {
+        result = await runCommand({ sessionKey, command, signalId: sub.signalId });
+      } catch (err) {
+        log?.warn(`desktop link: ${command} from a device failed: ${String(err)}`);
+        answer(false, `${command} failed`);
+        return;
+      }
+      answer(result.ok, result.text, result.status);
+      if (command === "compact" && result.ok) {
+        hub.statusChanged(sessionKey);
+      }
+    };
+
     const handle = async (msg: Record<string, unknown>) => {
       const type = msg.type;
       if (state.phase === "new" && type === "pair") {
@@ -484,6 +546,10 @@ export async function startDesktopLinkServer(
           }
           throw err;
         }
+        return;
+      }
+      if (state.phase === "ready" && type === "command") {
+        await handleCommand(state.sub, msg);
         return;
       }
       if (type === "ping") {
