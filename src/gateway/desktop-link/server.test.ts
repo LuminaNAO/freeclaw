@@ -595,6 +595,52 @@ describe("desktop link listener (desktop-link §5)", () => {
     }
   });
 
+  it("every collaboration stop pushes on: false, even when the last status sent was already off (collaboration-mode §4)", async () => {
+    const manager = createCollaborationManager({
+      runAgent: async () => {},
+      subscribeAgentEvents: () => () => {},
+      snapshotDesk: async () => ({ fingerprint: "f", text: "t", textHash: "t", screenHash: "s" }),
+    });
+    setCollaborationManagerForTest(manager);
+    try {
+      await start();
+      const { c } = await pairDevice(A);
+      await subscribe(c, [A_DM]);
+      await c.waitFor((m) => m.type === "status");
+      const offCount = () =>
+        c.ofType("status").filter((m) => (m.collaboration as { on?: boolean })?.on === false)
+          .length;
+      // A watch that turns on and off before any status went out: the "on" may be skipped
+      // as unchanged, the "off" never is.
+      await manager.on({ sessionKey: A_DM, source: { kind: "desk" } });
+      await manager.on({ sessionKey: A_DM, source: { kind: "desk", desk: "other" } });
+      const before = offCount();
+      manager.off(A_DM);
+      await c.waitFor(() => offCount() >= before + 1);
+      // A stop when the app already shows off is still pushed (the app may have missed one).
+      await manager.on({ sessionKey: A_DM, source: { kind: "desk" } });
+      await c.waitFor(
+        (m) => m.type === "status" && (m.collaboration as { on?: boolean })?.on === true,
+      );
+      const beforeShutdown = offCount();
+      manager.stopAll();
+      await c.waitFor(() => offCount() >= beforeShutdown + 1);
+      // "replaced" pushes off too (then the new watch's on).
+      await manager.on({ sessionKey: A_DM, source: { kind: "desk" } });
+      const beforeReplace = offCount();
+      await manager.on({ sessionKey: A_DM, source: { kind: "desk", desk: "b" } });
+      await c.waitFor(() => offCount() >= beforeReplace + 1);
+      const last = c.ofType("status").at(-1);
+      expect(last?.collaboration).toEqual({
+        on: true,
+        source: { kind: "desk", desk: "b" },
+        since: expect.any(Number),
+      });
+    } finally {
+      setCollaborationManagerForTest(null);
+    }
+  });
+
   it("tool results are the complete raw values from the tool handler (not the 8000-char cut)", async () => {
     await start();
     const { c } = await pairDevice(A);

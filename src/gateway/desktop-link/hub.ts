@@ -391,9 +391,13 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
         sendStatus(key, { onlyOnChange: true });
       }
     },
-    /** Send one session's status now if it changed (collaboration on/off). */
-    statusChanged(sessionKey: string) {
-      sendStatus(sessionKey, { onlyOnChange: true });
+    /**
+     * Send one session's status now (collaboration on/off). collaboration-mode §4: every stop is
+     * pushed even when the last status sent already looked the same, so the app always clears
+     * its chip; a start is sent when it changed.
+     */
+    statusChanged(sessionKey: string, opts?: { force?: boolean }) {
+      sendStatus(sessionKey, { onlyOnChange: opts?.force !== true });
     },
     /** Test/inspection: runs currently tracked. */
     trackedRuns: () => runs.size,

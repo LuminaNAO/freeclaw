@@ -3,6 +3,7 @@ import { getChannelPlugin, normalizeChannelId } from "../../channels/plugins/ind
 import { createOutboundSendDeps, type CliDeps } from "../../cli/outbound-send-deps.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { emitDesktopDelivery } from "../../infra/desktop-delivery-events.js";
 import {
   resolveAgentDeliveryPlan,
   resolveAgentOutboundTarget,
@@ -222,7 +223,7 @@ export async function deliverAgentCommandResult(params: {
   }
   if (deliver && deliveryChannel && !isInternalMessageChannel(deliveryChannel)) {
     if (deliveryTarget) {
-      await deliverOutboundPayloads({
+      const results = await deliverOutboundPayloads({
         cfg,
         channel: deliveryChannel,
         to: deliveryTarget,
@@ -236,8 +237,42 @@ export async function deliverAgentCommandResult(params: {
         onPayload: logPayload,
         deps: createOutboundSendDeps(deps),
       });
+      reportDesktopDelivery({
+        runId: opts.runId,
+        sessionKey: effectiveSessionKey,
+        channel: deliveryChannel,
+        results,
+      });
     }
   }
 
   return { payloads: normalizedPayloads, meta: result.meta };
+}
+
+/**
+ * collaboration-mode §5 / desktop-link §4 `delivered`: runs started through the agent command
+ * (collaboration wakes, `agent` RPC with deliver) report the Signal timestamp of each message
+ * they sent, as the Signal reply path does. Observation only: delivery is unchanged.
+ */
+function reportDesktopDelivery(params: {
+  runId?: string;
+  sessionKey?: string;
+  channel: string;
+  results: ReadonlyArray<{ channel: string; messageId?: string }> | undefined;
+}) {
+  const runId = params.runId?.trim();
+  const sessionKey = params.sessionKey?.trim();
+  if (!runId || !sessionKey || params.channel !== "signal" || !Array.isArray(params.results)) {
+    return;
+  }
+  for (const result of params.results) {
+    if (result?.channel === "signal" && /^\d+$/.test(result.messageId ?? "")) {
+      emitDesktopDelivery({
+        runId,
+        sessionKey,
+        channel: "signal",
+        messageTimestamp: Number(result.messageId),
+      });
+    }
+  }
 }

@@ -526,8 +526,9 @@ export async function startDesktopLinkServer(
   const offDelivery = onDesktopDelivery((evt) => hub.handleDelivery(evt));
   const offRawTool = onRawToolPayload((payload) => hub.handleRawTool(payload));
   // collaboration-mode §1: the status carries the collaboration watch; push it when it changes.
-  const offCollaboration = onCollaborationStatusChange((sessionKey) =>
-    hub.statusChanged(sessionKey),
+  // §4: every stop is pushed (force), so the chip never outlives the watch.
+  const offCollaboration = onCollaborationStatusChange((sessionKey, change) =>
+    hub.statusChanged(sessionKey, { force: !change.on }),
   );
   // Keep rosters fresh while devices are connected (fail closed when they go stale).
   const rosterTimer = setInterval(() => {

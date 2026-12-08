@@ -40,3 +40,35 @@ Live: `desktop_canvas { path: "demo/email-draft.md" }` returned "file not found"
 agent workspace; `demo/report.pdf` and `demo/claw.png` worked the same day. Find the root cause (path resolution,
 the run's workspace vs the process cwd, text-kind handling, a stat before the file was flushed, etc.), fix it, and add
 a regression test that reproduces it. Write the root cause in the commit message.
+
+## 4. Collaboration watcher never woke for Signal sessions (operator, 8 Dec 2026)
+
+Found live: a watch on a Signal group session turned on at 23:32 and then, for 10 hours, never woke on the operator's
+desk edits and never switched itself off; the app chip stayed. Root cause (read of `src/collaboration/manager.ts`):
+the watcher learns that a run ended from lifecycle `end`/`error` agent events, keyed by session. For channel (Signal)
+runs those events carry no `sessionKey` (`emitAgentEvent` only fills it when the run is control-UI visible), and the
+gateway's chat listener clears the run context on `end` before the collaboration listener can look it up. So the
+run that turned collaboration on never counts as ended, `isBusy()` stays true, and both waking and idle-off are
+blocked for good. The tests passed because their fake event source always put a session key on every event.
+
+- **Fix:** the manager keeps its own `runId -> sessionKey` map, filled from the `collaborate` tool call (it knows its
+  session and run), from lifecycle `start` events and from tool events, and uses it for `end`/`error` (and drops the
+  entry). It never depends on the run context or on the event's `sessionKey` being present. A run seen as active for
+  longer than 30 minutes with no event is treated as ended (safety net), with a warning in the log.
+- **Status push:** every stop (idle, off, replaced, cost guard, shutdown) pushes `collaboration: { on: false }` to the
+  desktop link, so the app clears its chip.
+- **Logging:** one info line per wake and per stop (exists); add one debug line per check result (changed /
+  unchanged / busy) behind the collaboration log level, and one warn when a check is skipped as busy for more than
+  5 minutes.
+- **Tests:** a real-gateway test that runs a real Signal-channel turn (fake signal-cli, real event bus, real
+  server-chat listener registered first, `isControlUiVisible: false`) which calls `collaborate on`, then changes the
+  source: the watcher wakes once after the run ended; then no change for `idleOffMin` (shortened) switches it off and
+  pushes `on: false`. Unit test: `end` event without `sessionKey` and with the run context already cleared still ends
+  the run.
+
+## 5. Streaming to the desktop
+
+The desktop link already forwards `assistant` text deltas. Confirm they are sent for Signal-channel runs (not only
+control-UI runs), with `runId` and the session key, in order, and that the final run report carries the delivered
+Signal message id (run_links). Fix any gap; test with a Signal-channel turn that the desktop receives the deltas and
+the final message id. Signal delivery itself is unchanged (final message only).
