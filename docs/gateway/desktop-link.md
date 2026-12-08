@@ -166,8 +166,14 @@ the next message. Answers: `uploaded { sessionKey, name, mime, size, sha256 }` o
 
 The `desktop_desk` tool (offered where `desktop_canvas` is) shows the agent's
 agentdesk web viewer next to the chat:
-`{ action: "show" | "close", url?, reason? }`. The agent calls `show` with the link
-`agentdesk open` printed, and `close` after `agentdesk close`.
+`{ action: "show" | "close", url?, reason?, certSha256? }`. The agent calls `show` with the https
+link `agentdesk open` printed, and `close` after `agentdesk close`.
+
+- agentdesk serves its web viewer over https with a self-signed certificate per user. FreeClaw
+  Desktop pins that certificate, so an https link is sent only together with its SHA-256
+  fingerprint. `certSha256` (hex, colons allowed) is optional: when it is left out the tool reads
+  it from `agentdesk status --json` (the desk whose `web` equals the link). An https link with no
+  fingerprint found, or a malformed one, is refused with reason `cert` and nothing is sent.
 
 - The link must be `http` or `https`, its host an IP literal equal to `desktopLink.bind` or an
   entry of `desktopLink.deskHosts`, and its port an agentdesk web port: in the block
@@ -190,9 +196,10 @@ agentdesk web viewer next to the chat:
 }
 ```
 
-Event: `desk { sessionKey, op: "open" | "close", url, reason, at }` (`url` is the normalized link,
-or null on a close without one; `reason` null when not given; `at` in Unix milliseconds), sent
-only to the subscribed devices that may see that session.
+Event: `desk { sessionKey, op: "open" | "close", url, reason, certSha256, at }` (`url` is the
+normalized link, or null on a close without one; `reason` null when not given; `certSha256` the
+desk certificate's SHA-256 in lowercase hex without colons for an https link, null for http; `at`
+in Unix milliseconds), sent only to the subscribed devices that may see that session.
 
 ## Devices
 
