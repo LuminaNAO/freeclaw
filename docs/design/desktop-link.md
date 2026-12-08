@@ -176,3 +176,19 @@ Signal link previews are built by the sender; agent replies with links arrive wi
 - Config `channels.signal.linkPreviews` (default true).
 - Tests: preview fields passed for a public URL (fake fetch); private address refused; fetch timeout sends without a
   preview; off switch.
+
+## 10. Every chat in scope is announced at subscribe (operator, 8 Dec 2026)
+
+FreeClaw Desktop should light up all of a human's chats with an agent as soon as they pair, not only chats where the
+agent has run since. Today `subscribed.sessions` lists only sessions that already exist on the gateway.
+
+- `subscribed` gains `scope: [{ sessionKey, kind: "dm" | "group", groupId?: string, status?: <status message body> }]`:
+  the human's DM session key with this agent, and one entry per Signal group whose roster (the section 3 roster check,
+  `listGroups`, 5 min cache) contains both the human and the agent's own Signal account. The session key for a group
+  is the key the gateway would use for that group (`agent:<agentId>:signal:group:<group id, normalised>`), whether or
+  not the session exists yet. `status` is included when the session exists (same body as the `status` event).
+- `sessions` (existing field) stays as it is for compatibility.
+- A device's live scope follows roster changes: when a group enters or leaves scope, the gateway sends a fresh
+  `subscribed` with the new `scope` (at most once a minute).
+- Tests: DM + two shared groups (one with no session) listed with correct keys and kinds; a group without the agent
+  excluded; a group without the human excluded; status present only for existing sessions; roster change resends.

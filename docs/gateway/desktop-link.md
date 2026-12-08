@@ -72,7 +72,7 @@ App to gateway:
 | `{ type: "command", id, sessionKey, command }`              | after `paired` or `ready`; `command` is `"compact"` or `"status"` for a session in scope (see Commands)         |
 
 Gateway to app: `paired { agent, signalId, deviceId, sessionToken }`, `challenge { nonce }`,
-`ready { agent, signalId, deviceId, v, sessionToken }`, `subscribed { mode, sessions, refused }`, then the
+`ready { agent, signalId, deviceId, v, sessionToken }`, `subscribed { mode, sessions, refused, scope }`, then the
 stream: `run`, `assistant`, `tool`, `status`, `delivered` (shapes in the design, section 4; each
 stream message also carries `sessionKey`, and `tool` carries `toolCallId`). `revoked` is sent
 before a revoked device is closed.
@@ -107,6 +107,25 @@ A device belongs to one Signal id. It sees that person's Signal DM session
 It never sees other DMs, `main`, cron/hook runs (even when they target the person's DM),
 heartbeats, sub-agents, ACP, swarms or threads. Subscribing to a key outside scope puts it in
 `refused`.
+
+### Every chat in scope at subscribe
+
+`subscribed.scope` lists every chat the human shares with the agent, whether or not the agent has
+run there yet: `[{ sessionKey, kind: "dm" | "group", groupId?, status? }]`.
+
+- Their DM with this agent, under the session key Signal routing gives it
+  (`agent:<id>:signal:direct:<their id>`).
+- One entry per Signal group whose roster (the same `listGroups` data, cached 5 minutes) holds both
+  the human and the agent's own Signal account, keyed `agent:<id>:signal:group:<group id,
+lowercased>`. `groupId` is the id as signal-cli lists it. The agent's account counts as in a group
+  when signal-cli lists it as a member (`isMember: true`) or the roster contains the account's
+  `accountUuid` or `account` number.
+- `status` (the `status` message body) is present only when the session already exists.
+- `sessions` keeps its earlier meaning (the accepted keys of a list subscription).
+
+When a roster load moves a group into or out of a connection's scope (or the roster goes stale,
+which drops all groups), the gateway sends a fresh `subscribed` with the new `scope`, at most once a
+minute per connection; a change inside the minute goes out when the minute ends.
 
 ## Tool stream and redaction
 

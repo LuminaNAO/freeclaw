@@ -124,8 +124,38 @@ export type DesktopCommandResultMessage = {
   status?: DesktopCommandStatus;
 };
 
+/**
+ * §10: one chat in the device's scope, announced whether or not its session exists yet.
+ * `status` (the `status` event body) is present only when the session exists.
+ */
+export type DesktopScopeEntry = {
+  sessionKey: string;
+  kind: "dm" | "group";
+  /** The Signal group id as signal-cli lists it (groups only). */
+  groupId?: string;
+  status?: DesktopStatus;
+};
+
+/**
+ * §4 + §10: the answer to `subscribe`, sent again (at most once a minute) when a group enters or
+ * leaves the device's scope. `sessions` keeps its earlier meaning for compatibility.
+ */
+export type DesktopSubscribedMessage = {
+  type: "subscribed";
+  mode: "list" | "all-mine";
+  sessions: string[];
+  refused: string[];
+  scope: DesktopScopeEntry[];
+};
+
 export type DesktopServerMessage =
-  | { type: "paired"; agent: string; signalId: string; deviceId: string; sessionToken: string }
+  | {
+      type: "paired";
+      agent: string;
+      signalId: string;
+      deviceId: string;
+      sessionToken: string;
+    }
   | { type: "challenge"; nonce: string }
   | {
       type: "ready";
@@ -135,7 +165,7 @@ export type DesktopServerMessage =
       v: number;
       sessionToken: string;
     }
-  | { type: "subscribed"; mode: "list" | "all-mine"; sessions: string[]; refused: string[] }
+  | DesktopSubscribedMessage
   | { type: "revoked" }
   | { type: "error"; code: string; message: string }
   | DesktopRunMessage
@@ -154,4 +184,9 @@ export type DesktopServerMessage =
       size: number;
       sha256: string;
     }
-  | { type: "upload-refused"; sessionKey: string | null; code: string; message: string };
+  | {
+      type: "upload-refused";
+      sessionKey: string | null;
+      code: string;
+      message: string;
+    };
