@@ -5,7 +5,9 @@ import type { SessionEntry } from "../config/sessions.js";
 import type { RuntimeEnv } from "../runtime.js";
 
 const mocks = vi.hoisted(() => ({
-  deliverOutboundPayloads: vi.fn(async () => []),
+  deliverOutboundPayloads: vi.fn(
+    async (): Promise<Array<{ channel: string; messageId: string }>> => [],
+  ),
   getChannelPlugin: vi.fn(() => ({})),
   resolveOutboundTarget: vi.fn(() => ({ ok: true as const, to: "+15551234567" })),
 }));
@@ -30,6 +32,7 @@ vi.mock("../infra/outbound/targets.js", async () => {
 });
 
 const { deliverAgentCommandResult } = await import("./agent/delivery.js");
+const { onDesktopDelivery } = await import("../infra/desktop-delivery-events.js");
 
 describe("deliverAgentCommandResult", () => {
   function createRuntime(): RuntimeEnv {
@@ -283,5 +286,57 @@ describe("deliverAgentCommandResult", () => {
     expect(line).toContain("run=run-announce");
     expect(line).toContain("channel=webchat");
     expect(line).toContain("ANNOUNCE_SKIP");
+  });
+
+  it("reports desktop `delivered` for each Signal message of the run (collaboration-mode §5)", async () => {
+    const events: unknown[] = [];
+    const off = onDesktopDelivery((evt) => events.push(evt));
+    try {
+      mocks.deliverOutboundPayloads.mockResolvedValueOnce([
+        { channel: "signal", messageId: "1764000000001" },
+        { channel: "signal", messageId: "1764000000002" },
+      ]);
+      await runDelivery({
+        opts: {
+          message: "hello",
+          deliver: true,
+          channel: "signal",
+          to: "group:placeholder",
+          runId: "collab-run-1",
+          sessionKey: "agent:main:signal:group:placeholder",
+        },
+      });
+      expect(events).toEqual([
+        {
+          runId: "collab-run-1",
+          sessionKey: "agent:main:signal:group:placeholder",
+          channel: "signal",
+          messageTimestamp: 1_764_000_000_001,
+        },
+        {
+          runId: "collab-run-1",
+          sessionKey: "agent:main:signal:group:placeholder",
+          channel: "signal",
+          messageTimestamp: 1_764_000_000_002,
+        },
+      ]);
+      // Other channels and "unknown" ids are not reported.
+      events.length = 0;
+      mocks.deliverOutboundPayloads.mockResolvedValueOnce([
+        { channel: "whatsapp", messageId: "1764000000003" },
+      ]);
+      await runDelivery({
+        opts: { message: "hi", deliver: true, channel: "whatsapp", runId: "r", sessionKey: "k" },
+      });
+      mocks.deliverOutboundPayloads.mockResolvedValueOnce([
+        { channel: "signal", messageId: "unknown" },
+      ]);
+      await runDelivery({
+        opts: { message: "hi", deliver: true, channel: "signal", runId: "r", sessionKey: "k" },
+      });
+      expect(events).toEqual([]);
+    } finally {
+      off();
+    }
   });
 });
