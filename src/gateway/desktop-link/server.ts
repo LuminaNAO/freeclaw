@@ -17,6 +17,7 @@ import { rawDataToString } from "../../infra/ws.js";
 import { resolveAssistantIdentity } from "../assistant-identity.js";
 import { createDesktopBlobStore, type DesktopBlobStore, isDesktopBlobId } from "./blobs.js";
 import type { DesktopCanvasItem } from "./canvas.js";
+import { normalizeCertSha256 } from "./desk.js";
 import { createDesktopLinkHub, type DesktopLinkHub, type DesktopSubscriber } from "./hub.js";
 import {
   desktopBlobChallengePayload,
@@ -96,6 +97,8 @@ export type PublishDeskParams = {
   op: "open" | "close";
   url: string | null;
   reason: string | null;
+  /** §7.1: the https desk's certificate SHA-256 (normalized to lowercase hex); null for http. */
+  certSha256?: string | null;
 };
 
 export type StartDesktopLinkParams = {
@@ -634,6 +637,7 @@ export async function startDesktopLinkServer(
             op: publish.op,
             url: publish.url,
             reason: publish.reason,
+            certSha256: normalizeCertSha256(publish.certSha256),
             at: now(),
           },
           deviceIds,

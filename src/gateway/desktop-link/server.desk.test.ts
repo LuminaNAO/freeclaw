@@ -11,7 +11,12 @@ import type { DesktopStatus } from "./protocol.js";
 import { setActiveDesktopLinkServer } from "./runtime.js";
 import { startDesktopLinkServer, type DesktopLinkServer } from "./server.js";
 import { createDesktopLinkStore } from "./store.js";
-import { makeDeviceKeyPair, makeSelfSignedCert, makeTempDir } from "./test-helpers.js";
+import {
+  installFakeAgentdesk,
+  makeDeviceKeyPair,
+  makeSelfSignedCert,
+  makeTempDir,
+} from "./test-helpers.js";
 
 /** docs/design/desktop-link.md §7: the desk event, end to end through the real listener. */
 
@@ -185,6 +190,7 @@ describe("desktop link desk (desktop-link §7)", () => {
       op: "open",
       url: DESK,
       reason: "log in",
+      certSha256: null,
       at: nowMs,
     });
     expect(await desk(A_DM, { action: "close" })).toMatchObject({ status: "ok", devices: 2 });
@@ -228,6 +234,49 @@ describe("desktop link desk (desktop-link §7)", () => {
     }
     await settle();
     expect(a.desks()).toEqual([]);
+  });
+
+  it("§7.1: an https desk carries its certificate fingerprint, normalized", async () => {
+    await start();
+    const a = await device(A);
+    const https = "https://127.0.0.1:40831/";
+    const fp = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+    const restore = installFakeAgentdesk(dir, [
+      { name: "default", web: https, certSha256: fp.toUpperCase().match(/../g)!.join(":") },
+    ]);
+    try {
+      expect(await desk(A_DM, { action: "show", url: https })).toMatchObject({ status: "ok" });
+    } finally {
+      restore();
+    }
+    expect(
+      await desk(A_DM, { action: "show", url: https, certSha256: ` ${fp.toUpperCase()} ` }),
+    ).toMatchObject({ status: "ok" });
+    // Without a fingerprint (agentdesk missing from the lookup) the https link never leaves.
+    const restoreFail = installFakeAgentdesk(dir, null);
+    try {
+      expect(await desk(A_DM, { action: "show", url: https })).toMatchObject({
+        status: "refused",
+        reason: "cert",
+      });
+    } finally {
+      restoreFail();
+    }
+    // The publisher itself normalizes what it is given (lowercase hex, no colons).
+    await server!.publishDesk({
+      sessionKey: A_DM,
+      op: "open",
+      url: https,
+      reason: null,
+      certSha256: fp.toUpperCase().match(/../g)!.join(":"),
+    });
+    await settle();
+    const events = a.messages.filter((m) => m.type === "desk");
+    expect(events.map((m) => [m.url, m.certSha256])).toEqual([
+      [https, fp],
+      [https, fp],
+      [https, fp],
+    ]);
   });
 
   it("a person removed from a group stops getting its desk events within the cache window", async () => {

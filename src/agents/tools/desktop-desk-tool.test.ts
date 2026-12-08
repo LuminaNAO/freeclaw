@@ -1,6 +1,8 @@
+import fs from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { PublishDeskParams } from "../../gateway/desktop-link/server.js";
+import { installFakeAgentdesk, makeTempDir } from "../../gateway/desktop-link/test-helpers.js";
 import { DESKTOP_CANVAS_NOT_CONNECTED } from "./desktop-canvas-tool.js";
 import { createDesktopDeskTool, shouldOfferDesktopDeskTool } from "./desktop-desk-tool.js";
 
@@ -80,8 +82,14 @@ describe("desktop_desk tool (desktop-link §7)", () => {
     const closed = await run({ action: "close" });
     expect(closed).toMatchObject({ status: "ok", action: "close", url: null });
     expect(published).toEqual([
-      { sessionKey: A_DM, op: "open", url: "http://192.0.2.10:40831/", reason: "log in, please" },
-      { sessionKey: A_DM, op: "close", url: null, reason: null },
+      {
+        sessionKey: A_DM,
+        op: "open",
+        url: "http://192.0.2.10:40831/",
+        reason: "log in, please",
+        certSha256: null,
+      },
+      { sessionKey: A_DM, op: "close", url: null, reason: null, certSha256: null },
     ]);
   });
 
@@ -124,5 +132,86 @@ describe("desktop_desk tool (desktop-link §7)", () => {
 
   it("rejects an unknown action", async () => {
     await expect(makeTool().execute("call", { action: "open" })).rejects.toThrow(/action/);
+  });
+});
+
+/** docs/design/desktop-link.md §7.1: https desks carry the certificate fingerprint. */
+const HTTPS_DESK = "https://192.0.2.10:40831/";
+const FP = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+const FP_COLONS = FP.toUpperCase().match(/../g)!.join(":");
+
+async function withFakeAgentdesk<T>(status: unknown, fn: () => Promise<T>): Promise<T> {
+  const dir = makeTempDir("desk-tool-fp-");
+  const restore = installFakeAgentdesk(dir, status);
+  try {
+    return await fn();
+  } finally {
+    restore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe("desktop_desk tool https desks (desktop-link §7.1)", () => {
+  it("https show with an explicit fingerprint sends it normalized", async () => {
+    // agentdesk failing proves the explicit value is used without asking it.
+    const res = await withFakeAgentdesk(null, () =>
+      run({ action: "show", url: HTTPS_DESK, certSha256: FP_COLONS, reason: "log in" }),
+    );
+    expect(res).toMatchObject({ status: "ok", url: HTTPS_DESK, certSha256: FP });
+    expect(published).toEqual([
+      { sessionKey: A_DM, op: "open", url: HTTPS_DESK, reason: "log in", certSha256: FP },
+    ]);
+  });
+
+  it("https show without one finds it via agentdesk status --json", async () => {
+    const res = await withFakeAgentdesk(
+      [
+        { name: "other", web: "https://192.0.2.10:40833/", certSha256: "0".repeat(64) },
+        { name: "default", web: "https://192.0.2.10:40831", certSha256: FP_COLONS },
+      ],
+      () => run({ action: "show", url: HTTPS_DESK }),
+    );
+    expect(res).toMatchObject({ status: "ok", certSha256: FP });
+    expect(published).toEqual([
+      { sessionKey: A_DM, op: "open", url: HTTPS_DESK, reason: null, certSha256: FP },
+    ]);
+  });
+
+  it("https with no fingerprint found is refused with a plain reason and sends nothing", async () => {
+    for (const status of [
+      null,
+      [],
+      [{ name: "default", web: HTTPS_DESK }],
+      [{ name: "default", web: "https://192.0.2.10:40833/", certSha256: FP }],
+    ]) {
+      const res = await withFakeAgentdesk(status, () => run({ action: "show", url: HTTPS_DESK }));
+      expect(res, JSON.stringify(status)).toMatchObject({ status: "refused", reason: "cert" });
+      expect(String(res.message)).toMatch(/certificate fingerprint/);
+    }
+    // A malformed explicit fingerprint is refused too.
+    expect(
+      await run({ action: "show", url: HTTPS_DESK, certSha256: "not-a-fingerprint" }),
+    ).toMatchObject({ status: "refused", reason: "cert" });
+    expect(published).toEqual([]);
+  });
+
+  it("http is unchanged: no lookup, certSha256 null", async () => {
+    const res = await withFakeAgentdesk(null, () =>
+      run({ action: "show", url: "http://192.0.2.10:40831/", certSha256: FP }),
+    );
+    expect(res).toMatchObject({ status: "ok", certSha256: null });
+    expect(published).toEqual([
+      {
+        sessionKey: A_DM,
+        op: "open",
+        url: "http://192.0.2.10:40831/",
+        reason: null,
+        certSha256: null,
+      },
+    ]);
+  });
+
+  it("the description says the link is https", () => {
+    expect(makeTool().description).toMatch(/https web viewer/);
   });
 });
