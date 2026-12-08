@@ -28,6 +28,12 @@ import { capText, COLLABORATION_DIFF_MAX_CHARS, compactTextDiff } from "./text-d
  * agent's own edit and only moves the baseline ("the baseline is refreshed at the end of each of
  * its runs"). Any other change is the human's. A human change seen during a run never wakes the
  * session then; it is coalesced into one wake after the run.
+ *
+ * §4 (8 Dec): which runs are in progress is the manager's own `runId -> session` map, filled from
+ * the `collaborate` call, lifecycle `start` and tool events, and used alone for `end`/`error`.
+ * Channel (Signal) runs carry no `sessionKey` on their events, and the gateway's chat listener
+ * clears the run context at `end` before this listener runs, so neither may be needed to end a
+ * run. A run with no event for 30 minutes counts as ended (safety net, with a warning).
  */
 
 export const COLLABORATION_SETTLE_MS = 1500;
@@ -43,6 +49,12 @@ export const COLLABORATION_WAKE_PREFIX = "[collaboration]";
 export const COLLABORATION_PAUSED_NOTICE =
   "Collaboration mode paused: more than 120 changes in the last hour. Ask me to turn it on again when you want.";
 const HOUR_MS = 60 * 60 * 1000;
+/** §4 safety net: a run with no event for this long is treated as ended. */
+export const COLLABORATION_STALE_RUN_MS = 30 * 60 * 1000;
+/** §4 logging: one warning when checks have been skipped as busy for this long. */
+export const COLLABORATION_BUSY_WARN_MS = 5 * 60 * 1000;
+/** Bound on runs tracked at once (oldest dropped first; the safety net covers the rest). */
+const MAX_TRACKED_RUNS = 4096;
 const KEEP_SCREENSHOTS = 5;
 export const COLLABORATION_SCREENSHOT_DIR = path.join(".collaboration", "screens");
 
@@ -74,10 +86,19 @@ export type CollaborationDeps = {
   notify?: (sessionKey: string, text: string) => Promise<void>;
   /** Desk snapshot (tests inject a fake; default runs `agentdesk snapshot`). */
   snapshotDesk?: typeof snapshotDesk;
-  /** Called when a session's collaboration status changes (desktop link). */
-  onStatusChange?: (sessionKey: string) => void;
+  /**
+   * Called when a session's collaboration status changes (desktop link). Every stop reports
+   * `{ on: false, reason }` (§4: the app clears its chip).
+   */
+  onStatusChange?: (sessionKey: string, change: CollaborationStatusChange) => void;
   /** Subscribe to agent events (default: the process-wide agent event bus). */
   subscribeAgentEvents?: (listener: (evt: AgentEventPayload) => void) => () => void;
+};
+
+export type CollaborationStatusChange = {
+  on: boolean;
+  /** Why it stopped: idle | off | replaced | cost-guard | shutdown. */
+  reason?: string;
 };
 
 export type CollaborationOnParams = {
@@ -117,6 +138,12 @@ type Watch = {
   stopped: boolean;
   /** A wake run started by us and not finished yet. */
   wakeInFlight: boolean;
+  wakeRunId?: string;
+  /** Last sign of life of the wake run (its start or any of its events). */
+  wakeLastSeenAt: number;
+  /** Since when checks have found the session busy (null when not busy). */
+  busySince: number | null;
+  busyWarned: boolean;
   lastError?: string;
 };
 
@@ -177,6 +204,11 @@ export function buildCollaborationWakeText(params: {
 export function createCollaborationManager(deps: CollaborationDeps = {}) {
   const now = deps.now ?? (() => Date.now());
   const watches = new Map<string, Watch>();
+  /**
+   * §4: runId -> { session, last event }: the manager's own record of runs in progress. Never
+   * rebuilt from the run context or an event's `sessionKey` once a run is known.
+   */
+  const runSessions = new Map<string, { key: string; lastEventAt: number }>();
   /** sessionKey -> run ids in progress. */
   const activeRuns = new Map<string, Set<string>>();
   /** sessionKey -> tool calls in flight. */
@@ -185,17 +217,84 @@ export function createCollaborationManager(deps: CollaborationDeps = {}) {
   const toolEpochs = new Map<string, number>();
   let unsubscribe: (() => void) | null = null;
 
-  const statusChanged = (sessionKey: string) => {
+  const statusChanged = (sessionKey: string, change: CollaborationStatusChange) => {
     try {
-      (deps.onStatusChange ?? emitCollaborationStatusChange)(sessionKey);
+      (deps.onStatusChange ?? emitCollaborationStatusChange)(sessionKey, change);
     } catch {
       /* status listeners never affect the watcher */
     }
   };
 
+  /** Record that `runId` of session `key` is in progress (or still alive). */
+  const trackRun = (key: string, runId: string) => {
+    const known = runSessions.get(runId);
+    if (known) {
+      known.lastEventAt = now();
+      return;
+    }
+    if (runSessions.size >= MAX_TRACKED_RUNS) {
+      const oldest = runSessions.keys().next().value;
+      if (oldest !== undefined) {
+        forgetRun(oldest);
+      }
+    }
+    runSessions.set(runId, { key, lastEventAt: now() });
+    const set = activeRuns.get(key) ?? new Set<string>();
+    set.add(runId);
+    activeRuns.set(key, set);
+  };
+
+  const forgetRun = (runId: string): string | undefined => {
+    const known = runSessions.get(runId);
+    runSessions.delete(runId);
+    if (!known) {
+      return undefined;
+    }
+    const set = activeRuns.get(known.key);
+    set?.delete(runId);
+    if (set && set.size === 0) {
+      activeRuns.delete(known.key);
+    }
+    return known.key;
+  };
+
+  /** §4 safety net: runs of `w`'s session (and its wake run) silent for 30 minutes are over. */
+  const sweepStaleRuns = (w: Watch) => {
+    const key = normalizeKey(w.sessionKey);
+    const at = now();
+    for (const runId of Array.from(activeRuns.get(key) ?? [])) {
+      const known = runSessions.get(runId);
+      if (known && at - known.lastEventAt > COLLABORATION_STALE_RUN_MS) {
+        log.warn(
+          `collaboration ${w.sessionKey}: run ${runId} had no event for ${Math.round((at - known.lastEventAt) / 60_000)} min; treating it as ended`,
+        );
+        forgetRun(runId);
+        releaseTools(key, runId);
+      }
+    }
+    if (w.wakeInFlight && at - w.wakeLastSeenAt > COLLABORATION_STALE_RUN_MS) {
+      log.warn(
+        `collaboration ${w.sessionKey}: wake run ${w.wakeRunId ?? "?"} had no event for ${Math.round((at - w.wakeLastSeenAt) / 60_000)} min; treating it as ended`,
+      );
+      w.wakeInFlight = false;
+      w.wakeRunId = undefined;
+    }
+  };
+
+  const releaseTools = (key: string, runId: string) => {
+    const tools = toolsInFlight.get(key);
+    if (tools) {
+      for (const callKey of tools) {
+        if (callKey.startsWith(`${runId}:`)) {
+          tools.delete(callKey);
+        }
+      }
+    }
+  };
+
   const isRunActive = (key: string) => (activeRuns.get(key)?.size ?? 0) > 0;
   const isToolActive = (key: string) => (toolsInFlight.get(key)?.size ?? 0) > 0;
-  const isBusy = (w: Watch) => w.wakeInFlight || isRunActive(w.sessionKey);
+  const isBusy = (w: Watch) => w.wakeInFlight || isRunActive(normalizeKey(w.sessionKey));
 
   const enqueue = (w: Watch, task: () => Promise<void>) => {
     w.chain = w.chain
@@ -284,7 +383,13 @@ export function createCollaborationManager(deps: CollaborationDeps = {}) {
         attribution = "agent";
       }
       w.lastError = undefined;
+      const changed = snap.fingerprint !== w.latest.fingerprint;
       observe(w, snap, attribution);
+      if (kind === "poll") {
+        sweepStaleRuns(w);
+      }
+      const busy = isBusy(w);
+      noteCheckResult(w, kind, changed, attribution, busy);
       if (
         kind === "poll" &&
         !w.pendingHuman &&
@@ -299,6 +404,39 @@ export function createCollaborationManager(deps: CollaborationDeps = {}) {
       }
       await maybeWake(w);
     });
+
+  /** §4 logging: one debug line per check result; one warn when busy for 5 minutes. */
+  const noteCheckResult = (
+    w: Watch,
+    kind: string,
+    changed: boolean,
+    attribution: Attribution,
+    busy: boolean,
+  ) => {
+    const result = busy ? "busy" : changed ? "changed" : "unchanged";
+    if (log.isEnabled("debug")) {
+      log.debug(
+        `collaboration check: sessionKey=${w.sessionKey} kind=${kind} result=${result}` +
+          (changed ? ` by=${attribution}` : "") +
+          (w.pendingHuman ? " pending=human" : ""),
+      );
+    }
+    if (!busy) {
+      w.busySince = null;
+      w.busyWarned = false;
+      return;
+    }
+    w.busySince ??= now();
+    if (!w.busyWarned && now() - w.busySince >= COLLABORATION_BUSY_WARN_MS) {
+      w.busyWarned = true;
+      const key = normalizeKey(w.sessionKey);
+      const runs = Array.from(activeRuns.get(key) ?? []);
+      log.warn(
+        `collaboration ${w.sessionKey}: checks skipped as busy for ${Math.round((now() - w.busySince) / 60_000)} min` +
+          ` (runs=${runs.join(",") || "none"}${w.wakeInFlight ? ` wake=${w.wakeRunId ?? "?"}` : ""})`,
+      );
+    }
+  };
 
   const screenshotPath = async (w: Watch): Promise<string | undefined> => {
     if (!w.workspaceDir) {
@@ -389,13 +527,20 @@ export function createCollaborationManager(deps: CollaborationDeps = {}) {
     w.wakes.push(at);
     w.wakeInFlight = true;
     const runId = `collab-${crypto.randomUUID()}`;
+    w.wakeRunId = runId;
+    w.wakeLastSeenAt = now();
     log.info(`collaboration wake: sessionKey=${w.sessionKey} runId=${runId} source=${w.label}`);
     const run = deps.runAgent ?? defaultRunAgent;
     // Not awaited inside the chain: the run's own tool events need the chain to snapshot.
     void run({ sessionKey: w.sessionKey, text, runId })
       .catch((err) => log.warn(`collaboration ${w.sessionKey}: wake run failed: ${String(err)}`))
       .finally(() => {
+        if (w.wakeRunId !== runId) {
+          // The safety net already ended it and a newer wake is in flight.
+          return;
+        }
         w.wakeInFlight = false;
+        w.wakeRunId = undefined;
         if (!w.stopped && watches.get(normalizeKey(w.sessionKey)) === w) {
           // The wake run is over: its edits are its own; then anything the human did meanwhile.
           void check(w, "run-end");
@@ -418,33 +563,59 @@ export function createCollaborationManager(deps: CollaborationDeps = {}) {
       watches.delete(key);
     }
     log.info(`collaboration off: sessionKey=${w.sessionKey} reason=${reason}`);
-    statusChanged(w.sessionKey);
+    // §4: every stop pushes { on: false } (a replaced watch is followed by the new one's on).
+    statusChanged(w.sessionKey, { on: false, reason });
     if (watches.size === 0 && unsubscribe) {
       unsubscribe();
       unsubscribe = null;
+      runSessions.clear();
       activeRuns.clear();
       toolsInFlight.clear();
       toolEpochs.clear();
     }
   };
 
-  const handleAgentEvent = (evt: AgentEventPayload) => {
-    const raw = getAgentRunContext(evt.runId)?.sessionKey ?? evt.sessionKey;
-    if (!raw) {
-      return;
+  /**
+   * The session of an event's run: our own map first (§4); only a run we do not know yet is
+   * looked up in the run context or the event (both may be missing for channel runs).
+   */
+  const sessionOfRun = (evt: AgentEventPayload): string | undefined => {
+    const known = runSessions.get(evt.runId);
+    if (known) {
+      return known.key;
     }
-    const key = normalizeKey(raw);
+    const raw = getAgentRunContext(evt.runId)?.sessionKey ?? evt.sessionKey;
+    return raw?.trim() ? normalizeKey(raw) : undefined;
+  };
+
+  const handleAgentEvent = (evt: AgentEventPayload) => {
     const data = evt.data ?? {};
-    if (evt.stream === "lifecycle") {
-      const phase = data.phase;
-      if (phase === "start") {
-        const set = activeRuns.get(key) ?? new Set<string>();
-        set.add(evt.runId);
-        activeRuns.set(key, set);
-      } else if (phase === "end" || phase === "error") {
+    const phase = evt.stream === "lifecycle" ? data.phase : undefined;
+    if (phase === "end" || phase === "error") {
+      // Only our own map: the run context is gone by now and the event may carry no session.
+      const key = forgetRun(evt.runId);
+      if (key) {
         noteRunEnded(key, evt.runId);
       }
+      noteWakeEvent(evt.runId);
       return;
+    }
+    noteWakeEvent(evt.runId);
+    const key = sessionOfRun(evt);
+    if (!key) {
+      return;
+    }
+    if (evt.stream === "lifecycle") {
+      if (phase === "start") {
+        trackRun(key, evt.runId);
+      }
+      return;
+    }
+    if (evt.stream === "tool") {
+      // A tool event is a sign the run is in progress (its start may predate our subscription).
+      trackRun(key, evt.runId);
+    } else if (runSessions.has(evt.runId)) {
+      trackRun(key, evt.runId);
     }
     if (evt.stream === "tool" && typeof data.toolCallId === "string") {
       const w = watches.get(key);
@@ -465,20 +636,21 @@ export function createCollaborationManager(deps: CollaborationDeps = {}) {
     }
   };
 
-  const noteRunEnded = (key: string, runId: string) => {
-    const set = activeRuns.get(key);
-    set?.delete(runId);
-    if (set && set.size === 0) {
-      activeRuns.delete(key);
+  /** Any event of a wake run keeps it alive for the safety net. */
+  const noteWakeEvent = (runId: string) => {
+    if (!runId.startsWith("collab-")) {
+      return;
     }
-    const tools = toolsInFlight.get(key);
-    if (tools) {
-      for (const callKey of tools) {
-        if (callKey.startsWith(`${runId}:`)) {
-          tools.delete(callKey);
-        }
+    for (const w of watches.values()) {
+      if (w.wakeRunId === runId) {
+        w.wakeLastSeenAt = now();
       }
     }
+  };
+
+  const noteRunEnded = (key: string, runId: string) => {
+    releaseTools(key, runId);
+    log.debug(`collaboration run ended: sessionKey=${key} runId=${runId}`);
     const w = watches.get(key);
     if (w) {
       void check(w, "run-end");
@@ -543,9 +715,7 @@ export function createCollaborationManager(deps: CollaborationDeps = {}) {
       ensureSubscribed();
       if (params.runId) {
         // The run that turns it on is in progress (its start may predate our subscription).
-        const set = activeRuns.get(key) ?? new Set<string>();
-        set.add(params.runId);
-        activeRuns.set(key, set);
+        trackRun(key, params.runId);
       }
       const at = now();
       const w: Watch = {
@@ -567,6 +737,9 @@ export function createCollaborationManager(deps: CollaborationDeps = {}) {
         chain: Promise.resolve(),
         stopped: false,
         wakeInFlight: false,
+        wakeLastSeenAt: at,
+        busySince: null,
+        busyWarned: false,
       };
       w.pollTimer = setInterval(() => void check(w, "poll"), w.intervalMs);
       w.pollTimer.unref?.();
@@ -574,7 +747,7 @@ export function createCollaborationManager(deps: CollaborationDeps = {}) {
       log.info(
         `collaboration on: sessionKey=${sessionKey} source=${w.label} intervalSec=${intervalSec} idleOffMin=${idleOffMin}`,
       );
-      statusChanged(sessionKey);
+      statusChanged(sessionKey, { on: true });
       return {
         on: true,
         source: w.source,
@@ -620,10 +793,12 @@ export function createCollaborationManager(deps: CollaborationDeps = {}) {
 
     /** Mark a run of `sessionKey` as in progress (the run that calls `collaborate`). */
     noteRunStarted(sessionKey: string, runId: string) {
-      const key = normalizeKey(sessionKey);
-      const set = activeRuns.get(key) ?? new Set<string>();
-      set.add(runId);
-      activeRuns.set(key, set);
+      trackRun(normalizeKey(sessionKey), runId);
+    },
+
+    /** Tests/inspection: run ids the manager counts as in progress for `sessionKey`. */
+    activeRunIds(sessionKey: string): string[] {
+      return Array.from(activeRuns.get(normalizeKey(sessionKey)) ?? []);
     },
 
     stopAll() {
@@ -694,7 +869,7 @@ async function defaultNotify(sessionKey: string, text: string): Promise<void> {
 }
 
 let active: CollaborationManager | null = null;
-const statusListeners = new Set<(sessionKey: string) => void>();
+const statusListeners = new Set<(sessionKey: string, change: CollaborationStatusChange) => void>();
 
 /** The process-wide manager (created on first use). */
 export function getCollaborationManager(): CollaborationManager {
@@ -703,10 +878,13 @@ export function getCollaborationManager(): CollaborationManager {
 }
 
 /** Tell status listeners (the desktop link) that a session's collaboration status changed. */
-export function emitCollaborationStatusChange(sessionKey: string) {
+export function emitCollaborationStatusChange(
+  sessionKey: string,
+  change: CollaborationStatusChange = { on: false },
+) {
   for (const listener of statusListeners) {
     try {
-      listener(sessionKey);
+      listener(sessionKey, change);
     } catch {
       /* a listener never affects the watcher */
     }
@@ -718,7 +896,9 @@ export function readCollaborationStatus(sessionKey: string): CollaborationStatus
   return active ? active.status(sessionKey) : { on: false, source: null, since: null };
 }
 
-export function onCollaborationStatusChange(listener: (sessionKey: string) => void): () => void {
+export function onCollaborationStatusChange(
+  listener: (sessionKey: string, change: CollaborationStatusChange) => void,
+): () => void {
   statusListeners.add(listener);
   return () => statusListeners.delete(listener);
 }
