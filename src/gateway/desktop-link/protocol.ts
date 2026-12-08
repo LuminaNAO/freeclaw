@@ -101,6 +101,11 @@ export type DesktopDeskMessage = {
   /** The checked, normalized viewer link (§7 host and port rules); null on a close without one. */
   url: string | null;
   reason: string | null;
+  /**
+   * §7.1: the SHA-256 of the desk's self-signed certificate (lowercase hex, no colons), which the
+   * app pins for an https link; null for http links and closes without one.
+   */
+  certSha256: string | null;
   /** Unix milliseconds when the gateway sent it. */
   at: number;
 };

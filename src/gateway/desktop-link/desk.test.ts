@@ -1,5 +1,13 @@
+import fs from "node:fs";
 import { describe, expect, it } from "vitest";
-import { checkDeskUrl, isDeskWebPort, normalizeDeskReason } from "./desk.js";
+import {
+  checkDeskUrl,
+  findDeskCertSha256,
+  isDeskWebPort,
+  normalizeCertSha256,
+  normalizeDeskReason,
+} from "./desk.js";
+import { installFakeAgentdesk, makeTempDir } from "./test-helpers.js";
 
 /** docs/design/desktop-link.md §7: desk URL host and port rules. */
 
@@ -91,5 +99,55 @@ describe("desk URL rules (desktop-link §7)", () => {
     expect(normalizeDeskReason("  ")).toBeNull();
     expect(normalizeDeskReason(" log in\nplease ")).toBe("log in please");
     expect(normalizeDeskReason("x".repeat(900))).toHaveLength(500);
+  });
+});
+
+/** docs/design/desktop-link.md §7.1: the certificate fingerprint of an https desk. */
+const FP = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+const FP_COLONS = FP.toUpperCase().match(/../g)!.join(":");
+
+describe("desk certificate fingerprint (desktop-link §7.1)", () => {
+  it("normalizes to lowercase hex without colons", () => {
+    expect(normalizeCertSha256(FP)).toBe(FP);
+    expect(normalizeCertSha256(FP_COLONS)).toBe(FP);
+    expect(normalizeCertSha256(`  ${FP.toUpperCase()} `)).toBe(FP);
+    for (const bad of [undefined, null, 42, "", "abc", `${FP}00`, FP.replace("a", "g")]) {
+      expect(normalizeCertSha256(bad), String(bad)).toBeNull();
+    }
+  });
+
+  it("finds the fingerprint of the desk with that web link via a fake agentdesk status", async () => {
+    const dir = makeTempDir("desk-fp-");
+    const restore = installFakeAgentdesk(dir, [
+      { name: "other", web: "https://192.0.2.10:40833/", certSha256: "0".repeat(64) },
+      { name: "default", web: "https://192.0.2.10:40831/", certSha256: FP_COLONS },
+    ]);
+    try {
+      expect(await findDeskCertSha256("https://192.0.2.10:40831/")).toBe(FP);
+      expect(await findDeskCertSha256("https://192.0.2.10:40835/")).toBeNull();
+    } finally {
+      restore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("is null when agentdesk fails, prints no JSON, or the desk has no fingerprint", async () => {
+    for (const status of [null, [{ web: "https://192.0.2.10:40831/" }], []]) {
+      const dir = makeTempDir("desk-fp-");
+      const restore = installFakeAgentdesk(dir, status);
+      try {
+        expect(await findDeskCertSha256("https://192.0.2.10:40831/"), JSON.stringify(status)).toBe(
+          null,
+        );
+      } finally {
+        restore();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    expect(
+      await findDeskCertSha256("https://192.0.2.10:40831/", {
+        execFile: async () => ({ stdout: "not json" }),
+      }),
+    ).toBeNull();
   });
 });
