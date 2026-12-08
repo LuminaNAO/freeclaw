@@ -883,6 +883,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "channels.mattermost.oncharPrefixes": "Mattermost Onchar Prefixes",
   "channels.mattermost.requireMention": "Mattermost Require Mention",
   "channels.signal.account": "Signal Account",
+  "channels.signal.linkPreviews": "Signal Link Previews",
   "channels.signal.transport": "Signal Transport",
   "channels.signal.socketPath": "Signal Socket Path",
   "channels.signal.socketGroup": "Signal Socket Group",
