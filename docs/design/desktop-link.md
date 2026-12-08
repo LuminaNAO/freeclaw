@@ -134,3 +134,18 @@ ask; nothing to paste or read.
 - Tests: the tool sends one attachment message with the right name, type and block; the model-facing result has no
   token; group and non-allowFrom refusals unchanged; the name is cleaned; a send failure returns a plain error and
   burns the token.
+
+## 7.1 HTTPS desks: the certificate fingerprint travels with the desk link (operator, 8 Dec 2026)
+
+agentdesk now serves its web viewer over https only, with a self-signed certificate per user; `agentdesk open --json`
+and `status --json` print its SHA-256 as `certSha256`. FreeClaw Desktop accepts an https desk link only when the
+`desk` message carries that fingerprint (it pins it, no CA). Today the gateway's `desk` message has no such field, so
+every https desk would be refused by the app.
+
+- `desktop_desk` `show` takes an optional `certSha256` (hex, colons allowed). When absent and the URL is https, the
+  tool reads it itself from `agentdesk status --json` (the desk whose `web` equals the URL), so the model does not have
+  to copy it. An https URL with no fingerprint found is refused with a plain reason.
+- The `desk` message gains `certSha256: string | null` (lowercase hex, no colons). http links keep sending null.
+- The tool description and the agentdesk skill text say the link is now https.
+- Tests: https show with explicit fingerprint; https show where the tool finds it via a fake `agentdesk status`;
+  https with none refused; http unchanged; the message field is normalised.
