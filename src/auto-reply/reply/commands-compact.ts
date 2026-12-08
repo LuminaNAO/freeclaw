@@ -6,6 +6,7 @@ import {
 } from "../../agents/pi-embedded.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
+  type SessionEntry,
   resolveFreshSessionTotalTokens,
   resolveSessionFilePath,
   resolveSessionFilePathOptions,
@@ -13,6 +14,7 @@ import {
 import { logVerbose } from "../../globals.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { formatContextUsageShort, formatTokenCount } from "../status.js";
+import type { ThinkLevel } from "../thinking.js";
 import type { CommandHandler } from "./commands-types.js";
 import { stripMentions, stripStructuralPrefixes } from "./mentions.js";
 import { incrementCompactionCount } from "./session-updates.js";
@@ -75,10 +77,61 @@ export const handleCompactCommand: CommandHandler = async (params) => {
     agentId: params.agentId,
     isGroup: params.isGroup,
   });
+  const { text } = await runManualCompaction({
+    sessionId,
+    sessionKey: params.sessionKey,
+    sessionEntry: params.sessionEntry,
+    sessionStore: params.sessionStore,
+    storePath: params.storePath,
+    agentId: params.agentId,
+    agentDir: params.agentDir,
+    workspaceDir: params.workspaceDir,
+    cfg: params.cfg,
+    messageChannel: params.command.channel,
+    provider: params.provider,
+    model: params.model,
+    thinkLevel: params.resolvedThinkLevel ?? (await params.resolveDefaultThinkingLevel()),
+    contextTokens: params.contextTokens,
+    customInstructions,
+    senderIsOwner: params.command.senderIsOwner,
+    ownerList: params.command.ownerList,
+  });
+  return { shouldContinue: false, reply: { text } };
+};
+
+export type ManualCompactionParams = {
+  sessionId: string;
+  sessionKey: string;
+  sessionEntry: SessionEntry;
+  sessionStore?: Record<string, SessionEntry>;
+  storePath?: string;
+  agentId?: string;
+  agentDir?: string;
+  workspaceDir: string;
+  cfg: OpenClawConfig;
+  messageChannel: string;
+  provider: string;
+  model: string;
+  thinkLevel?: ThinkLevel;
+  contextTokens?: number;
+  customInstructions?: string;
+  senderIsOwner: boolean;
+  ownerList: string[];
+};
+
+/**
+ * The `/compact` code path after its gates: compact (the model summarises; the session
+ * continues), count it, note it for the next turn, and return the short reply line.
+ * Shared with FreeClaw Desktop's Compact button (desktop-link §8), which posts nothing to a chat.
+ */
+export async function runManualCompaction(
+  params: ManualCompactionParams,
+): Promise<{ ok: boolean; text: string }> {
+  const { sessionId } = params;
   const result = await compactEmbeddedPiSession({
     sessionId,
     sessionKey: params.sessionKey,
-    messageChannel: params.command.channel,
+    messageChannel: params.messageChannel,
     groupId: params.sessionEntry.groupId,
     groupChannel: params.sessionEntry.groupChannel,
     groupSpace: params.sessionEntry.space,
@@ -97,16 +150,16 @@ export const handleCompactCommand: CommandHandler = async (params) => {
     skillsSnapshot: params.sessionEntry.skillsSnapshot,
     provider: params.provider,
     model: params.model,
-    thinkLevel: params.resolvedThinkLevel ?? (await params.resolveDefaultThinkingLevel()),
+    thinkLevel: params.thinkLevel,
     bashElevated: {
       enabled: false,
       allowed: false,
       defaultLevel: "off",
     },
-    customInstructions,
+    customInstructions: params.customInstructions,
     trigger: "manual",
-    senderIsOwner: params.command.senderIsOwner,
-    ownerNumbers: params.command.ownerList.length > 0 ? params.command.ownerList : undefined,
+    senderIsOwner: params.senderIsOwner,
+    ownerNumbers: params.ownerList.length > 0 ? params.ownerList : undefined,
   });
 
   const compactLabel = result.ok
@@ -140,5 +193,5 @@ export const handleCompactCommand: CommandHandler = async (params) => {
     ? `${compactLabel}: ${reason} • ${contextSummary}`
     : `${compactLabel} • ${contextSummary}`;
   enqueueSystemEvent(line, { sessionKey: params.sessionKey });
-  return { shouldContinue: false, reply: { text: `⚙️ ${line}` } };
-};
+  return { ok: result.ok, text: `⚙️ ${line}` };
+}
