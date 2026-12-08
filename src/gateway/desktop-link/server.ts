@@ -29,13 +29,20 @@ import {
   desktopBlobChallengePayload,
   desktopChallengePayload,
   DESKTOP_PROTOCOL_VERSION,
+  type DesktopScopeEntry,
   type DesktopServerMessage,
+  type DesktopSubscribedMessage,
 } from "./protocol.js";
 import {
   createDesktopRosterCache,
   createSignalListGroups,
   type DesktopRosterCache,
 } from "./rosters.js";
+import {
+  buildDesktopScope,
+  desktopScopeFingerprint,
+  desktopSessionExists,
+} from "./scope-announce.js";
 import { parseDesktopSessionTarget } from "./scope.js";
 import { readDesktopSessionStatus } from "./session-status.js";
 import { createDesktopLinkStore, type DesktopLinkStore, verifyDesktopSignature } from "./store.js";
@@ -64,6 +71,8 @@ const BLOB_NONCE_TTL_MS = 60_000;
 const MAX_BLOB_NONCES = 1024;
 const BLOB_SWEEP_MS = 60 * 60_000;
 const MAX_COMMAND_ID_CHARS = 128;
+/** §10: a roster-change `subscribed` resend goes out at most once a minute per connection. */
+const SCOPE_RESEND_MIN_MS = 60_000;
 
 export type DesktopLinkServer = {
   port: number;
@@ -128,6 +137,10 @@ export type StartDesktopLinkParams = {
   sessionStorePath?: string;
   /** §8: runs a desktop command (tests inject a fake); defaults to the chat commands' paths. */
   runCommand?: DesktopCommandRunner;
+  /** §10: whether a session exists (tests inject one); defaults to the session store. */
+  sessionExists?: (sessionKey: string) => boolean;
+  /** §10: minimum gap between roster-change `subscribed` resends (default 60 s; tests lower it). */
+  scopeResendMinMs?: number;
 };
 
 /** §1: true only when a listening socket is bound to one explicit address (never a wildcard). */
@@ -184,15 +197,21 @@ export async function startDesktopLinkServer(
   const log = params.log;
   const tls = await loadDesktopLinkTls(resolved);
   const store = params.store ?? createDesktopLinkStore();
+  // §10: set below, once the hub exists; a roster load re-checks every device's scope.
+  let onRosterRefresh: () => void = () => {};
   const rosters = createDesktopRosterCache({
     listGroups: params.listGroups ?? createSignalListGroups(getConfig),
     windowMs: params.rosterWindowMs,
     now: params.now,
     log: log?.warn,
+    onRefresh: () => onRosterRefresh(),
   });
+  const readStatus = params.readStatus ?? readDesktopSessionStatus;
+  const sessionExists = params.sessionExists ?? desktopSessionExists;
+  const scopeResendMinMs = params.scopeResendMinMs ?? SCOPE_RESEND_MIN_MS;
   const hub = createDesktopLinkHub({
     rosters,
-    readStatus: params.readStatus ?? readDesktopSessionStatus,
+    readStatus,
     redactPatterns: () => getConfig().logging?.redactPatterns,
     now: params.now,
   });
@@ -202,6 +221,97 @@ export async function startDesktopLinkServer(
   const maxUploadBytes = params.maxUploadBytes ?? DESKTOP_UPLOAD_MAX_BYTES;
   const uploadFrameLimit = desktopUploadFrameLimit(maxUploadBytes);
   const runCommand = params.runCommand ?? runDesktopCommand;
+
+  /** §10: every chat in this human's scope, with status where the session exists. */
+  const scopeFor = (signalId: string): DesktopScopeEntry[] =>
+    buildDesktopScope({
+      cfg: getConfig(),
+      signalId,
+      sharedGroups: rosters.sharedGroupsFor(signalId),
+      rosters,
+      sessionExists,
+      readStatus,
+    });
+
+  /**
+   * §10: per subscribed connection, what its last `subscribed` said, so a roster change (a group
+   * entering or leaving scope) can resend it, at most once a minute.
+   */
+  type ScopeState = {
+    sub: DesktopSubscriber;
+    mode: DesktopSubscribedMessage["mode"];
+    sessions: string[];
+    refused: string[];
+    fingerprint: string;
+    sentAt: number;
+    timer: ReturnType<typeof setTimeout> | null;
+  };
+  const scopeStates = new Map<DesktopSubscriber, ScopeState>();
+
+  const sendSubscribed = (state: ScopeState, scope: DesktopScopeEntry[]) => {
+    state.fingerprint = desktopScopeFingerprint(scope);
+    state.sentAt = now();
+    state.sub.send({
+      type: "subscribed",
+      mode: state.mode,
+      sessions: state.sessions,
+      refused: state.refused,
+      scope,
+    });
+  };
+
+  const forgetScope = (sub: DesktopSubscriber) => {
+    const state = scopeStates.get(sub);
+    if (state?.timer) {
+      clearTimeout(state.timer);
+    }
+    scopeStates.delete(sub);
+  };
+
+  const checkScope = (state: ScopeState) => {
+    if (scopeStates.get(state.sub) !== state) {
+      return;
+    }
+    const waitMs = state.sentAt + scopeResendMinMs - now();
+    if (state.timer) {
+      if (waitMs > 0) {
+        return;
+      }
+      clearTimeout(state.timer);
+      state.timer = null;
+    }
+    let scope = scopeFor(state.sub.signalId);
+    if (desktopScopeFingerprint(scope) === state.fingerprint) {
+      return;
+    }
+    if (waitMs <= 0) {
+      sendSubscribed(state, scope);
+      return;
+    }
+    // Too soon after the last one: send the scope as it is then (if it still differs).
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      if (scopeStates.get(state.sub) !== state) {
+        return;
+      }
+      scope = scopeFor(state.sub.signalId);
+      if (desktopScopeFingerprint(scope) !== state.fingerprint) {
+        sendSubscribed(state, scope);
+      }
+    }, waitMs);
+    state.timer.unref?.();
+  };
+
+  const checkAllScopes = () => {
+    for (const state of scopeStates.values()) {
+      try {
+        checkScope(state);
+      } catch (err) {
+        log?.warn(`desktop link: scope check failed: ${String(err)}`);
+      }
+    }
+  };
+  onRosterRefresh = checkAllScopes;
   // §6: a connection's session token, valid while that connection is open and authenticated.
   // Keyed by sha256 of the token so a lookup never compares secrets directly.
   const sessionTokens = new Map<string, { deviceId: string }>();
@@ -345,6 +455,7 @@ export async function startDesktopLinkServer(
       clearTimeout(authTimer);
       if (state.phase === "ready") {
         hub.remove(state.sub);
+        forgetScope(state.sub);
         sessionTokens.delete(tokenKey(state.sessionToken));
       }
     };
@@ -481,10 +592,30 @@ export async function startDesktopLinkServer(
       }
       if (state.phase === "ready" && type === "subscribe") {
         const sub = state.sub;
+        // A new subscribe replaces the last one: no roster-change resend of the old one.
+        forgetScope(sub);
         await rosters.refreshIfStale();
+        const announce = (
+          mode: DesktopSubscribedMessage["mode"],
+          sessions: string[],
+          refused: string[],
+        ) => {
+          forgetScope(sub);
+          const scopeState: ScopeState = {
+            sub,
+            mode,
+            sessions,
+            refused,
+            fingerprint: "",
+            sentAt: 0,
+            timer: null,
+          };
+          scopeStates.set(sub, scopeState);
+          sendSubscribed(scopeState, scopeFor(sub.signalId));
+        };
         if (msg.sessions === "all-mine") {
           sub.subscription = { mode: "all-mine" };
-          send(ws, { type: "subscribed", mode: "all-mine", sessions: [], refused: [] });
+          announce("all-mine", [], []);
           return;
         }
         if (!Array.isArray(msg.sessions) || msg.sessions.length > MAX_SUBSCRIBE_KEYS) {
@@ -502,7 +633,7 @@ export async function startDesktopLinkServer(
           }
         }
         sub.subscription = { mode: "list", keys: new Set(accepted) };
-        send(ws, { type: "subscribed", mode: "list", sessions: accepted, refused });
+        announce("list", accepted, refused);
         hub.sendInitialStatus(sub, accepted);
         return;
       }
@@ -602,7 +733,8 @@ export async function startDesktopLinkServer(
   // Keep rosters fresh while devices are connected (fail closed when they go stale).
   const rosterTimer = setInterval(() => {
     if (hub.subscribers().length > 0) {
-      void rosters.refreshIfStale();
+      // §10: a roster that went stale (fail closed) also takes groups out of scope.
+      void rosters.refreshIfStale().then(checkAllScopes);
     }
   }, ROSTER_REFRESH_MS);
   rosterTimer.unref?.();
@@ -714,6 +846,9 @@ export async function startDesktopLinkServer(
       offAgent();
       offDelivery();
       offRawTool();
+      for (const sub of Array.from(scopeStates.keys())) {
+        forgetScope(sub);
+      }
       clearInterval(rosterTimer);
       clearInterval(statusTimer);
       clearInterval(blobTimer);
