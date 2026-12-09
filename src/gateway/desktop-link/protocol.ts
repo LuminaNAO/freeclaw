@@ -113,7 +113,7 @@ export type DesktopDeskMessage = {
 
 /**
  * §8: the answer to a client `{ type: "command", id, sessionKey, command }`. `status` is set for
- * a successful `status` command only.
+ * a successful `status` or `set-model` command. `models` carries `current` and `choices`.
  */
 export type DesktopCommandResultMessage = {
   type: "command-result";
@@ -122,6 +122,8 @@ export type DesktopCommandResultMessage = {
   ok: boolean;
   text: string;
   status?: DesktopCommandStatus;
+  current?: string;
+  choices?: Array<{ key: string; alias?: string; name?: string }>;
 };
 
 /**
@@ -142,6 +144,7 @@ export type DesktopScopeEntry = {
  */
 export type DesktopSubscribedMessage = {
   type: "subscribed";
+  agent: string;
   mode: "list" | "all-mine";
   sessions: string[];
   refused: string[];

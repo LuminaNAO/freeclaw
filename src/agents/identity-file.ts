@@ -47,6 +47,7 @@ export function parseIdentityMarkdown(content: string): AgentIdentityFile {
     const label = cleaned.slice(0, colonIndex).replace(/[*_]/g, "").trim().toLowerCase();
     const value = cleaned
       .slice(colonIndex + 1)
+      .split(/·|\*\*[A-Za-z][^*:\n]*:\*\*/)[0]
       .replace(/^[*_]+|[*_]+$/g, "")
       .trim();
     if (!value) {

@@ -231,6 +231,7 @@ export function buildEmbeddedContextFromTemplate(params: {
 export function buildTemplateSenderContext(sessionCtx: TemplateContext) {
   return {
     senderId: sessionCtx.SenderId?.trim() || undefined,
+    senderDeviceId: sessionCtx.SenderDeviceId,
     senderName: sessionCtx.SenderName?.trim() || undefined,
     senderUsername: sessionCtx.SenderUsername?.trim() || undefined,
     senderE164: sessionCtx.SenderE164?.trim() || sessionCtx.SenderMatchE164?.trim() || undefined,

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import chokidar from "chokidar";
+import { invalidateModelCatalogCache } from "../agents/model-catalog.js";
 import type { OpenClawConfig, ConfigFileSnapshot, GatewayReloadMode } from "../config/config.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import { isPlainObject } from "../utils.js";
@@ -213,6 +214,16 @@ export function startGatewayConfigReloader(opts: {
       return;
     }
 
+    if (
+      changedPaths.some((path) =>
+        ["models.providers", "agents.defaults.models"].some(
+          (prefix) =>
+            path === prefix || path.startsWith(`${prefix}.`) || prefix.startsWith(`${path}.`),
+        ),
+      )
+    ) {
+      invalidateModelCatalogCache();
+    }
     await opts.onHotReload(plan, nextConfig);
   };
 

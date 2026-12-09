@@ -1594,6 +1594,7 @@ export async function runEmbeddedAttempt(
           groupSpace: params.groupSpace,
           spawnedBy: params.spawnedBy,
           senderId: params.senderId,
+          senderDeviceId: params.senderDeviceId,
           senderName: params.senderName,
           senderUsername: params.senderUsername,
           senderE164: params.senderE164,

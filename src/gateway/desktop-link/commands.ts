@@ -3,10 +3,20 @@ import {
   resolveAgentWorkspaceDir,
   resolveSessionAgentId,
 } from "../../agents/agent-scope.js";
-import { resolveThinkingDefault } from "../../agents/model-selection.js";
+import { loadModelCatalog } from "../../agents/model-catalog.js";
+import {
+  buildAllowedModelSet,
+  buildModelAliasIndex,
+  resolveDefaultModelForAgent,
+  resolveThinkingDefault,
+} from "../../agents/model-selection.js";
 import { isEmbeddedPiRunActive, resolveEmbeddedSessionLane } from "../../agents/pi-embedded.js";
 import { resolveCommandAuthorization } from "../../auto-reply/command-auth.js";
+import { extractModelDirective } from "../../auto-reply/model.js";
 import { runManualCompaction } from "../../auto-reply/reply/commands-compact.js";
+import { handleDirectiveOnly } from "../../auto-reply/reply/directive-handling.impl.js";
+import { resolveModelSelectionFromDirective } from "../../auto-reply/reply/directive-handling.model.js";
+import { parseInlineDirectives } from "../../auto-reply/reply/directive-handling.parse.js";
 import { getFollowupQueueDepth, resolveQueueSettings } from "../../auto-reply/reply/queue.js";
 import { buildStatusMessage } from "../../auto-reply/status.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
@@ -29,7 +39,7 @@ import { resolveDesktopModelAlias } from "./session-status.js";
  * nothing to the Signal chat: the answer goes back to the device only.
  */
 
-export const DESKTOP_COMMANDS = ["compact", "status"] as const;
+export const DESKTOP_COMMANDS = ["compact", "status", "models", "set-model"] as const;
 export type DesktopCommand = (typeof DESKTOP_COMMANDS)[number];
 
 export const DESKTOP_COMMAND_BUSY_TEXT = "busy, try again when it finishes";
@@ -58,11 +68,14 @@ export type DesktopCommandResult = {
   ok: boolean;
   text: string;
   status?: DesktopCommandStatus;
+  current?: string;
+  choices?: Array<{ key: string; alias?: string; name?: string }>;
 };
 
 export type DesktopCommandRequest = {
   sessionKey: string;
   command: DesktopCommand;
+  model?: string;
   /** The paired human (the device's Signal id); the command runs as if they sent it. */
   signalId: string;
 };
@@ -266,6 +279,99 @@ function runStatus(session: LoadedSession, signalId: string): DesktopCommandResu
   return { ok: true, text, status };
 }
 
+async function runModels(
+  session: LoadedSession,
+  req: DesktopCommandRequest,
+): Promise<DesktopCommandResult> {
+  const auth = authorizeAsHuman({ cfg: session.cfg, session, signalId: req.signalId });
+  if (!auth.isAuthorizedSender) {
+    return { ok: false, text: "you may not run commands in this chat" };
+  }
+  const defaults = resolveDefaultModelForAgent({ cfg: session.cfg, agentId: session.agentId });
+  const catalog = await loadModelCatalog({ config: session.cfg });
+  const allowed = buildAllowedModelSet({
+    cfg: session.cfg,
+    catalog,
+    defaultProvider: defaults.provider,
+    defaultModel: defaults.model,
+    agentId: session.agentId,
+  });
+  const aliasIndex = buildModelAliasIndex({ cfg: session.cfg, defaultProvider: defaults.provider });
+  const selected = sessionModel(session);
+  const current = `${selected.provider}/${selected.model}`;
+  if (req.command === "models") {
+    const names = new Map(
+      allowed.allowedCatalog.map((entry) => [`${entry.provider}/${entry.id}`, entry.name]),
+    );
+    return {
+      ok: true,
+      text: `Current: ${current}`,
+      current,
+      choices: [...allowed.allowedKeys].toSorted().map((key) => ({
+        key,
+        ...(aliasIndex.byKey.get(key)?.[0] ? { alias: aliasIndex.byKey.get(key)![0] } : {}),
+        ...(names.get(key) ? { name: names.get(key) } : {}),
+      })),
+    };
+  }
+  if (isDesktopSessionRunInProgress(session.sessionKey, session.entry)) {
+    return { ok: false, text: DESKTOP_COMMAND_BUSY_TEXT };
+  }
+  const raw = req.model?.trim();
+  if (!raw || raw.length > 256 || /[\r\n]/.test(raw)) {
+    return { ok: false, text: "set-model needs a model" };
+  }
+  // Construct only a model directive: a client cannot smuggle other slash commands into it.
+  const parsed = extractModelDirective(`/model ${raw}`);
+  if (parsed.cleaned || !parsed.rawModel) {
+    return { ok: false, text: "invalid model" };
+  }
+  const directives = {
+    ...parseInlineDirectives(""),
+    hasModelDirective: true,
+    rawModelDirective: parsed.rawModel,
+    rawModelProfile: parsed.rawProfile,
+  };
+  const resolution = resolveModelSelectionFromDirective({
+    directives,
+    cfg: session.cfg,
+    agentDir: resolveAgentDir(session.cfg, session.agentId),
+    defaultProvider: defaults.provider,
+    defaultModel: defaults.model,
+    aliasIndex,
+    allowedModelKeys: allowed.allowedKeys,
+    allowedModelCatalog: allowed.allowedCatalog,
+    provider: selected.provider,
+  });
+  if (resolution.errorText || !resolution.modelSelection) {
+    return { ok: false, text: resolution.errorText ?? "invalid model" };
+  }
+  // The exact bare /model path: override persistence, hooks, and system event all stay shared.
+  const reply = await handleDirectiveOnly({
+    cfg: session.cfg,
+    directives,
+    sessionEntry: session.entry,
+    sessionStore: session.store,
+    sessionKey: session.sessionKey,
+    storePath: session.storePath,
+    elevatedEnabled: false,
+    elevatedAllowed: false,
+    defaultProvider: defaults.provider,
+    defaultModel: defaults.model,
+    aliasIndex,
+    allowedModelKeys: allowed.allowedKeys,
+    allowedModelCatalog: allowed.allowedCatalog,
+    resetModelOverride: false,
+    provider: selected.provider,
+    model: selected.model,
+    initialModelLabel: current,
+    formatModelSwitchEvent: (label) => `Model switched to ${label}.`,
+    surface: "desktop",
+  });
+  const status = runStatus(session, req.signalId).status;
+  return { ok: true, text: reply?.text ?? `Current: ${status?.model}`, status };
+}
+
 /** §8: run one desktop command. The caller has already checked the device's scope (§3). */
 export const runDesktopCommand: DesktopCommandRunner = async (req) => {
   const session = loadSession(req.sessionKey);
@@ -274,6 +380,9 @@ export const runDesktopCommand: DesktopCommandRunner = async (req) => {
   }
   if (req.command === "compact") {
     return await runCompact(session, req.signalId);
+  }
+  if (req.command === "models" || req.command === "set-model") {
+    return await runModels(session, req);
   }
   return runStatus(session, req.signalId);
 };

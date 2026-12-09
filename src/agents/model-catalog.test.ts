@@ -30,6 +30,28 @@ function mockSingleOpenAiCatalogModel() {
 describe("loadModelCatalog", () => {
   installModelCatalogTestHooks();
 
+  it("refreshes for provider and allowlist changes but not unrelated config edits (§11)", async () => {
+    mockSingleOpenAiCatalogModel();
+    const initial: OpenClawConfig = {};
+    const first = await loadModelCatalog({ config: initial });
+    mockPiDiscoveryModels([{ provider: "provider-new", id: "model-new", name: "New" }]);
+    expect(await loadModelCatalog({ config: { ui: { assistant: { name: "Example" } } } })).toBe(
+      first,
+    );
+    const allowlist = { agents: { defaults: { models: { "provider-new/model-new": {} } } } };
+    expect(await loadModelCatalog({ config: allowlist })).toContainEqual({
+      provider: "provider-new",
+      id: "model-new",
+      name: "New",
+    });
+    mockSingleOpenAiCatalogModel();
+    expect(await loadModelCatalog({ config: initial })).toContainEqual({
+      provider: "openai",
+      id: "gpt-4.1",
+      name: "GPT-4.1",
+    });
+  });
+
   it("retries after import failure without poisoning the cache", async () => {
     setLoggerOverride({ level: "silent", consoleLevel: "warn" });
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});

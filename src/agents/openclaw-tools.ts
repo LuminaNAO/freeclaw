@@ -78,6 +78,7 @@ export function createOpenClawTools(
     disableMessageTool?: boolean;
     /** Trusted sender id from inbound context (not tool args). */
     requesterSenderId?: string | null;
+    requesterSignalDeviceId?: number;
     /** Whether the requesting sender is an owner. */
     senderIsOwner?: boolean;
     /** Ephemeral session UUID — regenerated on /new and /reset. */
@@ -165,6 +166,7 @@ export function createOpenClawTools(
     agentAccountId: options?.agentAccountId,
     agentGroupId: options?.agentGroupId,
     requesterSenderId: options?.requesterSenderId,
+    requesterSignalDeviceId: options?.requesterSignalDeviceId,
   };
   const desktopPairTool = shouldOfferDesktopPairTool(desktopPairOptions)
     ? createDesktopPairTool(desktopPairOptions)

@@ -44,3 +44,10 @@ describe("parseIdentityMarkdown", () => {
     });
   });
 });
+
+it("stops inline identity values at the next field or separator (§11)", () => {
+  expect(parseIdentityMarkdown("Name: Flux ⚡ · **Creature:** assistant").name).toBe("Flux ⚡");
+  expect(parseIdentityMarkdown("- **Name:** Example ⚡ **Creature:** assistant").name).toBe(
+    "Example ⚡",
+  );
+});

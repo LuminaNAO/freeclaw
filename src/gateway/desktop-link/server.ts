@@ -20,6 +20,7 @@ import type { DesktopCanvasItem } from "./canvas.js";
 import {
   type DesktopCommandRunner,
   type DesktopCommandStatus,
+  type DesktopCommandResult,
   isDesktopCommand,
   runDesktopCommand,
 } from "./commands.js";
@@ -45,7 +46,13 @@ import {
 } from "./scope-announce.js";
 import { parseDesktopSessionTarget } from "./scope.js";
 import { readDesktopSessionStatus } from "./session-status.js";
-import { createDesktopLinkStore, type DesktopLinkStore, verifyDesktopSignature } from "./store.js";
+import {
+  createDesktopLinkStore,
+  type DesktopLinkStore,
+  verifyDesktopSignature,
+  normalizeDesktopDeviceKey,
+  desktopDeviceIdFromKey,
+} from "./store.js";
 import { loadDesktopLinkTls } from "./tls.js";
 import {
   acceptDesktopUpload,
@@ -248,11 +255,16 @@ export async function startDesktopLinkServer(
   };
   const scopeStates = new Map<DesktopSubscriber, ScopeState>();
 
-  const sendSubscribed = (state: ScopeState, scope: DesktopScopeEntry[]) => {
+  const sendSubscribed = (state: ScopeState, scope: DesktopScopeEntry[], why = "roster-change") => {
+    log?.info(
+      `desktop link: ${why === "subscribe" ? "subscribe" : "scope-resend"} device=${state.sub.deviceId.slice(0, 12)} mode=${state.mode} sessions=${JSON.stringify(state.sessions)} scope=${scope.length} why=${why}`,
+    );
+    hub.trackScopeStatus(scope);
     state.fingerprint = desktopScopeFingerprint(scope);
     state.sentAt = now();
     state.sub.send({
       type: "subscribed",
+      agent: agentName(),
       mode: state.mode,
       sessions: state.sessions,
       refused: state.refused,
@@ -442,11 +454,24 @@ export async function startDesktopLinkServer(
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
   });
 
-  wss.on("connection", (ws: WebSocket) => {
+  wss.on("connection", (ws: WebSocket, req: IncomingMessage) => {
+    const connectionId = crypto.randomBytes(6).toString("hex");
+    let logDevice = "pending";
+    let closeReason: string | undefined;
+    const connectionLog = (text: string) =>
+      log?.info(
+        `desktop link: ${text} connection=${connectionId} device=${logDevice} remote=${req.socket.remoteAddress ?? "unknown"}`,
+      );
+    connectionLog("connect");
+    const refuse = (socket: WebSocket, code: string, message: string, closeCode = 4400) => {
+      closeReason = code;
+      connectionLog(`${state.phase === "ready" ? "message" : "auth"} refused reason=${code}`);
+      fail(socket, code, message, closeCode);
+    };
     let state: ConnState = { phase: "new" };
     const authTimer = setTimeout(() => {
       if (state.phase !== "ready") {
-        fail(ws, "auth-timeout", "authenticate within 30 seconds", 4408);
+        refuse(ws, "auth-timeout", "authenticate within 30 seconds", 4408);
       }
     }, AUTH_TIMEOUT_MS);
     authTimer.unref?.();
@@ -459,16 +484,27 @@ export async function startDesktopLinkServer(
         sessionTokens.delete(tokenKey(state.sessionToken));
       }
     };
-    ws.on("close", cleanup);
-    ws.on("error", cleanup);
+    ws.on("close", (code) => {
+      connectionLog(`disconnect reason=${closeReason ?? `close-${code}`}`);
+      cleanup();
+    });
+    ws.on("error", () => {
+      closeReason ??= "socket-error";
+      cleanup();
+    });
 
     const becomeReady = (device: { deviceId: string; signalId: string }) => {
+      logDevice = device.deviceId.slice(0, 12);
+      connectionLog("connect identified; auth ok");
       const sub: DesktopSubscriber = {
         deviceId: device.deviceId,
         signalId: device.signalId,
         subscription: null,
         send: (msg) => send(ws, msg),
-        close: (code, reason) => ws.close(code, reason),
+        close: (code, reason) => {
+          closeReason = reason;
+          ws.close(code, reason);
+        },
       };
       const sessionToken = crypto.randomBytes(32).toString("base64url");
       sessionTokens.set(tokenKey(sessionToken), { deviceId: device.deviceId });
@@ -489,11 +525,16 @@ export async function startDesktopLinkServer(
       const sessionKey =
         typeof msg.sessionKey === "string" ? msg.sessionKey.trim().toLowerCase() : "";
       if (!id || id.length > MAX_COMMAND_ID_CHARS) {
-        fail(ws, "invalid-command", "a command needs an id");
+        refuse(ws, "invalid-command", "a command needs an id");
         return;
       }
       const command = msg.command;
-      const answer = (ok: boolean, text: string, status?: DesktopCommandStatus) => {
+      const answer = (
+        ok: boolean,
+        text: string,
+        status?: DesktopCommandStatus,
+        models?: Pick<DesktopCommandResult, "current" | "choices">,
+      ) => {
         // Audit (§8): one line per command. The command is logged only when it is a known one.
         log?.info(
           `desktop link: command device=${sub.deviceId.slice(0, 12)} session=${sessionKey || "-"} command=${isDesktopCommand(command) ? command : "invalid"} ok=${ok}`,
@@ -505,10 +546,13 @@ export async function startDesktopLinkServer(
           ok,
           text,
           ...(status ? { status } : {}),
+          ...(models?.current !== undefined
+            ? { current: models.current, choices: models.choices }
+            : {}),
         });
       };
       if (!isDesktopCommand(command)) {
-        answer(false, 'unknown command (use "compact" or "status")');
+        answer(false, 'unknown command (use "compact", "status", "models" or "set-model")');
         return;
       }
       await rosters.refreshIfStale();
@@ -522,14 +566,19 @@ export async function startDesktopLinkServer(
       }
       let result: Awaited<ReturnType<DesktopCommandRunner>>;
       try {
-        result = await runCommand({ sessionKey, command, signalId: sub.signalId });
+        result = await runCommand({
+          sessionKey,
+          command,
+          signalId: sub.signalId,
+          ...(command === "set-model" && typeof msg.model === "string" ? { model: msg.model } : {}),
+        });
       } catch (err) {
         log?.warn(`desktop link: ${command} from a device failed: ${String(err)}`);
         answer(false, `${command} failed`);
         return;
       }
-      answer(result.ok, result.text, result.status);
-      if (command === "compact" && result.ok) {
+      answer(result.ok, result.text, result.status, result);
+      if ((command === "compact" || command === "set-model") && result.ok) {
         hub.statusChanged(sessionKey);
       }
     };
@@ -537,13 +586,19 @@ export async function startDesktopLinkServer(
     const handle = async (msg: Record<string, unknown>) => {
       const type = msg.type;
       if (state.phase === "new" && type === "pair") {
+        const deviceKey = normalizeDesktopDeviceKey(msg.deviceKey);
+        if (deviceKey) {
+          logDevice = desktopDeviceIdFromKey(deviceKey).slice(0, 12);
+        }
+        connectionLog("connect identified");
         const res = await store.claimPairToken({
           token: msg.token,
           deviceKey: msg.deviceKey,
           deviceName: msg.deviceName,
+          signalDeviceId: msg.signalDeviceId,
         });
         if (!res.ok) {
-          fail(ws, res.reason, "pairing refused", 4401);
+          refuse(ws, res.reason, "pairing refused", 4401);
           return;
         }
         log?.info(`desktop link: paired device ${res.device.deviceId.slice(0, 12)}`);
@@ -560,9 +615,11 @@ export async function startDesktopLinkServer(
       if (state.phase === "new" && type === "hello") {
         const deviceId = typeof msg.deviceId === "string" ? msg.deviceId.trim().toLowerCase() : "";
         if (!/^[0-9a-f]{64}$/.test(deviceId)) {
-          fail(ws, "invalid-hello", "hello needs a deviceId", 4401);
+          refuse(ws, "invalid-hello", "hello needs a deviceId", 4401);
           return;
         }
+        logDevice = deviceId.slice(0, 12);
+        connectionLog("connect identified");
         // Always issue a challenge, known device or not: no device enumeration.
         const nonce = crypto.randomBytes(32).toString("base64url");
         state = { phase: "challenged", deviceId, nonce };
@@ -576,7 +633,7 @@ export async function startDesktopLinkServer(
           !device ||
           !verifyDesktopSignature(device.deviceKey, desktopChallengePayload(nonce), msg.signature)
         ) {
-          fail(ws, "invalid-proof", "challenge failed", 4401);
+          refuse(ws, "invalid-proof", "challenge failed", 4401);
           return;
         }
         const { sessionToken } = becomeReady(device);
@@ -611,7 +668,7 @@ export async function startDesktopLinkServer(
             timer: null,
           };
           scopeStates.set(sub, scopeState);
-          sendSubscribed(scopeState, scopeFor(sub.signalId));
+          sendSubscribed(scopeState, scopeFor(sub.signalId), "subscribe");
         };
         if (msg.sessions === "all-mine") {
           sub.subscription = { mode: "all-mine" };
@@ -619,7 +676,7 @@ export async function startDesktopLinkServer(
           return;
         }
         if (!Array.isArray(msg.sessions) || msg.sessions.length > MAX_SUBSCRIBE_KEYS) {
-          fail(ws, "invalid-subscribe", 'sessions must be a list of keys or "all-mine"');
+          refuse(ws, "invalid-subscribe", 'sessions must be a list of keys or "all-mine"');
           return;
         }
         const accepted: string[] = [];
@@ -687,12 +744,12 @@ export async function startDesktopLinkServer(
         ws.send(JSON.stringify({ type: "pong" }));
         return;
       }
-      fail(ws, "unexpected-message", `unexpected message in phase ${state.phase}`);
+      refuse(ws, "unexpected-message", `unexpected message in phase ${state.phase}`);
     };
 
     ws.on("message", (data, isBinary) => {
       if (isBinary) {
-        fail(ws, "binary", "plain JSON text messages only");
+        refuse(ws, "binary", "plain JSON text messages only");
         return;
       }
       const text = rawDataToString(data);
@@ -700,11 +757,11 @@ export async function startDesktopLinkServer(
       try {
         msg = JSON.parse(text);
       } catch {
-        fail(ws, "invalid-json", "messages are plain JSON");
+        refuse(ws, "invalid-json", "messages are plain JSON");
         return;
       }
       if (!msg || typeof msg !== "object" || Array.isArray(msg)) {
-        fail(ws, "invalid-message", "messages are JSON objects");
+        refuse(ws, "invalid-message", "messages are JSON objects");
         return;
       }
       // Only an upload may exceed the normal 64 kB message limit.
@@ -712,12 +769,12 @@ export async function startDesktopLinkServer(
         (msg as { type?: unknown }).type !== "upload" &&
         Buffer.byteLength(text, "utf8") > MAX_MESSAGE_BYTES
       ) {
-        fail(ws, "too-large", "message too large", 1009);
+        refuse(ws, "too-large", "message too large", 1009);
         return;
       }
       handle(msg as Record<string, unknown>).catch((err) => {
         log?.warn(`desktop link: message failed: ${String(err)}`);
-        fail(ws, "internal", "internal error", 1011);
+        refuse(ws, "internal", "internal error", 1011);
       });
     });
   });
@@ -795,7 +852,7 @@ export async function startDesktopLinkServer(
         return { devices: 0 };
       }
       await rosters.refreshIfStale();
-      const deviceIds = hub.audienceDevices(sessionKey);
+      const deviceIds = hub.audienceDevices(sessionKey, { entireScope: true });
       if (deviceIds.length === 0) {
         return { devices: 0 };
       }
@@ -846,6 +903,7 @@ export async function startDesktopLinkServer(
       offAgent();
       offDelivery();
       offRawTool();
+      offCollaboration();
       for (const sub of Array.from(scopeStates.keys())) {
         forgetScope(sub);
       }

@@ -297,3 +297,46 @@ describe("desktop link commands (desktop-link §8)", () => {
     expect(runCommand).not.toHaveBeenCalled();
   });
 });
+
+describe("desktop models wire (§11)", () => {
+  it("returns current and choices and forwards set-model including its status", async () => {
+    await start();
+    const c = await device(A);
+    runCommand.mockResolvedValueOnce({
+      ok: true,
+      text: "Current: provider-a/model-one",
+      current: "provider-a/model-one",
+      choices: [{ key: "provider-a/model-one", alias: "one", name: "One" }],
+    });
+    c.send({ type: "command", id: "models", sessionKey: A_DM, command: "models" });
+    expect(await c.waitFor((m) => m.id === "models")).toMatchObject({
+      type: "command-result",
+      ok: true,
+      current: "provider-a/model-one",
+      choices: [{ key: "provider-a/model-one", alias: "one", name: "One" }],
+    });
+    c.send({ type: "command", id: "switch", sessionKey: A_DM, command: "set-model", model: "one" });
+    expect(await c.waitFor((m) => m.id === "switch")).toMatchObject({
+      ok: true,
+      status: { model: "provider-a/model-one" },
+    });
+    expect(runCommand).toHaveBeenLastCalledWith({
+      sessionKey: A_DM,
+      command: "set-model",
+      model: "one",
+      signalId: A,
+    });
+    runCommand.mockClear();
+    for (const command of ["models", "set-model"]) {
+      c.send({
+        type: "command",
+        id: command + "-forbidden",
+        sessionKey: B_DM,
+        command,
+        model: "one",
+      });
+      expect(await c.waitFor((m) => m.id === command + "-forbidden")).toMatchObject({ ok: false });
+    }
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+});
