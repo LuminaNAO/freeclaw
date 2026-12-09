@@ -275,6 +275,109 @@ Trust boundary: the gate trusts the sender ids that the `signal-cli` daemon repo
 - Inbound messages are normalized into the shared channel envelope.
 - Replies always route back to the same number or group.
 
+## Call notes (1:1 voice calls)
+
+Off by default. With `channels.signal.callNotes.enabled`, the agent answers a 1:1 Signal voice call from an allowed
+caller, records what the caller says, and when the call ends posts the transcript to the same 1:1 chat:
+
+```
+Call transcript (2026-12-01 10:15 UTC, 3:42):
+<what was said>
+```
+
+The same text goes to that chat's agent session as a normal inbound turn (`[Signal voice call, 3:42] <text>`), so the
+agent replies as usual. A call with no speech posts `Call transcript: no speech detected (<m:ss>)`. If answering,
+recording or transcribing fails, the chat gets one line, `Call notes failed: <reason>`, and the gateway logs it.
+
+- **Who:** only uuids in `callNotes.allowFrom`. Everyone else is rejected; `[]` answers nobody. Group calls are joined
+  only in `callNotes.groups` (see below). One call at a time across 1:1 and group calls: a second call is rejected as
+  busy. The trust gate (when on) and `dmPolicy`/`allowFrom`
+  still apply to the session turn, exactly as for a text message.
+- **Never speaks:** the agent sends no audio and never starts a call.
+- **Ending:** the call ends when the caller hangs up or after `callNotes.maxMinutes` (default 60), when the agent hangs
+  up and still posts the transcript. The recorder is always stopped; a call still listed 5 s after hang-up is logged
+  as stuck.
+- **Audio:** `<stateDir>/call-notes/<callId>/call.wav` (dir 0700, file 0600), recorded with `parec` from the call
+  tunnel's output device monitor (48 kHz mono). It is deleted after a successful transcript (`keepAudio: true` keeps
+  it) and kept when transcription fails, for debugging.
+- **Speech to text:** the agent's own `tools.media.audio` config (the same one voice notes use). Nothing leaves the box
+  unless that config points at a cloud provider. For this recording the audio size and time limits are raised to fit
+  the call; per-model limits you set still apply.
+- **Needs:** the socket transport, signal-cli 0.14.9 or newer (call events), `parec` (PulseAudio/PipeWire tools), and
+  `signal-call-tunnel` built on RingRTC 2.72.0 or newer at `callNotes.tunnelBin` (absolute path). A gateway-owned
+  daemon gets it as `SIGNAL_CALL_TUNNEL_BIN`; an external daemon (`autoStart: false`) must be started with that
+  variable. The gateway logs which case applies.
+
+```json5
+{
+  channels: {
+    signal: {
+      callNotes: {
+        enabled: true,
+        allowFrom: ["<caller uuid>"],
+        tunnelBin: "/opt/signal-call-tunnel/signal-call-tunnel",
+        maxMinutes: 60,
+        keepAudio: false,
+      },
+    },
+  },
+}
+```
+
+`enabled: true` without `allowFrom` or `tunnelBin` is refused when the config loads.
+
+### Group calls
+
+With group ids in `callNotes.groups`, the agent joins a Signal group call in one of those groups as a silent
+note-taker. When the call ends it posts the transcript to the group and hands it to the group's session as a turn from
+the member who started the call:
+
+```
+Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B):
+Alice Archer: let us move the launch to friday
+Bob B: friday works for me
+```
+
+- **Trigger:** signal-cli's `groupCallUpdate` in an allowed group. Other groups are never joined; `[]` or no `groups`
+  joins none.
+- **Speakers:** turns are cut from the speaking timeline the call reports and labelled with the member's profile
+  name. When there is no timeline, the post is one block plus the list of who was in the call.
+- **Never speaks:** `signal-group-call-tunnel` runs with `--receive-only`. It sends no audio, no video and no
+  signaling, not even its own media key. The other members' media keys, which arrive as opaque call messages, are
+  passed to it only from members of the group whose call is running.
+- **Ending:**
+  - the agent leaves when nobody else has been in the call for 20 s, at `maxMinutes`, or when the channel stops;
+  - the recording, transcription and retention rules are the same as for 1:1 calls;
+  - the session turn follows `groupPolicy`/`groupAllowFrom` and the trust gate for the member who started the call.
+- **After a failure:** a call that failed (the tunnel crashed or exited, the join never
+  completed, `getGroupCallAuth` failed) leaves nothing behind; the next group call update for
+  that group is joined again, also within the same call (era). Only a call the agent was in and
+  left cleanly (it left, or everyone else did) is not rejoined.
+- **Logs:** every group call update is logged where it is decided: received, offered, ignored
+  or dropped with the reason (trust gate, call notes off, no group id, already in or already
+  left that call, an offer still pending), declined by the core with the reason, and how the
+  call ended. Lines carry short hashes of the group and era, never ids, names or message text.
+- **Needs:**
+  - the forked signal-cli with `getGroupCallAuth` and the `callMessage.opaqueMessage` envelope field;
+  - `signal-group-call-tunnel` (RingRTC 2.72.0 or newer) at `callNotes.groupTunnelBin` (absolute path);
+  - the SFU is `https://sfu.voip.signal.org`.
+
+```json5
+{
+  channels: {
+    signal: {
+      callNotes: {
+        enabled: true,
+        allowFrom: [],
+        tunnelBin: "/opt/signal-call-tunnel/signal-call-tunnel",
+        groups: ["<group id>"],
+        groupTunnelBin: "/opt/signal-call-tunnel/signal-group-call-tunnel",
+      },
+    },
+  },
+}
+```
+
 ## Media + limits
 
 - Outbound text is chunked to `channels.signal.textChunkLimit` (default 4000).
@@ -288,6 +391,21 @@ Trust boundary: the gate trusts the sender ids that the `signal-cli` daemon repo
 - Default media cap: `channels.signal.mediaMaxMb` (default 8).
 - Use `channels.signal.ignoreAttachments` to skip downloading media.
 - Group history context uses `channels.signal.historyLimit` (or `channels.signal.accounts.*.historyLimit`), falling back to `messages.groupChat.historyLimit`. Set `0` to disable (default 50).
+
+## Link previews
+
+Signal link previews are built by the sender. When an outgoing text message contains an http(s)
+URL, OpenClaw fetches that page's head itself and sends the card with the message (signal-cli
+`send` params `previewUrl`, `previewTitle`, `previewDescription`, `previewImage`, the
+`--preview-*` flags):
+
+- First URL only; the card has the page's title (`og:title`, else `<title>`), its description and
+  `og:image` (downloaded to a temp file and removed after the send).
+- 5 s and 2 MB at most, no cookies, http(s) only, public addresses only: loopback, private,
+  link-local, this host's own addresses and its WireGuard/VPN networks are refused (redirects too).
+- Any failure sends the message without a card; a preview never blocks or delays a message beyond
+  the 5 s limit. Messages with attachments get no card.
+- Turn it off with `channels.signal.linkPreviews: false` (default true; per account too).
 
 ## Typing + read receipts
 
@@ -389,6 +507,7 @@ Provider options:
 - `channels.signal.ignoreAttachments`: skip attachment downloads.
 - `channels.signal.ignoreStories`: ignore stories from the daemon.
 - `channels.signal.sendReadReceipts`: forward read receipts.
+- `channels.signal.linkPreviews`: link preview cards on outgoing messages with an http(s) URL (default: true).
 - `channels.signal.dmPolicy`: `pairing | allowlist | open | disabled` (default: pairing).
 - `channels.signal.allowFrom`: DM allowlist (E.164 or `uuid:<id>`). `open` requires `"*"`. Signal has no usernames; use phone/UUID ids.
 - `channels.signal.groupPolicy`: `open | allowlist | disabled` (default: allowlist).
@@ -400,6 +519,7 @@ Provider options:
 - `channels.signal.textChunkLimit`: outbound chunk size (chars).
 - `channels.signal.chunkMode`: `length` (default) or `newline` to split on blank lines (paragraph boundaries) before length chunking.
 - `channels.signal.mediaMaxMb`: inbound/outbound media cap (MB).
+- `channels.signal.callNotes`: answer 1:1 voice calls from `allowFrom` uuids and post the transcript (see [Call notes](#call-notes-1-1-voice-calls)). Fields: `enabled` (default false), `allowFrom`, `tunnelBin` (both required when enabled), `maxMinutes` (default 60), `keepAudio` (default false), `groups` (group ids whose calls are joined; default none), `groupTunnelBin` (required with `groups`).
 
 Related global options:
 

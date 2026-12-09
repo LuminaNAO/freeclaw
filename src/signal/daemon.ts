@@ -25,6 +25,11 @@ export type SignalDaemonOpts = {
   pdeathsigWrapper?: string | null;
   proc?: ProcTable;
   stateDir?: string;
+  /**
+   * signal-call-notes §3: signal-cli finds the call tunnel through this variable. Set only when
+   * callNotes is on; absent, the daemon's environment is the gateway's, unchanged.
+   */
+  callTunnelBin?: string;
 };
 
 export type SignalDaemonHandle = {
@@ -198,6 +203,9 @@ export function spawnSignalDaemon(opts: SignalDaemonOpts): SignalDaemonHandle {
   const { command, args } = buildSignalDaemonSpawnCommand(opts, wrapper);
   const child = spawn(command, args, {
     stdio: ["ignore", "pipe", "pipe"],
+    ...(opts.callTunnelBin
+      ? { env: { ...process.env, SIGNAL_CALL_TUNNEL_BIN: opts.callTunnelBin } }
+      : {}),
   });
   const log = opts.runtime?.log ?? (() => {});
   const error = opts.runtime?.error ?? (() => {});

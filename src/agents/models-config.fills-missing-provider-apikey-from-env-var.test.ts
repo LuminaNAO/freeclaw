@@ -368,9 +368,9 @@ describe("models-config", () => {
     });
   });
 
-  it("preserves non-empty agent apiKey but lets explicit config baseUrl win in merge mode", async () => {
+  it("lets explicit config apiKey and baseUrl win over stale agent values in merge mode", async () => {
     await expectCustomProviderMergeResult({
-      expectedApiKey: "AGENT_KEY",
+      expectedApiKey: "CONFIG_KEY",
       expectedBaseUrl: "https://config.example/v1",
     });
   });
@@ -379,7 +379,7 @@ describe("models-config", () => {
     await expectCustomProviderMergeResult({
       existingProviderKey: "custom",
       configProviderKey: " custom ",
-      expectedApiKey: "AGENT_KEY",
+      expectedApiKey: "CONFIG_KEY",
       expectedBaseUrl: "https://config.example/v1",
     });
   });
@@ -387,7 +387,7 @@ describe("models-config", () => {
   it("replaces stale merged baseUrl when the provider api changes", async () => {
     await expectCustomProviderMergeResult({
       seedProvider: createAgentSeedProvider({ api: "openai-completions" }),
-      expectedApiKey: "AGENT_KEY",
+      expectedApiKey: "CONFIG_KEY",
       expectedBaseUrl: "https://config.example/v1",
     });
   });
@@ -409,8 +409,26 @@ describe("models-config", () => {
           ],
         },
       });
-      expect(parsed.providers.custom?.apiKey).toBe("AGENT_KEY");
+      expect(parsed.providers.custom?.apiKey).toBe("CONFIG_KEY");
       expect(parsed.providers.custom?.baseUrl).toBe("https://config.example/v1");
+    });
+  });
+
+  it("keeps the stored agent apiKey and baseUrl when config does not set them", async () => {
+    await withTempHome(async () => {
+      await writeAgentModelsJson({ providers: { custom: createAgentSeedProvider() } });
+      const { apiKey: _apiKey, baseUrl: _baseUrl, ...withoutAuth } = createMergeConfigProvider();
+      await ensureOpenClawModelsJson({
+        models: {
+          mode: "merge",
+          providers: { custom: withoutAuth as ReturnType<typeof createMergeConfigProvider> },
+        },
+      });
+      const parsed = await readGeneratedModelsJson<{
+        providers: Record<string, { apiKey?: string; baseUrl?: string }>;
+      }>();
+      expect(parsed.providers.custom?.apiKey).toBe("AGENT_KEY");
+      expect(parsed.providers.custom?.baseUrl).toBe("https://agent.example/v1");
     });
   });
 

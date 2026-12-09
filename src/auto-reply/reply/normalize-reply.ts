@@ -1,4 +1,5 @@
 import { sanitizeUserFacingText } from "../../agents/pi-embedded-helpers.js";
+import { toPlainFailureText } from "../../agents/plain-failure.js";
 import { stripHeartbeatToken } from "../heartbeat.js";
 import {
   HEARTBEAT_TOKEN,
@@ -80,6 +81,11 @@ export function normalizeReplyPayload(
     text = stripped.text;
   }
 
+  // gateway-plain-errors §1: a failed run reaches the channel as one plain line. Producers convert
+  // (and log with the run id); this catches any error payload that was not converted yet.
+  if (text && payload.isError && !payload.isToolWarning) {
+    text = toPlainFailureText(text, { source: "reply" });
+  }
   if (text) {
     text = sanitizeUserFacingText(text, { errorContext: Boolean(payload.isError) });
   }

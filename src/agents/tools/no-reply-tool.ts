@@ -51,6 +51,11 @@ export function createNoReplyTool(opts: {
 
 /** True when an assistant message contains a `no_reply` tool call. */
 export function hasNoReplyToolCall(message: unknown): boolean {
+  return hasToolCallNamed(message, NO_REPLY_TOOL_NAME);
+}
+
+/** True when an assistant message contains a call of the tool `name`. */
+export function hasToolCallNamed(message: unknown, name: string): boolean {
   const content = (message as { content?: unknown } | undefined)?.content;
   if (!Array.isArray(content)) {
     return false;
@@ -61,7 +66,7 @@ export function hasNoReplyToolCall(message: unknown): boolean {
       typeof block === "object" &&
       (block as { type?: unknown }).type === "toolCall" &&
       typeof (block as { name?: unknown }).name === "string" &&
-      (block as { name: string }).name.trim().toLowerCase() === NO_REPLY_TOOL_NAME,
+      (block as { name: string }).name.trim().toLowerCase() === name,
   );
 }
 

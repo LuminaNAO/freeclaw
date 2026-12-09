@@ -18,6 +18,7 @@ import type { MsgContext } from "../templating.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { emitResetCommandHooks, type ResetCommandAction } from "./commands-core.js";
+import { applyDesktopUploadsToTurn } from "./desktop-uploads.js";
 import { resolveDefaultModel } from "./directive-handling.js";
 import { resolveReplyDirectives } from "./get-reply-directives.js";
 import { handleInlineActions } from "./get-reply-inline-actions.js";
@@ -355,6 +356,9 @@ export async function getReplyFromConfig(
   await maybeEmitMissingResetHooks();
   directives = inlineActionResult.directives;
   abortedLastRun = inlineActionResult.abortedLastRun ?? abortedLastRun;
+
+  // desktop-link §6: files uploaded from FreeClaw Desktop join this turn as attachments.
+  applyDesktopUploadsToTurn({ ctx, sessionCtx, sessionKey, isHeartbeat: opts?.isHeartbeat });
 
   await stageSandboxMedia({
     ctx,

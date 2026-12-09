@@ -15,6 +15,8 @@ describe("method scope resolution", () => {
     ["config.patch", ["operator.admin"]],
     ["wizard.start", ["operator.admin"]],
     ["update.run", ["operator.admin"]],
+    ["desktop.devices.list", ["operator.admin"]],
+    ["desktop.devices.revoke", ["operator.admin"]],
   ])("resolves least-privilege scopes for %s", (method, expected) => {
     expect(resolveLeastPrivilegeOperatorScopesForMethod(method)).toEqual(expected);
   });

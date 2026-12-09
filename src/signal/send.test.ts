@@ -130,6 +130,28 @@ describe("sendMessageSignal", () => {
     expect(rpcMock.mock.lastCall?.[1]).not.toHaveProperty("voiceNote");
   });
 
+  it("sends an inline attachment as a signal-cli data URI with its name and type (desktop-link §2.1)", async () => {
+    await sendMessageSignal(
+      "uuid:00000000-0000-4000-8000-00000000000a",
+      "FreeClaw Desktop pairing",
+      {
+        textMode: "plain",
+        attachmentData: {
+          fileName: "freeclaw-pair.json",
+          contentType: "application/vnd.freeclaw-pair+json",
+          data: Buffer.from('{"v":1}'),
+        },
+      },
+    );
+    expect(resolveOutboundAttachmentFromUrlMock).not.toHaveBeenCalled();
+    const params = rpcMock.mock.lastCall?.[1] as Record<string, unknown>;
+    expect(params.message).toBe("FreeClaw Desktop pairing");
+    expect(params.recipient).toEqual(["00000000-0000-4000-8000-00000000000a"]);
+    expect(params.attachments).toEqual([
+      `data:application/vnd.freeclaw-pair+json;filename=freeclaw-pair.json;base64,${Buffer.from('{"v":1}').toString("base64")}`,
+    ]);
+  });
+
   it("sends to the bare uuid for uuid:<uuid> targets (uuid ARCH §2.2)", async () => {
     await sendMessageSignal("uuid:00000000-0000-4000-8000-00000000000a", "hi");
     expect(rpcMock).toHaveBeenCalledWith(

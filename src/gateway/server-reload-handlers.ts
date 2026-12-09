@@ -1,3 +1,4 @@
+import { releaseRemovedAgents } from "../agents/agent-removal.js";
 import { getActiveEmbeddedRunCount } from "../agents/pi-embedded-runner/runs.js";
 import { getTotalPendingReplies } from "../auto-reply/reply/dispatcher-registry.js";
 import type { CliDeps } from "../cli/deps.js";
@@ -58,12 +59,20 @@ export function createGatewayReloadHandlers(params: {
   };
   logReload: { info: (msg: string) => void; warn: (msg: string) => void };
   createHealthMonitor: (checkIntervalMs: number) => ChannelHealthMonitor;
+  /** Config in effect before the first hot reload; lets a reload see which agents were removed. */
+  initialConfig?: ReturnType<typeof loadConfig>;
 }) {
+  let appliedConfig = params.initialConfig;
   const applyHotReload = async (
     plan: GatewayReloadPlan,
     nextConfig: ReturnType<typeof loadConfig>,
   ) => {
     setGatewaySigusr1RestartPolicy({ allowExternal: isRestartEnabled(nextConfig) });
+    // Stale-cwd design §2: an agent removed from agents.list leaves no cached state behind.
+    if (appliedConfig) {
+      releaseRemovedAgents(appliedConfig, nextConfig);
+    }
+    appliedConfig = nextConfig;
     const state = params.getState();
     const nextState = { ...state };
 

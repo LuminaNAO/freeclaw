@@ -27,12 +27,14 @@ import { createTypingCallbacks } from "../../channels/typing.js";
 import { resolveChannelGroupRequireMention } from "../../config/group-policy.js";
 import { readSessionUpdatedAt, resolveStorePath } from "../../config/sessions.js";
 import { danger, logVerbose, shouldLogVerbose } from "../../globals.js";
+import { emitDesktopDelivery } from "../../infra/desktop-delivery-events.js";
 import { kindFromMime } from "../../media/mime.js";
 import {
   DM_GROUP_ACCESS_REASON,
   resolvePinnedMainDmOwnerFromAllowlist,
 } from "../../security/dm-policy-shared.js";
 import { normalizeE164 } from "../../utils.js";
+import { logTag } from "../call-notes-group.js";
 import { migrateSignalDmSessionToUuid } from "../dm-session-rekey.js";
 import {
   formatSignalPairingIdLine,
@@ -50,6 +52,8 @@ import { sendMessageSignal, sendReadReceiptSignal, sendTypingSignal } from "../s
 import type { SignalTrustedSender } from "../trust/gate.js";
 import { handleSignalDirectMessageAccess, resolveSignalAccessState } from "./access-policy.js";
 import type {
+  SignalCallNotesHooks,
+  SignalDataMessage,
   SignalEnvelope,
   SignalEventHandlerDeps,
   SignalReactionMessage,
@@ -312,11 +316,16 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       },
     });
 
+    // desktop-link §4 `delivered`: remember the run this turn started so its final reply's
+    // Signal timestamp can be reported. Observation only; delivery is unchanged.
+    let desktopRunId: string | undefined;
     const { dispatcher, replyOptions, markDispatchIdle } = createReplyDispatcherWithTyping({
       ...prefixOptions,
       humanDelay: resolveHumanDelayConfig(deps.cfg, route.agentId),
       typingCallbacks,
-      deliver: async (payload) => {
+      deliver: async (payload, info) => {
+        // The run's reply messages (block-streamed or final); tool summaries are not the reply.
+        const runId = info?.kind !== "tool" ? desktopRunId : undefined;
         await deps.deliverReplies({
           replies: [payload],
           target: ctxPayload.To,
@@ -328,6 +337,17 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
           runtime: deps.runtime,
           maxBytes: deps.mediaMaxBytes,
           textLimit: deps.textLimit,
+          ...(runId
+            ? {
+                onSent: (messageTimestamp: number) =>
+                  emitDesktopDelivery({
+                    runId,
+                    sessionKey: route.sessionKey,
+                    channel: "signal",
+                    messageTimestamp,
+                  }),
+              }
+            : {}),
         });
       },
       onError: (err, info) => {
@@ -341,6 +361,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       dispatcher,
       replyOptions: {
         ...replyOptions,
+        onAgentRunStart: (runId) => {
+          desktopRunId = runId;
+        },
         disableBlockStreaming:
           typeof deps.blockStreaming === "boolean" ? !deps.blockStreaming : undefined,
         onModelSelected,
@@ -509,8 +532,136 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     return true;
   }
 
-  return async (event: { event?: string; data?: string }) => {
+  /**
+   * signal-call-notes §3: a call transcript enters the peer's 1:1 session through the same
+   * inbound path a text message takes (trust gate, routing, session record, reply dispatch).
+   * Never a command: the body starts with the "[Signal voice call" marker.
+   */
+  async function injectCallTranscript(params: {
+    peer: { uuid: string; number?: string };
+    text: string;
+  }): Promise<boolean> {
+    const sender = resolveSignalSender({
+      sourceUuid: params.peer.uuid,
+      sourceNumber: params.peer.number,
+    });
+    if (!sender) {
+      return false;
+    }
+    const gateResult = await deps.trustGate.evaluate({
+      envelope: { sourceUuid: params.peer.uuid, sourceNumber: params.peer.number },
+      kind: "dm",
+    });
+    if (!gateResult.allow) {
+      return false;
+    }
+    // Same DM access rule as a text message; a call never triggers a pairing reply.
+    const { dmAccess } = await resolveSignalAccessState({
+      accountId: deps.accountId,
+      dmPolicy: deps.dmPolicy,
+      groupPolicy: deps.groupPolicy,
+      allowFrom: deps.allowFrom,
+      groupAllowFrom: deps.groupAllowFrom,
+      sender,
+    });
+    if (dmAccess.decision !== "allow") {
+      return false;
+    }
+    const senderRecipient = resolveSignalRecipient(sender);
+    if (!senderRecipient) {
+      return false;
+    }
+    const senderDisplay = formatSignalSenderDisplay(sender);
+    await handleSignalInboundMessage({
+      senderName: senderDisplay,
+      senderDisplay,
+      senderRecipient,
+      senderPeerId: resolveSignalPeerId(sender),
+      senderE164: sender.kind === "uuid" ? sender.e164 : undefined,
+      isGroup: false,
+      bodyText: params.text,
+      commandBody: params.text,
+      timestamp: Date.now(),
+      commandAuthorized: false,
+      trusted: gateResult.trusted,
+    });
+    return true;
+  }
+
+  /**
+   * signal-call-notes §6: a group call transcript enters the group's session through the same
+   * inbound path a group message takes, attributed to the member who started the call (trust
+   * gate and group access apply). Never a command; the agent was in the call, so it counts as
+   * addressed to the agent.
+   */
+  async function injectGroupCallTranscript(params: {
+    groupId: string;
+    groupName?: string;
+    starter: { uuid: string; name?: string };
+    text: string;
+  }): Promise<boolean> {
+    const sender = resolveSignalSender({ sourceUuid: params.starter.uuid });
+    if (!sender) {
+      return false;
+    }
+    const gateResult = await deps.trustGate.evaluate({
+      envelope: { sourceUuid: params.starter.uuid },
+      kind: "group",
+      groupId: params.groupId,
+    });
+    if (!gateResult.allow) {
+      return false;
+    }
+    const { resolveAccessDecision } = await resolveSignalAccessState({
+      accountId: deps.accountId,
+      dmPolicy: deps.dmPolicy,
+      groupPolicy: deps.groupPolicy,
+      allowFrom: deps.allowFrom,
+      groupAllowFrom: deps.groupAllowFrom,
+      sender,
+    });
+    if (resolveAccessDecision(true).decision !== "allow") {
+      return false;
+    }
+    const senderRecipient = resolveSignalRecipient(sender);
+    if (!senderRecipient) {
+      return false;
+    }
+    const senderDisplay = formatSignalSenderDisplay(sender);
+    await handleSignalInboundMessage({
+      senderName: params.starter.name ?? senderDisplay,
+      senderDisplay,
+      senderRecipient,
+      senderPeerId: resolveSignalPeerId(sender),
+      groupId: params.groupId,
+      ...(params.groupName ? { groupName: params.groupName } : {}),
+      isGroup: true,
+      bodyText: params.text,
+      commandBody: params.text,
+      timestamp: Date.now(),
+      commandAuthorized: false,
+      wasMentioned: true,
+      trusted: gateResult.trusted,
+    });
+    return true;
+  }
+
+  let callNotesHooks: SignalCallNotesHooks | undefined;
+  const setCallNotesHooks = (hooks: SignalCallNotesHooks | undefined) => {
+    callNotesHooks = hooks;
+  };
+
+  const handleEvent = async (event: { event?: string; data?: string }) => {
+    // signal-call-notes §6: an event carrying a group call update is never dropped silently,
+    // even before it is parsed (tags only; never ids, names or text).
+    const earlyCallUpdateDrop = (why: string) =>
+      deps.runtime.log?.(`call notes (signal-group): group call update dropped: ${why}`);
+    const mentionsCallUpdate =
+      typeof event.data === "string" && event.data.includes('"groupCallUpdate"');
     if (event.event !== "receive" || !event.data) {
+      if (mentionsCallUpdate) {
+        earlyCallUpdateDrop("not a receive event");
+      }
       return;
     }
 
@@ -519,6 +670,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       payload = JSON.parse(event.data) as SignalReceivePayload;
     } catch (err) {
       deps.runtime.error?.(`failed to parse event: ${String(err)}`);
+      if (mentionsCallUpdate) {
+        earlyCallUpdateDrop("malformed event");
+      }
       return;
     }
     if (payload?.exception?.message) {
@@ -526,13 +680,26 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     }
     const envelope = payload?.envelope;
     if (!envelope) {
+      if (mentionsCallUpdate) {
+        earlyCallUpdateDrop("event without an envelope");
+      }
       return;
     }
+    const syncSent = (envelope.syncMessage as { sentMessage?: SignalDataMessage | null } | null)
+      ?.sentMessage;
+    const carriesCallUpdate = Boolean(
+      envelope.dataMessage?.groupCallUpdate ??
+      envelope.editMessage?.dataMessage?.groupCallUpdate ??
+      syncSent?.groupCallUpdate,
+    );
 
     // Check for syncMessage (e.g., sentTranscript from other devices)
     // We need to check if it's from our own account to prevent self-reply loops
     const sender = resolveSignalSender(envelope);
     if (!sender) {
+      if (carriesCallUpdate) {
+        earlyCallUpdateDrop("no sender on the envelope");
+      }
       return;
     }
 
@@ -545,6 +712,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       (normalizedAccount != null && sender.e164 === normalizedAccount) ||
       (sender.kind === "uuid" && accountUuid != null && sender.raw.toLowerCase() === accountUuid);
     if (isOwnMessage) {
+      if (carriesCallUpdate) {
+        earlyCallUpdateDrop("sent by our own account");
+      }
       return;
     }
 
@@ -553,6 +723,10 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     // check property existence rather than truthiness to avoid replaying
     // the bot's own sent messages on daemon restart.
     if ("syncMessage" in envelope) {
+      if (carriesCallUpdate) {
+        // A call started from another device of this account: not a call to take notes of.
+        earlyCallUpdateDrop("sync message from a linked device");
+      }
       return;
     }
 
@@ -574,15 +748,76 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
           : dataMessage
             ? "dm"
             : "other";
+    // signal-call-notes §6: every group call update is logged at each decision point, so it can
+    // never be dropped silently (tags only: no ids, names or message text).
+    const groupCallUpdate = dataMessage?.groupCallUpdate;
+    const callUpdateWhere = groupCallUpdate
+      ? `group#${gateGroupId ? logTag(gateGroupId) : "none"} era ${
+          groupCallUpdate.eraId?.trim() ? `#${logTag(groupCallUpdate.eraId.trim())}` : "none"
+        }`
+      : "";
+    const dropCallUpdate = (why: string) =>
+      deps.runtime.log?.(
+        `call notes (signal-group): group call update in ${callUpdateWhere} dropped: ${why}`,
+      );
     const gateResult = await deps.trustGate.evaluate({
       envelope,
       kind: gateKind,
       groupId: gateGroupId,
     });
     if (!gateResult.allow) {
+      if (groupCallUpdate) {
+        dropCallUpdate(`sender denied by the trust gate (${gateResult.reason})`);
+      }
       return;
     }
     const trusted = gateResult.trusted;
+
+    // signal-call-notes §6: group call triggers and media keys go to call notes (when on) and
+    // nowhere else; they never reach a session as messages.
+    const hooks = callNotesHooks;
+    const senderAci = sender.kind === "uuid" ? sender.raw.toLowerCase() : undefined;
+    const opaqueMessage = envelope.callMessage?.opaqueMessage;
+    if (opaqueMessage) {
+      if (hooks && senderAci && typeof opaqueMessage.opaque === "string") {
+        hooks.onOpaqueCallMessage({
+          senderAci,
+          senderDeviceId: typeof envelope.sourceDevice === "number" ? envelope.sourceDevice : 0,
+          opaque: opaqueMessage.opaque,
+          ...(typeof envelope.timestamp === "number" ? { sentAt: envelope.timestamp } : {}),
+        });
+      }
+      return;
+    }
+    if (hooks && senderAci && gateGroupId && envelope.sourceName?.trim()) {
+      hooks.noteName(senderAci, envelope.sourceName.trim());
+    }
+    if (groupCallUpdate && !gateGroupId) {
+      dropCallUpdate("no group id on the message");
+    } else if (groupCallUpdate && !senderAci) {
+      dropCallUpdate("sender has no uuid");
+    } else if (groupCallUpdate && !hooks) {
+      dropCallUpdate("group call notes are off (callNotes.enabled, groups, groupTunnelBin)");
+    }
+    if (dataMessage?.groupCallUpdate && gateGroupId && senderAci) {
+      if (hooks) {
+        const eraId = dataMessage.groupCallUpdate.eraId?.trim();
+        hooks.onGroupCallUpdate({
+          groupId: gateGroupId,
+          ...(dataMessage.groupInfo?.groupName
+            ? { groupName: dataMessage.groupInfo.groupName }
+            : {}),
+          ...(eraId ? { eraId } : {}),
+          starter: {
+            uuid: senderAci,
+            ...(envelope.sourceName?.trim() ? { name: envelope.sourceName.trim() } : {}),
+          },
+        });
+      }
+      if (!dataMessage.message?.trim() && !dataMessage.attachments?.length) {
+        return;
+      }
+    }
     const reaction = deps.isSignalReactionMessage(envelope.reactionMessage)
       ? envelope.reactionMessage
       : deps.isSignalReactionMessage(dataMessage?.reaction)
@@ -909,4 +1144,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       trusted,
     });
   };
+  return Object.assign(handleEvent, {
+    injectCallTranscript,
+    injectGroupCallTranscript,
+    setCallNotesHooks,
+  });
 }

@@ -11,6 +11,7 @@ import { getDefaultMediaLocalRoots } from "../../media/local-roots.js";
 import { imageMimeFromFormat } from "../../media/mime.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { optionalStringEnum, stringEnum } from "../schema/typebox.js";
+import { resolveRelativeToWorkspace } from "../workspace-dir.js";
 import { type AnyAgentTool, imageResult, jsonResult, readStringParam } from "./common.js";
 import { callGatewayTool, readGatewayCallOptions } from "./gateway.js";
 import { resolveNodeId } from "./nodes-utils.js";
@@ -27,12 +28,12 @@ const CANVAS_ACTIONS = [
 
 const CANVAS_SNAPSHOT_FORMATS = ["png", "jpg", "jpeg"] as const;
 
-async function readJsonlFromPath(jsonlPath: string): Promise<string> {
+async function readJsonlFromPath(jsonlPath: string, workspaceDir?: string): Promise<string> {
   const trimmed = jsonlPath.trim();
   if (!trimmed) {
     return "";
   }
-  const resolved = path.resolve(trimmed);
+  const resolved = path.resolve(resolveRelativeToWorkspace(trimmed, workspaceDir));
   const roots = getDefaultMediaLocalRoots();
   if (!isInboundPathAllowed({ filePath: resolved, roots })) {
     if (shouldLogVerbose()) {
@@ -77,7 +78,11 @@ const CanvasToolSchema = Type.Object({
   jsonlPath: Type.Optional(Type.String()),
 });
 
-export function createCanvasTool(options?: { config?: OpenClawConfig }): AnyAgentTool {
+export function createCanvasTool(options?: {
+  config?: OpenClawConfig;
+  /** The run's own workspace: relative paths resolve here, never against the process cwd. */
+  workspaceDir?: string;
+}): AnyAgentTool {
   const imageSanitization = resolveImageSanitizationLimits(options?.config);
   return {
     label: "Canvas",
@@ -196,7 +201,7 @@ export function createCanvasTool(options?: { config?: OpenClawConfig }): AnyAgen
             typeof params.jsonl === "string" && params.jsonl.trim()
               ? params.jsonl
               : typeof params.jsonlPath === "string" && params.jsonlPath.trim()
-                ? await readJsonlFromPath(params.jsonlPath)
+                ? await readJsonlFromPath(params.jsonlPath, options?.workspaceDir)
                 : "";
           if (!jsonl.trim()) {
             throw new Error("jsonl or jsonlPath required");

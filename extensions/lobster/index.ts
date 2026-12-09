@@ -11,7 +11,7 @@ export default function register(api: OpenClawPluginApi) {
       if (ctx.sandboxed) {
         return null;
       }
-      return createLobsterTool(api) as AnyAgentTool;
+      return createLobsterTool(api, { workspaceDir: ctx.workspaceDir }) as AnyAgentTool;
     }) as OpenClawPluginToolFactory,
     { optional: true },
   );

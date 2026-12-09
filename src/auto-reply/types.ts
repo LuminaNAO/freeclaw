@@ -88,6 +88,11 @@ export type ReplyPayload = {
    */
   textIsTranscript?: boolean;
   isError?: boolean;
+  /**
+   * An `isError` payload that warns about a failed tool call in an otherwise answered run (not a
+   * failed run): kept as is instead of the plain failure line (gateway-plain-errors §1).
+   */
+  isToolWarning?: boolean;
   /** Marks this payload as a reasoning/thinking block. Channels that do not
    *  have a dedicated reasoning lane (e.g. WhatsApp, web) should suppress it. */
   isReasoning?: boolean;

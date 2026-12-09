@@ -1,0 +1,194 @@
+# Desktop link: the gateway side of FreeClaw Desktop (operator-owned)
+
+Operator, 28 Nov 2026. Engineers never edit this file; a gap is BLOCKED with the exact question.
+
+A freeclaw gateway can serve a FreeClaw Desktop app that a paired human runs on their own machine. The app shows
+that human the agent's live work in the chats they share with the agent. This file is the gateway side only. The app
+is a separate repository; its contract with the gateway is section 4.
+
+## 1. Switch and listener
+
+- Config `gateway.desktopLink`: `{ enabled: false (default), bind: "<address>", port: <int>, tls: { certFile,
+keyFile } }`.
+  - Off by default. When off, nothing listens and nothing changes.
+  - The listener is separate from the main gateway port, which stays where it is (loopback).
+  - It is TLS only, and `bind` must be an explicit address, never 0.0.0.0. On our hosts that is the WireGuard address.
+  - A self-signed key pair is fine. Its SHA-256 fingerprint is what the pairing block pins.
+- Its own WebSocket endpoint `/desktop`. Plain JSON messages. There is no other route on that listener.
+
+## 2. Pairing (by DM; no QR, no typed codes)
+
+- **New tool `desktop_pair`**, available to the agent in a Signal DM only. When the human asks in plain words to pair
+  their FreeClaw Desktop, the agent calls it.
+  - The tool creates a one-time token bound to the DM sender's Signal id: 32 random bytes, valid 10 minutes, single
+    use, and only its hash is stored.
+  - It returns the pairing block, which the agent sends back in that DM as one fenced block tagged `freeclaw-pair`:
+    `{ v: 1, agent: <display name>, url: "wss://<bind>:<port>/desktop", fp: "<sha256 of the TLS cert>",
+token: "<base64url>", exp: <unix seconds> }`.
+  - The tool refuses in a group, refuses when the link is disabled, and refuses a sender not in `allowFrom`.
+- **Claim:** the app connects and sends `{ type: "pair", token, deviceKey: <ed25519 public key>, deviceName }`.
+  - The gateway checks the token (hash, unused, not expired), then binds `deviceKey` to the token's Signal id in
+    `<state>/desktop/devices.json` (0600), and marks the token used.
+  - It replies `{ type: "paired", agent, signalId }`.
+- **Later connections:** a signed challenge with the device key (`hello` -> `challenge` -> `prove`). Revoke with
+  `openclaw desktop devices list|revoke` (CLI and gateway method).
+
+## 3. Scope (enforced here, never in the app)
+
+- A device belongs to exactly one Signal id, the human's. It may see only sessions that human takes part in:
+  - their DM session with the agent (`...:signal:direct:<their id>`);
+  - Signal group sessions whose group roster (signal-cli `listGroups`, cached 5 minutes) includes their id.
+- It never sees anyone else's DM, cron or isolated runs, sub-agents or swarms. Those are only shown if a session it
+  may see is their parent, and that is not in v1: v1 excludes them.
+- One agent per chat (multi-agent groups are not in scope).
+
+## 4. Protocol (server to app)
+
+After `hello`/`prove`, the app sends `{ type: "subscribe", sessions: [<session key>...] }` (or `"all-mine"`). The
+gateway streams, per allowed session:
+
+- `run`: `{ runId, sessionKey, phase: start|end|error, model, thinking }`;
+- `assistant`: `{ runId, seq, text, delta }`, the streamed answer;
+- `tool`: `{ runId, seq, phase, name, args, result, partialResult, durationMs, error }`. This is the COMPLETE raw
+  tool stream (operator, 28 Nov). Results are not stripped. The gateway's existing log redaction of secrets applies
+  before sending.
+- `status`: `{ sessionKey, model, thinking, contextUsed, contextLimit, compactions, queueDepth }`, sent on every run
+  start and end, and on change;
+- `delivered`: `{ runId, sessionKey, channel: "signal", messageTimestamp }`. This is the Signal timestamp of the
+  final reply the gateway delivered, so the app can link the streamed run to its Signal message;
+- `canvas`: reserved for M4 (not built now).
+  Source: the same agent events the WebSocket broadcaster already gets (`server-chat.ts`), plus the Signal outbound
+  result for `delivered`. It is a subscriber; it never changes how runs work.
+
+## 5. Tests
+
+- Off by default (no listener).
+- Refuses a bind of 0.0.0.0. TLS is required.
+- `desktop_pair`: DM-only, sender in allowFrom, the token is single use and expires, only its hash is stored.
+- Claim binds the device key. A wrong or used token is refused. The challenge works with the device key and a wrong
+  key is refused.
+- Scope:
+  - a device of person A gets A's DM and A's groups only;
+  - it never gets B's DM, crons or sub-agents;
+  - a roster change (A removed from a group) stops that group within the cache window.
+- Every stream type arrives, tool results are complete, and secrets are redacted.
+- `delivered` matches the Signal send result.
+- Revoke drops a live connection.
+
+## 6. Agent canvas (operator, 29 Nov; FreeClaw Desktop M4)
+
+- **New agent tool `desktop_canvas`:** `{ action: "show" | "clear", title?, path? | markdown? | table? }`.
+  - `path`: a file in the agent's workspace or its media directory (resolved and confined there; a path outside is
+    refused). The kind is taken from the mime type: image, pdf, text or markdown, csv as a table, anything else a
+    file.
+  - `markdown`: text up to 200 kB.
+  - `table`: `{ columns: [..], rows: [[..]] }`, up to 5,000 rows.
+  - Only sessions with at least one paired desktop subscribed get it. Otherwise the tool returns "no FreeClaw
+    Desktop is connected for this chat" and does nothing.
+  - Max file size 50 MB.
+- **Event:** `canvas`: `{ sessionKey, op: show|clear, item: { id, kind, title, name, mime, size, sha256, text?,
+table? } }`, sent to the subscribed devices of that session's human (the section 3 scope).
+- **Blobs:** `GET /desktop/blob/<sha256>` on the same TLS listener, authorised by the device (signed challenge or the
+  connection's session token). It serves only blobs announced to that device. Blobs are kept 24 h, then removed.
+- **Back from the human:** `{ type: "upload", sessionKey, name, mime, size, data: <base64> }` (max 50 MB), only for
+  a session in that device's scope. It is saved to the session's media inbox and attached to the next turn of that
+  session as a normal inbound attachment, noted "from FreeClaw Desktop". Each upload is recorded in the session
+  transcript.
+- **Tests:**
+  - the tool is refused without a connected desktop;
+  - path confinement;
+  - each kind maps right;
+  - a blob is served only to its device and expires;
+  - an upload outside scope is refused, an oversize one is refused;
+  - an upload arrives on the next turn;
+  - another person's device never gets the event.
+
+## 7. Agent desk on the desktop (operator, 29 Nov; FreeClaw Desktop M4b)
+
+- **New agent tool `desktop_desk`:** `{ action: "show" | "close", url?, reason? }`. The agent calls it after
+  `agentdesk open` with the printed web viewer link, and after `agentdesk close`.
+  - The URL must be http(s) on this gateway host's desktop-link bind address (or an address in
+    `gateway.desktopLink.deskHosts`), with a port in the agentdesk web range. Anything else is refused.
+  - Only for sessions with a subscribed paired desktop, as `desktop_canvas`.
+- **Event:** `desk`: `{ sessionKey, op: open|close, url, reason, at }`, sent to the subscribed devices in scope
+  (section 3).
+- **Tests:** refused without a desktop; URL host and port rules; open and close events reach only in-scope devices.
+
+## 2.1 Pairing just works (operator, 7 Dec 2026 00:38)
+
+Supersedes the "agent sends the block" step of section 2. Found live: the agent wrapped the block in prose, the
+channel formatter stripped the fence, the app found nothing, and the human was told to paste JSON. The human must only
+ask; nothing to paste or read.
+
+- `desktop_pair` sends the pairing message **itself**, straight to the requesting DM through the Signal channel's
+  outbound send (same account, same recipient), never through the model's reply text:
+  - an attachment `freeclaw-pair.json`, content type `application/vnd.freeclaw-pair+json`, holding exactly the block
+    `{ v, agent, url, fp, token, exp }`, and the message body "FreeClaw Desktop pairing".
+  - The tool result given to the model holds **no token and no block**: only `{ sent: true, agent, expiresAt }` and the
+    instruction "Tell the person, in one short sentence, that their desktop is pairing; do not repeat any code."
+  - The model therefore cannot leak, reformat or paste the token.
+- `agent` in the block is the agent's clean display name: the configured name with any parenthesised note stripped
+  (e.g. "Test Claw (given by X, date)" -> "Test Claw").
+- When the link is unreachable for that person is not knowable here: no network advice in the result.
+- After a successful claim, the gateway posts nothing extra to the chat (the app shows its own line).
+- Tests: the tool sends one attachment message with the right name, type and block; the model-facing result has no
+  token; group and non-allowFrom refusals unchanged; the name is cleaned; a send failure returns a plain error and
+  burns the token.
+
+## 7.1 HTTPS desks: the certificate fingerprint travels with the desk link (operator, 8 Dec 2026)
+
+agentdesk now serves its web viewer over https only, with a self-signed certificate per user; `agentdesk open --json`
+and `status --json` print its SHA-256 as `certSha256`. FreeClaw Desktop accepts an https desk link only when the
+`desk` message carries that fingerprint (it pins it, no CA). Today the gateway's `desk` message has no such field, so
+every https desk would be refused by the app.
+
+- `desktop_desk` `show` takes an optional `certSha256` (hex, colons allowed). When absent and the URL is https, the
+  tool reads it itself from `agentdesk status --json` (the desk whose `web` equals the URL), so the model does not have
+  to copy it. An https URL with no fingerprint found is refused with a plain reason.
+- The `desk` message gains `certSha256: string | null` (lowercase hex, no colons). http links keep sending null.
+- The tool description and the agentdesk skill text say the link is now https.
+- Tests: https show with explicit fingerprint; https show where the tool finds it via a fake `agentdesk status`;
+  https with none refused; http unchanged; the message field is normalised.
+
+## 8. Commands from the desktop: compact and status (operator, 8 Dec 2026)
+
+FreeClaw Desktop shows Compact and Status buttons in the header of any chat with a paired agent.
+
+- New client message `{ type: "command", id, sessionKey, command: "compact" | "status" }`, accepted only for a session
+  in the device's scope (section 3). Answer `{ type: "command-result", id, sessionKey, ok, text, status? }`.
+- `compact`: runs the same code path as the `/compact` chat command for that session (the model summarises; the
+  session continues), as if the paired human sent it, without posting anything to the Signal chat. Refused while a
+  run of that session is in progress ("busy, try again when it finishes"). The result text is the same short line
+  `/compact` replies with.
+- `status`: returns the same data as `/status` for that session (model and alias, context used / limit, session key,
+  last run, run in progress, collaboration state) as `status` (structured) and `text` (one plain block).
+- Audit: one log line per command (device, session, command, ok).
+- Tests: in-scope compact and status; out-of-scope refused; compact during a run refused; nothing posted to Signal.
+
+## 9. Link previews on agent replies (operator, 8 Dec 2026)
+
+Signal link previews are built by the sender; agent replies with links arrive with no card today.
+
+- When a Signal reply contains an http(s) URL, the Signal channel fetches the page head itself (title, description,
+  og:image; 5 s, 2 MB, no cookies, no private/loopback/WireGuard targets, http(s) only), and sends the message with
+  signal-cli's `--preview-url`, `--preview-title`, `--preview-description`, `--preview-image` (image downloaded to a
+  temp file, removed after send). First URL only. Any failure sends the message without a preview, never blocks it.
+- Config `channels.signal.linkPreviews` (default true).
+- Tests: preview fields passed for a public URL (fake fetch); private address refused; fetch timeout sends without a
+  preview; off switch.
+
+## 10. Every chat in scope is announced at subscribe (operator, 8 Dec 2026)
+
+FreeClaw Desktop should light up all of a human's chats with an agent as soon as they pair, not only chats where the
+agent has run since. Today `subscribed.sessions` lists only sessions that already exist on the gateway.
+
+- `subscribed` gains `scope: [{ sessionKey, kind: "dm" | "group", groupId?: string, status?: <status message body> }]`:
+  the human's DM session key with this agent, and one entry per Signal group whose roster (the section 3 roster check,
+  `listGroups`, 5 min cache) contains both the human and the agent's own Signal account. The session key for a group
+  is the key the gateway would use for that group (`agent:<agentId>:signal:group:<group id, normalised>`), whether or
+  not the session exists yet. `status` is included when the session exists (same body as the `status` event).
+- `sessions` (existing field) stays as it is for compatibility.
+- A device's live scope follows roster changes: when a group enters or leaves scope, the gateway sends a fresh
+  `subscribed` with the new `scope` (at most once a minute).
+- Tests: DM + two shared groups (one with no session) listed with correct keys and kinds; a group without the agent
+  excluded; a group without the human excluded; status present only for existing sessions; roster change resends.

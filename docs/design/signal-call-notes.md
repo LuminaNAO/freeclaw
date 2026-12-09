@@ -1,0 +1,211 @@
+# Signal call notes: an agent answers a 1:1 voice call, records it, and posts the transcript
+
+Operator-owned design (30 Nov / 1 Dec 2026). Builders never edit this file; a gap is reported as BLOCKED with the
+exact question. This is milestone 1 of agent calling. Later milestones (not now): group calls as a note-taker, and
+interactive calls where the agent listens and speaks.
+
+## 1. Milestone 1 (operator, 1 Dec 11:26)
+
+A person calls the agent's Signal account directly (a 1:1 voice call). The agent picks up. It never speaks and never
+sends audio. When the person hangs up, the agent transcribes what was said and posts the transcript back into the
+same 1:1 chat, then hands it to that chat's agent session as a normal inbound turn.
+
+## 2. Building blocks (verified 30 Nov)
+
+- signal-cli 0.14.9 and 0.14.10 ship the call engine: JSON-RPC `subscribeCallEvents`, `acceptCall`, `rejectCall`,
+  `hangupCall`, `listCalls`, and `callEvent` notifications (RINGING_INCOMING, CONNECTING, CONNECTED, ENDED). Without
+  `subscribeCallEvents` on the connection, incoming calls are ignored. Protocol: signal-cli `docs/CALL_TUNNEL.md`.
+- signal-cli spawns one `signal-call-tunnel` per call and finds it by `SIGNAL_CALL_TUNNEL_BIN`, then
+  `<install>/bin/signal-call-tunnel`, then `PATH`. A tunnel built on RingRTC v2.76.0 (has the CVE-2026-113380
+  hang-up fix) already exists from the desktop work: `/home/claude/code/freeclaw-desktop/target/tunnel/signal-call-tunnel`
+  (source `/home/claude/code/freeclaw-desktop-inputs/signal-call-tunnel`, branch fd/ringrtc-2.76). Never build or use
+  a tunnel on RingRTC older than 2.72.0.
+- On Linux the tunnel makes a virtual audio pair per call through PulseAudio (PipeWire's Pulse server). It returns the
+  device names in its events (`inputDeviceName`, `outputDeviceName`). The remote person's voice comes out of the
+  tunnel's output device; recording its `.monitor` source gives the call audio. Format: 48 kHz, mono, s16le.
+- Speech to text: freeclaw's own `transcribeAudioFile` (src/media-understanding/transcribe-audio.ts) with the
+  agent's `tools.media.audio` config. On this host that is local whisper.cpp large-v3-turbo (`fe-stt`).
+
+## 3. Design
+
+```
+signal-cli daemon (gateway-owned or standalone socket)
+  -> the Signal channel's socket connection calls subscribeCallEvents once at start (only when callNotes is on)
+  -> callEvent RINGING_INCOMING from a 1:1 peer
+       peer allowed?  (callNotes.allowFrom, stable uuids; nobody else; groups never in this milestone)
+       busy?          one call at a time; a second call is rejected as busy
+       -> acceptCall
+  -> callEvent CONNECTED: start recording the tunnel's output device monitor to a WAV file in the agent's state dir
+     (`<stateDir>/call-notes/<callId>/call.wav`, dir 0700, file 0600). The agent's input device stays silent: nothing
+     is ever written to it.
+  -> callEvent ENDED (remote hang-up, timeout, or the agent hits maxMinutes and calls hangupCall):
+       stop the recorder, transcribe the WAV, then
+       post to the same 1:1 chat:   "Call transcript (<date> <time>, <m:ss>):\n<text>"   (long text split by the
+                                     channel's normal chunking; an empty transcript posts "Call transcript: no speech
+                                     detected (<m:ss>)")
+       hand the same text to that chat's agent session as an inbound turn
+       ("[Signal voice call, <m:ss>] <transcript>"), through the same path an inbound text message takes, so the
+       agent replies as usual
+       delete the WAV after a successful transcript (keepAudio false)
+```
+
+- **Where:** freeclaw's Signal channel (src/signal), behind config. No change to other channels.
+- **Config:** `channels.signal.callNotes`: `{ enabled: false (default), allowFrom: [uuid...] (required when enabled;
+empty = nobody), maxMinutes: 60, keepAudio: false, tunnelBin: <absolute path> (required when enabled) }`. With a
+  gateway-owned daemon the gateway starts signal-cli with `SIGNAL_CALL_TUNNEL_BIN=<tunnelBin>`. With an external
+  daemon (`socketPath` set and not owned), the operator sets that variable on the daemon; the gateway logs which
+  case applies.
+- **Recording:** `parec` (or `pw-record`) from the PulseAudio/PipeWire tools already on the host, started as a child
+  process with fixed argv; no new audio library. The recorder runs as the gateway's user.
+- **Never speaks:** the agent never writes to the tunnel's input device and never starts a call (`startCall` is not
+  used in this milestone).
+- **Failures:** if accept, record or transcribe fails, the agent posts one short line to the same chat
+  ("Call notes failed: <reason>") and logs the reason. There is no retry or fallback path. The WAV is kept on a
+  transcription failure so the operator can debug, and deleted on success.
+- **Hang-up is absolute:** after ENDED, or after maxMinutes, the recorder is stopped and any tunnel left is ended with
+  `hangupCall`. If the call is still listed 5 s later, the gateway logs it as stuck.
+- **Privacy:** audio and transcript never leave the box except as the post into the same chat. No cloud speech-to-text
+  unless `tools.media.audio` is configured that way (on this host it is local).
+
+## 4. Tests (no real account, no network)
+
+- A fake signal-cli JSON-RPC server (socket) that emits the call event sequence and records the RPCs it receives,
+  plus a fake recorder command and a fake transcriber, covering:
+  - allowed peer: subscribe at start, accept on RINGING_INCOMING, record on CONNECTED, transcribe and post on ENDED,
+    session turn injected with the transcript, WAV deleted;
+  - peer not in allowFrom: never accepted (rejectCall), nothing recorded;
+  - callNotes disabled: no subscribeCallEvents at all;
+  - a second call while busy: rejected as busy;
+  - maxMinutes reached: hangupCall sent, transcript still posted;
+  - empty transcript: the "no speech detected" line;
+  - transcription failure: the failure line, WAV kept;
+  - the agent never calls startCall and never writes to the input device;
+  - config validation: enabled without tunnelBin or allowFrom is refused at load.
+- One real-audio test: synthesize a short spoken sentence (local TTS on the host, or a fixed WAV fixture), play it into
+  a PulseAudio null sink, record it with the real recorder command, transcribe it with the host's local STT, and check
+  the key words come back.
+
+## 5. Live test (operator only, after DONE; never run by the swarm)
+
+testclaw is the agent (gateway-owned daemon, tunnelBin set, callNotes on, allowFrom = the operator's uuid). The
+operator calls testclaw from a phone, speaks, hangs up, and expects the transcript in the 1:1 chat within about a
+minute, then the agent's reply.
+
+## 6. Milestone 2: group calls, with a call core that does not depend on Signal (operator, 1 Dec 14:53)
+
+Milestone 1 passed live on 1 Dec (two 1:1 calls answered, recorded, transcribed and posted). Milestone 2: the agent joins
+a Signal **group** call in an enabled group as a silent note-taker, then posts the transcript to the group and hands it
+to that group's session. Later milestones (not now): the agent speaks (interactive calls), and other calling systems.
+
+### 6.1 Shape: one core, many call sources
+
+Split the milestone 1 code into:
+
+- **Call notes core** (no Signal imports): allow checks, one-call-at-a-time, max length, recording from an audio
+  device, transcription through `transcribeAudioFile`, the post text, the session turn, audio retention, failure lines.
+  It talks to a `CallSource` interface: events `offered {callId, peer|group}`, `connected {callId, outputDevice}`,
+  `participants {callId, list}`, `ended {callId, reason}`; actions `accept`, `decline`, `hangup`. A source never touches
+  recording or transcription; the core never touches Signal.
+- **Sources:** `signal-direct` (milestone 1's behaviour, unchanged), and `signal-group` (new). A future calling system
+  is a new source only.
+  Milestone 1's tests must still pass unchanged in behaviour (move them, do not weaken them).
+
+### 6.2 How a Signal group call is joined (facts to build on)
+
+- signal-cli already delivers a group-call start as a data message with `groupCallUpdate {eraId}` in a group (the
+  envelope's `groupInfo.groupId` tells which group). That is the trigger. Group calls do not ring a linked device the way
+  1:1 calls do; the agent joins on the update.
+- Group calls go through Signal's SFU, not 1:1 WebRTC. RingRTC (the v2.76.0 already pinned at
+  `/home/claude/code/freeclaw-desktop-inputs/signal-call-tunnel`, branch fd/ringrtc-2.76) has the client:
+  `CallManager::create_group_call_client(CreateGroupCallParams { group_id, sfu_url, hkdf_extra_info, ... })`, then
+  `connect` / `join`; its Observer asks for `request_membership_proof` and `request_group_members`; the SFU auth header
+  comes from the membership proof (`sfu::auth_header_from_membership_proof`). `src/bin/group_call.rs` in RingRTC is a
+  working reference of a headless group-call client.
+- The membership proof is the group's **external credential** token. signal-service-java (inside signal-cli) has
+  `GroupsV2Api.getExternalGroupCredential(...)`; signal-cli does not expose it yet. Group members for RingRTC are
+  `{ user_id (ACI), member_id (the member's UuidCiphertext under the group's secret params) }`, which signal-cli can
+  compute from its stored group.
+- `sfu_url` and `hkdf_extra_info` for group calls: use the values Signal's own clients use. The builder may read Signal
+  Desktop's or Signal Android's public source (read-only clone at a release tag) to confirm them; record the tag and the
+  values in the docs.
+
+### 6.3 What to build
+
+1. **signal-cli** (local fork, `/home/claude/code/freeclaw-desktop-inputs/signal-cli-src`, tag v0.14.10, new branch
+   `fc/group-call-auth`, commit locally): one JSON-RPC method `getGroupCallAuth {groupId}` returning
+   `{ membershipProof (base64), members: [{ aci, memberId (base64) }], groupId (base64 of the group identifier RingRTC
+expects) }`. Nothing else changes in signal-cli. Build with its own gradle wrapper (network allowed for the build's
+   dependencies only).
+2. **Group-call tunnel** (in the signal-call-tunnel repo, branch fd/ringrtc-2.76 -> new branch `fc/group-call`, a second
+   binary `signal-group-call-tunnel`): JSON lines on stdin/stdout like the 1:1 tunnel. Input: `{groupId, sfuUrl,
+hkdfExtraInfo, membershipProof, members}`. It joins receive-only (outgoing audio muted and silent, no video ever),
+   creates the same kind of virtual output device as the 1:1 tunnel (mixed remote audio, 48 kHz mono s16le) and reports
+   `ready {outputDeviceName}`, `joined`, `participants [{aci, demuxId}]` on every change, `speaking {aci, start|stop}`
+   from RingRTC audio levels, and `ended {reason}`. It leaves when no other participant has been in the call for 20 s,
+   on `leave` from stdin, or on stdin close. RingRTC stays at v2.76.0 (>= 2.72.0 required).
+3. **freeclaw** (this branch): the core split (6.1); the `signal-group` source: on `groupCallUpdate` in a group listed
+   in `callNotes.groups` (allow-list of group ids, empty = none), call `getGroupCallAuth`, spawn the group-call tunnel
+   (`callNotes.groupTunnelBin`, absolute path), feed events to the core. On end, the core posts to the **group**
+   ("Call transcript (<date> <time>, <m:ss>, <names>):" + text) and hands it to the group's session as an inbound turn.
+   Speaker labels: if `speaking` events exist, the transcript is split into turns by the speaking timeline and each
+   turn starts with the member's profile name; otherwise one block plus the list of who was in the call.
+   One call at a time across both sources; `maxMinutes` applies to group calls too.
+
+### 6.4 Tests (no network, no real account)
+
+- Core: every milestone 1 behaviour, now through a fake `CallSource`.
+- signal-group source: a fake signal-cli socket emitting `groupCallUpdate` for an enabled and a not-enabled group,
+  answering `getGroupCallAuth`; a fake group-call tunnel emitting ready/joined/participants/speaking/ended; checks: joins
+  only enabled groups, never joins when callNotes is off, posts to the group, the session turn goes to the group's
+  session, speaker turns built from the speaking timeline, leaves on `ended`, maxMinutes sends `leave`.
+- signal-cli: a unit test for `getGroupCallAuth`'s member list encoding (fixture group, no server).
+- group-call tunnel: Rust unit tests for the stdin/stdout protocol and the leave timer (no SFU).
+
+### 6.5 Live (operator only, after DONE)
+
+testclaw runs the forked signal-cli and both tunnels; `callNotes.groups` = the test group "Call notes test". The
+operator starts a group call there with another member; testclaw joins silently; after the call the transcript appears
+in the group.
+
+### 6.6 Media keys and confirmed parameters (operator, 1 Dec 15:50, answers the build lane's BLOCKED)
+
+- **Media keys: option A.** signal-cli adds one read-only field to the JSON envelope's `callMessage`:
+  `opaqueMessage { opaque: base64, urgency }` (the envelope already has the sender's ACI and device id). This is the
+  second and last signal-cli change besides `getGroupCallAuth`; signal-cli never sends anything new. freeclaw's
+  signal-group source forwards each opaque call message, from a sender who is a member of the group whose call is
+  running, to the tunnel's stdin as `{type:"callMessage", senderAci, senderDeviceId, opaque, ageMs}`. The tunnel
+  checks the sender against `members` and calls `CallManager::received_call_message`. The tunnel drops all of its own
+  outgoing signaling, its own media key included (it never sends audio, so nobody needs it). Opaque messages that
+  arrive while no group call is running are ignored and never logged in full.
+- **Confirmed parameters** (from langis, an AGPL Rust Signal client that joins group calls through RingRTC and
+  follows Signal Desktop; read as reference only, no code copied): `sfuUrl = "https://sfu.voip.signal.org"`,
+  `hkdfExtraInfo` empty, audio levels every 200 ms. The membership proof is the group external credential from
+  `GET /v1/groups/token` on the storage service (Desktop's `getGroupExternalCredential`; signal-service-java's
+  `GroupsV2Api.getExternalGroupCredential`); its token string's bytes are the proof. The RingRTC group id is the group
+  identifier derived from the master key. Members are `{ user_id: the ACI's 16 bytes, member_id: the serialized
+`encrypt_service_id(aci)` under the group's secret params }`.
+- Tests add: an opaque call message from a group member reaches the fake tunnel's stdin with sender and device; one
+  from a non-member or while no call is running does not; the JSON envelope field is present for opaque call messages
+  and absent otherwise (signal-cli unit test).
+
+### 6.7 Leave room for two-way voice calls (operator, 1 Dec 15:41; design only, nothing to build now)
+
+The next milestone after group calls: an interactive voice call between a person and the agent, for example the
+operator calling hands-free from the car and talking with the agent both ways. Video is out of scope for the
+foreseeable future. Build nothing of this now, but do not shape the code so that it has to be rewritten:
+
+- **CallSource interface:** besides the output device it reports, a source declares whether it can take audio in
+  (`capabilities: { receive: true, send: boolean }`) and, when it can, the input device name. Milestone 1 and 2 sources
+  report `send: false` for groups and expose the 1:1 tunnel's existing input device without ever writing to it.
+- **Core as stages:** the core is a pipeline of audio in -> (today) record and transcribe at the end. Keep the recorder
+  behind an interface that could equally deliver audio in short chunks while the call runs, so a later streaming
+  speech-to-text, agent turn and text-to-speech (the fleet already has local Kokoro TTS) can attach without touching
+  the sources. Do not build streaming now.
+- **Silence is a policy, not a property of the tunnel:** "never sends audio" and "drops its own outgoing signaling,
+  media key included" are milestone 1-2 behaviour behind one clearly named switch in the group tunnel
+  (`--receive-only`, the only mode the freeclaw side uses now), not assumptions spread through the code. A later
+  milestone turns it off, sends its media key and writes TTS audio to the input device.
+- **Who may talk to the agent:** the same allow-list as today decides who may start an interactive call later; keep it
+  in one place in the core.
+- The tests in 6.4 and 6.6 stay as they are; add one test that the core rejects any source that reports `send: true`
+  while the call notes mode is in use (so nothing can speak by accident in this milestone).

@@ -2,7 +2,12 @@ import { resolveFetch } from "../infra/fetch.js";
 import { generateSecureUuid } from "../infra/secure-random.js";
 import { fetchWithTimeout } from "../utils/fetch-timeout.js";
 import type { SignalRpcResponse, SignalSseEvent } from "./client-types.js";
-import { socketCheck, socketRpcRequest, streamSocketEvents } from "./socket-client.js";
+import {
+  socketCheck,
+  socketRpcRequest,
+  streamSocketEvents,
+  type SignalCallEventsSubscription,
+} from "./socket-client.js";
 import { parseSignalUnixEndpoint } from "./transport.js";
 
 export type SignalRpcOptions = {
@@ -141,6 +146,8 @@ export async function streamSignalEvents(params: {
   abortSignal?: AbortSignal;
   onEvent: (event: SignalSseEvent) => void;
   log?: (message: string) => void;
+  /** Socket transport only (signal-call-notes §3); the HTTP transport has no call events. */
+  callEvents?: SignalCallEventsSubscription;
 }): Promise<void> {
   const socketPath = parseSignalUnixEndpoint(params.baseUrl);
   if (socketPath !== undefined) {
@@ -150,6 +157,7 @@ export async function streamSignalEvents(params: {
       abortSignal: params.abortSignal,
       onEvent: params.onEvent,
       log: params.log,
+      ...(params.callEvents ? { callEvents: params.callEvents } : {}),
     });
     return;
   }

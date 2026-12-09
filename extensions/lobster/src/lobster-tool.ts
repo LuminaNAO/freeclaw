@@ -26,15 +26,16 @@ function normalizeForCwdSandbox(p: string): string {
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
-function resolveCwd(cwdRaw: unknown): string {
+function resolveCwd(cwdRaw: unknown, baseDir?: string): string {
+  // The run's own agent workspace; the process cwd only when no run context exists (stale-cwd §2).
+  const base = baseDir?.trim() ? path.resolve(baseDir.trim()) : process.cwd();
   if (typeof cwdRaw !== "string" || !cwdRaw.trim()) {
-    return process.cwd();
+    return base;
   }
   const cwd = cwdRaw.trim();
   if (path.isAbsolute(cwd)) {
     throw new Error("cwd must be a relative path");
   }
-  const base = process.cwd();
   const resolved = path.resolve(base, cwd);
 
   const rel = path.relative(normalizeForCwdSandbox(base), normalizeForCwdSandbox(resolved));
@@ -42,7 +43,7 @@ function resolveCwd(cwdRaw: unknown): string {
     return resolved;
   }
   if (rel.startsWith("..") || path.isAbsolute(rel)) {
-    throw new Error("cwd must stay within the gateway working directory");
+    throw new Error("cwd must stay within the working directory");
   }
   return resolved;
 }
@@ -207,7 +208,7 @@ function buildLobsterArgv(action: string, params: Record<string, unknown>): stri
   throw new Error(`Unknown action: ${action}`);
 }
 
-export function createLobsterTool(api: OpenClawPluginApi) {
+export function createLobsterTool(api: OpenClawPluginApi, opts?: { workspaceDir?: string }) {
   return {
     name: "lobster",
     label: "Lobster Workflow",
@@ -223,7 +224,7 @@ export function createLobsterTool(api: OpenClawPluginApi) {
       cwd: Type.Optional(
         Type.String({
           description:
-            "Relative working directory (optional). Must stay within the gateway working directory.",
+            "Relative working directory (optional). Must stay within the agent workspace.",
         }),
       ),
       timeoutMs: Type.Optional(Type.Number()),
@@ -236,7 +237,7 @@ export function createLobsterTool(api: OpenClawPluginApi) {
       }
 
       const execPath = "lobster";
-      const cwd = resolveCwd(params.cwd);
+      const cwd = resolveCwd(params.cwd, opts?.workspaceDir);
       const timeoutMs = typeof params.timeoutMs === "number" ? params.timeoutMs : 20_000;
       const maxStdoutBytes =
         typeof params.maxStdoutBytes === "number" ? params.maxStdoutBytes : 512_000;

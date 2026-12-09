@@ -200,7 +200,8 @@ export async function runCliAgent(params: {
   const docsPath = await resolveOpenClawDocsPath({
     workspaceDir,
     argv1: process.argv[1],
-    cwd: process.cwd(),
+    // The run's own workspace, never the process cwd (stale-cwd design §2).
+    cwd: workspaceDir,
     moduleUrl: import.meta.url,
   });
   const systemPrompt = buildSystemPrompt({
