@@ -32,6 +32,7 @@ export type DesktopPairBlock = {
   fp: string;
   token: string;
   exp: number;
+  forDevice?: number;
 };
 
 export type DesktopPairToolOptions = {
@@ -42,6 +43,7 @@ export type DesktopPairToolOptions = {
   agentGroupId?: string | null;
   /** Trusted sender id from the inbound context (never from tool args). */
   requesterSenderId?: string | null;
+  requesterSignalDeviceId?: number;
   /** Injectable for tests. */
   store?: DesktopLinkStore;
   loadTls?: typeof loadDesktopLinkTls;
@@ -132,13 +134,33 @@ export function createDesktopPairTool(opts: DesktopPairToolOptions): AnyAgentToo
       ) {
         return refuse("not-allowed", "This sender is not in the Signal allowFrom list.");
       }
+      const store = opts.store ?? createDesktopLinkStore();
+      const sourceDevice = opts.requesterSignalDeviceId;
+      const forDevice =
+        typeof sourceDevice === "number" && Number.isSafeInteger(sourceDevice) && sourceDevice > 1
+          ? sourceDevice
+          : undefined;
+      if (
+        forDevice !== undefined &&
+        (await store.listDevices()).some(
+          (device) =>
+            device.signalId === parsedSender.signalId && device.signalDeviceId === forDevice,
+        )
+      ) {
+        return jsonResult({
+          status: "already-paired",
+          sent: false,
+          forDevice,
+          instruction:
+            "This desktop is already paired. Tell the person that this desktop is already paired.",
+        });
+      }
       let fingerprint: string;
       try {
         fingerprint = (await (opts.loadTls ?? loadDesktopLinkTls)(resolved)).fingerprintSha256;
       } catch {
         return refuse("tls-unavailable", "The desktop link TLS certificate could not be read.");
       }
-      const store = opts.store ?? createDesktopLinkStore();
       const { token, expiresAtMs } = await store.createPairToken(parsedSender.signalId);
       const agent = cleanDesktopAgentName(
         resolveAssistantIdentity({ cfg, agentId: target.agentId }).name,
@@ -151,6 +173,7 @@ export function createDesktopPairTool(opts: DesktopPairToolOptions): AnyAgentToo
         fp: fingerprint,
         token,
         exp,
+        ...(forDevice !== undefined ? { forDevice } : {}),
       };
       // §2.1: the block goes straight to the requesting DM (same account, same recipient) as an
       // attachment. The model never sees the token or the block.
@@ -175,6 +198,8 @@ export function createDesktopPairTool(opts: DesktopPairToolOptions): AnyAgentToo
       }
       return jsonResult({
         sent: true,
+        pairing: forDevice !== undefined ? "device" : "untargeted",
+        ...(forDevice !== undefined ? { forDevice } : {}),
         agent,
         expiresAt: new Date(exp * 1000).toISOString(),
         instruction: DESKTOP_PAIR_MODEL_INSTRUCTION,

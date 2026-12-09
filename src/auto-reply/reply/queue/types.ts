@@ -55,6 +55,7 @@ export type FollowupRun = {
     groupChannel?: string;
     groupSpace?: string;
     senderId?: string;
+    senderDeviceId?: number;
     senderName?: string;
     senderUsername?: string;
     senderE164?: string;

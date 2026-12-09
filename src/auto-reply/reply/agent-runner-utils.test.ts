@@ -133,6 +133,7 @@ describe("agent-runner-utils", () => {
         Provider: "OpenAI",
         To: "channel-1",
         SenderId: "sender-1",
+        SenderDeviceId: 3,
       },
       hasRepliedRef: undefined,
       provider: "anthropic",
@@ -151,6 +152,7 @@ describe("agent-runner-utils", () => {
     });
     expect(resolved.senderContext).toEqual({
       senderId: "sender-1",
+      senderDeviceId: 3,
       senderName: undefined,
       senderUsername: undefined,
       senderE164: undefined,

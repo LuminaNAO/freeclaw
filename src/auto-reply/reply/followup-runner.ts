@@ -211,6 +211,7 @@ export function createFollowupRunner(params: {
               groupChannel: queued.run.groupChannel,
               groupSpace: queued.run.groupSpace,
               senderId: queued.run.senderId,
+              senderDeviceId: queued.run.senderDeviceId,
               senderName: queued.run.senderName,
               senderUsername: queued.run.senderUsername,
               senderE164: queued.run.senderE164,

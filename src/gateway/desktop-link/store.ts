@@ -25,6 +25,7 @@ export type DesktopDevice = {
   /** Canonical Signal id of the owner: `uuid:<uuid>` (or E.164 for a phone-only sender). */
   signalId: string;
   pairedAtMs: number;
+  signalDeviceId?: number;
 };
 
 type StoredToken = {
@@ -201,6 +202,7 @@ export function createDesktopLinkStore(params?: {
       token: unknown;
       deviceKey: unknown;
       deviceName?: unknown;
+      signalDeviceId?: unknown;
     }): Promise<DesktopClaimResult> {
       return await withLock(async () => {
         const at = now();
@@ -233,6 +235,11 @@ export function createDesktopLinkStore(params?: {
           deviceName,
           signalId: entry.signalId,
           pairedAtMs: at,
+          ...(typeof params.signalDeviceId === "number" &&
+          Number.isSafeInteger(params.signalDeviceId) &&
+          params.signalDeviceId > 0
+            ? { signalDeviceId: params.signalDeviceId }
+            : {}),
         };
         // Mark used first: a crash between the two writes leaves a burnt token, never a reusable one.
         entry.usedAtMs = at;

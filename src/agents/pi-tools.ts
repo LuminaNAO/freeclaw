@@ -254,6 +254,7 @@ export function createOpenClawCodingTools(options?: {
   /** Parent session key for subagent group policy inheritance. */
   spawnedBy?: string | null;
   senderId?: string | null;
+  senderDeviceId?: number;
   senderName?: string | null;
   senderUsername?: string | null;
   senderE164?: string | null;
@@ -537,6 +538,7 @@ export function createOpenClawCodingTools(options?: {
       disableMessageTool: options?.disableMessageTool,
       requesterAgentIdOverride: agentId,
       requesterSenderId: options?.senderId,
+      requesterSignalDeviceId: options?.senderDeviceId,
       senderIsOwner: options?.senderIsOwner,
       sessionId: options?.sessionId,
       onYield: options?.onYield,
