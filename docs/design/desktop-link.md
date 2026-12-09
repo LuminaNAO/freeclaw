@@ -192,3 +192,39 @@ agent has run since. Today `subscribed.sessions` lists only sessions that alread
   `subscribed` with the new `scope` (at most once a minute).
 - Tests: DM + two shared groups (one with no session) listed with correct keys and kinds; a group without the agent
   excluded; a group without the human excluded; status present only for existing sessions; roster change resends.
+
+## 11. Round 7: second desktop, live updates, models from the desktop (operator, 9 Dec 2026)
+
+Found in the 9 Dec live test with two desktops on one Signal account.
+
+1. **Pairing per Signal device.** Every FreeClaw Desktop on an account is a linked Signal device, so every pair block
+   reaches all of them; the one-time token goes to whichever claims first and the other fails. And the agent answered
+   "already paired" because the account had a device, not the asking desktop.
+   - The `pair` client message may carry `signalDeviceId` (the app's own Signal linked-device id); it is stored on the
+     device record.
+   - `desktop_pair` looks at the Signal device that sent the request (the inbound message's source device). If a
+     desktop paired from that Signal device is stored and not revoked: result "already paired" (that device only).
+     Otherwise it issues a block with `forDevice: <that Signal device id>`. When the request came from the primary
+     phone (device 1) or the device is unknown: a block without `forDevice`, as today. "Already paired" never rests on
+     the account alone. The tool result says which case applied, so the reply is right.
+2. **Agent name.** The pair block, `ready` and `subscribed` carry the identity name only. An IDENTITY file with
+   several fields on one line (`Name: Flux ⚡ · **Creature:** ...`) must yield `Flux ⚡`: the identity parser stops a
+   value at the next `**Field:**` marker or `·` separator. Test with that line.
+3. **Per-device log lines** (never tokens): connect (device id prefix, remote address), auth ok / refused + reason,
+   subscribe (sessions, scope count), each scope resend (count, why), disconnect (reason). Two desktops behind one NAT
+   address must be told apart in the log.
+4. **Status after compaction.** Any compaction (chat `/compact`, desktop command, automatic) pushes a fresh `status`
+   for that session to subscribed devices within seconds, with the new context figures. Today the bar kept the old
+   value. Check the status change detection includes context used.
+5. **Models from the desktop.** New `command` values, same scope and authorisation as `compact`:
+   `models` -> `{ current, choices: [{ key, alias?, name? }] }` (the models that session may use);
+   `set-model` with `model` -> same path as `/model <model>` for that session, answer carries the new `status`.
+   `/model` with no argument (chat or desktop) starts its reply with the session's current model.
+6. **Model catalog follows hot reload.** The model catalog is cached for the process lifetime, so a model added by a
+   config hot reload is "not allowed" and a session override on it is reset at its next turn until a gateway restart.
+   A reload that changes `models.providers` or `agents.defaults.models` drops that cache. Test: add a provider by
+   reload; a session override on it survives a turn; `session_status` accepts it.
+7. **Canvas "not connected".** A group lit up from the section 10 scope showed the link as connected, but
+   `desktop_canvas` said FreeClaw Desktop is not connected to this chat. Find the cause (scope vs existing sessions,
+   group key case, or other) and make canvas work for every chat in a connected device's scope. Test it.
+8. Tests for each item; existing desktop-link, signal and command suites stay green.
