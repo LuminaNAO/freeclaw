@@ -80,7 +80,7 @@ describe("/model chat UX", () => {
   it("shows summary for /model with no args", async () => {
     const reply = await resolveModelInfoReply();
 
-    expect(reply?.text).toContain("Current:");
+    expect(reply?.text).toMatch(/^Current: anthropic\/claude-opus-4-5/);
     expect(reply?.text).toContain("Browse: /models");
     expect(reply?.text).toContain("Switch: /model <provider/model>");
   });

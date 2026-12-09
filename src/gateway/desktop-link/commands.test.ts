@@ -199,3 +199,79 @@ describe("desktop commands (desktop-link §8)", () => {
     ).toMatchObject({ ok: false, text: "this chat has no session yet" });
   });
 });
+
+describe("desktop model commands (§11)", () => {
+  it("lists only allowed choices and switches through /model with status, hooks and persistence", async () => {
+    setup({ [A_DM]: {} });
+    mocks.loaded!.cfg.agents!.defaults!.models!["provider-b/model-two"] = { alias: "two" };
+    const before = await runDesktopCommand({ sessionKey: A_DM, signalId: A, command: "models" });
+    expect(before).toMatchObject({
+      ok: true,
+      current: "provider-a/model-one",
+      choices: [
+        { key: "provider-a/model-one", alias: "one" },
+        { key: "provider-b/model-two", alias: "two" },
+      ],
+    });
+    expect(before.text).toMatch(/^Current: provider-a\/model-one/);
+    const switched = await runDesktopCommand({
+      sessionKey: A_DM,
+      signalId: A,
+      command: "set-model",
+      model: "two",
+    });
+    expect(switched).toMatchObject({
+      ok: true,
+      status: { model: "provider-b/model-two", modelAlias: "two" },
+    });
+    expect(JSON.parse(fs.readFileSync(storePath, "utf8"))[A_DM]).toMatchObject({
+      providerOverride: "provider-b",
+      modelOverride: "model-two",
+    });
+    expect(peekSystemEvents(A_DM).join(" ")).toContain("provider-b/model-two");
+    expect(
+      (await runDesktopCommand({ sessionKey: A_DM, signalId: A, command: "models" })).current,
+    ).toBe("provider-b/model-two");
+    expect(mocks.sendSignal).not.toHaveBeenCalled();
+    expect(mocks.deliver).not.toHaveBeenCalled();
+  });
+
+  it("rejects forbidden, missing and command-injected models and busy sessions without mutation", async () => {
+    setup({ [A_DM]: {} });
+    for (const model of [
+      undefined,
+      "",
+      "provider-x/forbidden",
+      "one\n/elevated full",
+      "one /elevated full",
+    ]) {
+      expect(
+        (await runDesktopCommand({ sessionKey: A_DM, signalId: A, command: "set-model", model }))
+          .ok,
+      ).toBe(false);
+    }
+    mocks.runActive.mockReturnValue(true);
+    expect(
+      await runDesktopCommand({
+        sessionKey: A_DM,
+        signalId: A,
+        command: "set-model",
+        model: "one",
+      }),
+    ).toEqual({ ok: false, text: DESKTOP_COMMAND_BUSY_TEXT });
+    expect(mocks.loaded!.store[A_DM].modelOverride).toBeUndefined();
+    expect(mocks.loaded!.store[A_DM].elevatedLevel).toBeUndefined();
+  });
+
+  it("applies the same human command authorization to both model commands", async () => {
+    setup(
+      { [A_DM]: {} },
+      { commands: { allowFrom: { signal: ["uuid:00000000-0000-4000-8000-00000000000b"] } } },
+    );
+    for (const command of ["models", "set-model"] as const) {
+      expect(
+        (await runDesktopCommand({ sessionKey: A_DM, signalId: A, command, model: "one" })).ok,
+      ).toBe(false);
+    }
+  });
+});
