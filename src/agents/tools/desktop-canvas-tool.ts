@@ -57,7 +57,7 @@ export type DesktopCanvasToolOptions = {
   /** Injectable for tests. */
   mediaDir?: string;
   publish?: Publisher;
-  hasAudience?: (sessionKey: string) => boolean;
+  hasAudience?: (sessionKey: string) => boolean | Promise<boolean>;
 };
 
 function notConnected() {
@@ -171,8 +171,14 @@ export function createDesktopCanvasTool(opts: DesktopCanvasToolOptions): AnyAgen
     });
   const hasAudience =
     opts.hasAudience ??
-    ((sessionKey: string) =>
-      (getActiveDesktopLinkServer()?.hub.audienceDevices(sessionKey).length ?? 0) > 0);
+    (async (sessionKey: string) => {
+      const server = getActiveDesktopLinkServer();
+      if (!server) {
+        return false;
+      }
+      await server.rosters.refreshIfStale();
+      return server.hub.audienceDevices(sessionKey, { entireScope: true }).length > 0;
+    });
 
   return {
     label: "Desktop canvas",
@@ -190,7 +196,7 @@ export function createDesktopCanvasTool(opts: DesktopCanvasToolOptions): AnyAgen
         return notConnected();
       }
       // Checked before any file is read: without a connected desktop the tool does nothing.
-      if (!hasAudience(sessionKey)) {
+      if (!(await hasAudience(sessionKey))) {
         return notConnected();
       }
       const action = params.action;

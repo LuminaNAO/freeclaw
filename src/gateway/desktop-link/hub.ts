@@ -6,6 +6,7 @@ import type {
   DesktopCanvasMessage,
   DesktopDeskMessage,
   DesktopServerMessage,
+  DesktopScopeEntry,
   DesktopStatus,
   DesktopToolMessage,
 } from "./protocol.js";
@@ -52,10 +53,36 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
   const runs = new Map<string, RunState>();
   const excludedRuns = new Set<string>();
   const lastStatus = new Map<string, string>();
+  // Auto compaction precedes end-of-run persistence. Keep its fresh estimate until the
+  // store catches up, rather than sending the old context bar again on the next poll.
+  const compactedStatus = new Map<
+    string,
+    { beforeUsed: number | null; beforeCount: number; used: number; count: number }
+  >();
+  const readStatus = (sessionKey: string): DesktopStatus => {
+    const status = deps.readStatus(sessionKey);
+    const key = normalizeKey(sessionKey);
+    const compacted = compactedStatus.get(key);
+    if (!compacted) {
+      return status;
+    }
+    if (
+      status.contextUsed !== compacted.beforeUsed ||
+      status.compactions !== compacted.beforeCount
+    ) {
+      compactedStatus.delete(key);
+      return status;
+    }
+    return { ...status, contextUsed: compacted.used, compactions: compacted.count };
+  };
   // Raw tool values handed over right before their (sanitized) agent event; consumed by it.
   const pendingRaw = new Map<string, unknown>();
   const rawKey = (runId: string, toolCallId: string, phase: string) =>
     `${runId}\u0000${toolCallId}\u0000${phase}`;
+
+  const inConnectedScope = (sub: DesktopSubscriber, sessionKey: string) =>
+    sub.subscription !== null &&
+    isDesktopSessionAllowed({ signalId: sub.signalId, sessionKey, rosters: deps.rosters });
 
   const wants = (sub: DesktopSubscriber, sessionKey: string): boolean => {
     if (!sub.subscription) {
@@ -96,7 +123,7 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
     if (!hasAudience(sessionKey)) {
       return;
     }
-    const status = deps.readStatus(sessionKey);
+    const status = readStatus(sessionKey);
     const fingerprint = JSON.stringify(status);
     const key = normalizeKey(sessionKey);
     if (opts?.onlyOnChange && lastStatus.get(key) === fingerprint) {
@@ -200,7 +227,7 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
       const phase = data.phase;
       if (phase === "start" || phase === "end" || phase === "error") {
         if (hasAudience(sessionKey)) {
-          const status = deps.readStatus(sessionKey);
+          const status = readStatus(sessionKey);
           fanOut(sessionKey, {
             type: "run",
             runId: evt.runId,
@@ -278,6 +305,22 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
       return;
     }
     if (evt.stream === "compaction" && data.phase === "end") {
+      if (
+        hasAudience(sessionKey) &&
+        typeof data.contextUsed === "number" &&
+        Number.isFinite(data.contextUsed) &&
+        data.contextUsed >= 0
+      ) {
+        const key = normalizeKey(sessionKey);
+        const before = deps.readStatus(sessionKey);
+        const count = (compactedStatus.get(key)?.count ?? before.compactions) + 1;
+        compactedStatus.set(key, {
+          beforeUsed: before.contextUsed,
+          beforeCount: before.compactions,
+          used: data.contextUsed,
+          count,
+        });
+      }
       sendStatus(sessionKey, { onlyOnChange: true });
     }
   };
@@ -301,10 +344,10 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
      * §6: device ids of the connected, subscribed devices that may see `sessionKey` (the
      * section 3 scope). Empty when no FreeClaw Desktop is connected for that chat.
      */
-    audienceDevices(sessionKey: string): string[] {
+    audienceDevices(sessionKey: string, opts?: { entireScope?: boolean }): string[] {
       const ids = new Set<string>();
       for (const sub of subscribers) {
-        if (wants(sub, sessionKey)) {
+        if (opts?.entireScope ? inConnectedScope(sub, sessionKey) : wants(sub, sessionKey)) {
           ids.add(sub.deviceId);
         }
       }
@@ -322,7 +365,12 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
       const allowed = new Set(deviceIds);
       let sent = 0;
       for (const sub of subscribers) {
-        if (!allowed.has(sub.deviceId) || !wants(sub, msg.sessionKey)) {
+        if (
+          !allowed.has(sub.deviceId) ||
+          !(msg.type === "canvas"
+            ? inConnectedScope(sub, msg.sessionKey)
+            : wants(sub, msg.sessionKey))
+        ) {
           continue;
         }
         try {
@@ -350,11 +398,22 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
         rosters: deps.rosters,
       });
     },
+    /** Scope status is an initial status too: all-mine must poll these sessions before a run. */
+    trackScopeStatus(scope: readonly DesktopScopeEntry[]) {
+      for (const entry of scope) {
+        if (!lastStatus.has(normalizeKey(entry.sessionKey))) {
+          lastStatus.set(
+            normalizeKey(entry.sessionKey),
+            entry.status ? JSON.stringify(entry.status) : "",
+          );
+        }
+      }
+    },
     /** Send the current status of every session `sub` sees (on subscribe). */
     sendInitialStatus(sub: DesktopSubscriber, sessionKeys: string[]) {
       for (const key of sessionKeys) {
         if (wants(sub, key)) {
-          const status = deps.readStatus(key);
+          const status = readStatus(key);
           lastStatus.set(normalizeKey(key), JSON.stringify(status));
           sub.send({ type: "status", ...status });
         }
@@ -388,6 +447,11 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
      */
     pollStatusChanges() {
       for (const key of lastStatus.keys()) {
+        if (!hasAudience(key)) {
+          compactedStatus.delete(key);
+          lastStatus.delete(key);
+          continue;
+        }
         sendStatus(key, { onlyOnChange: true });
       }
     },
