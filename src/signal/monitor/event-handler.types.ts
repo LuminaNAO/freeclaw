@@ -11,12 +11,12 @@ export type SignalEnvelope = {
   sourceNumber?: string | null;
   sourceUuid?: string | null;
   sourceName?: string | null;
+  sourceDevice?: number | null;
   timestamp?: number | null;
   dataMessage?: SignalDataMessage | null;
   editMessage?: { dataMessage?: SignalDataMessage | null } | null;
   syncMessage?: unknown;
   reactionMessage?: SignalReactionMessage | null;
-  sourceDevice?: number | null;
   /** signal-call-notes §6.6: read-only RingRTC opaque call messages (group call media keys). */
   callMessage?: {
     opaqueMessage?: { opaque?: string | null; urgency?: string | null } | null;

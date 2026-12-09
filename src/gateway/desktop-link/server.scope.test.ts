@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
+import { createDesktopCanvasTool } from "../../agents/tools/desktop-canvas-tool.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { emitAgentEvent } from "../../infra/agent-events.js";
 import { rawDataToString } from "../../infra/ws.js";
 import { getDeterministicFreePortBlock } from "../../test-utils/ports.js";
 import type { DesktopScopeEntry, DesktopStatus } from "./protocol.js";
@@ -76,6 +78,9 @@ let clients: Client[] = [];
 let rosterGroups: unknown[];
 let existing: Set<string>;
 let nowMs: number;
+let contextUsed: number;
+let logLines: string[];
+let config: OpenClawConfig;
 
 function statusFor(sessionKey: string): DesktopStatus {
   return {
@@ -83,7 +88,7 @@ function statusFor(sessionKey: string): DesktopStatus {
     model: "provider-x/model-y",
     modelAlias: null,
     thinking: "low",
-    contextUsed: 1200,
+    contextUsed,
     contextLimit: 200000,
     compactions: 0,
     queueDepth: 0,
@@ -94,7 +99,8 @@ function statusFor(sessionKey: string): DesktopStatus {
 async function start(opts?: { scopeResendMinMs?: number }) {
   const tls = makeSelfSignedCert(dir);
   const port = await getDeterministicFreePortBlock({ offsets: [0] });
-  const config = {
+  config = {
+    agents: { defaults: { workspace: dir } },
     gateway: { desktopLink: { enabled: true, bind: "127.0.0.1", port, tls } },
   } as OpenClawConfig;
   server = await startDesktopLinkServer({
@@ -104,7 +110,8 @@ async function start(opts?: { scopeResendMinMs?: number }) {
     listGroups: async () => [{ accountId: "default", selfIds: [AGENT], groups: rosterGroups }],
     readStatus: statusFor,
     sessionExists: (key) => existing.has(key),
-    statusPollMs: 60_000,
+    statusPollMs: 20,
+    log: { info: (line) => logLines.push(line), warn: (line) => logLines.push(line) },
     now: () => nowMs,
     scopeResendMinMs: opts?.scopeResendMinMs,
   });
@@ -128,6 +135,8 @@ const keysOf = (msg: Msg) => (msg.scope as DesktopScopeEntry[]).map((e) => e.ses
 beforeEach(() => {
   dir = makeTempDir("desktop-scope-e2e-");
   nowMs = Date.now();
+  contextUsed = 1200;
+  logLines = [];
   existing = new Set([A_DM, GROUP_ONE]);
   rosterGroups = [
     { id: "GroupOne", members: [member(A), member(B), member(AGENT)] },
@@ -249,4 +258,124 @@ describe("desktop link subscribed.scope (desktop-link §10)", () => {
     expect(c.subscribed()).toHaveLength(3);
     expect(c.subscribed()[2]).toMatchObject({ mode: "list", sessions: [A_DM], refused: [] });
   });
+});
+
+describe("desktop live scope regressions (§11)", () => {
+  it("polls context-only changes after compaction for all-mine before any run event", async () => {
+    await start();
+    const { c, subscribed } = await device(A);
+    expect(subscribed.agent).toEqual(expect.any(String));
+    expect(c.messages.filter((m) => m.type === "run")).toHaveLength(0);
+    contextUsed = 100;
+    await c.waitFor(
+      (m) => m.type === "status" && m.sessionKey === GROUP_ONE && m.contextUsed === 100,
+    );
+    await c.waitFor((m) => m.type === "status" && m.sessionKey === A_DM && m.contextUsed === 100);
+  });
+
+  it("canvas reaches every announced chat even on a DM-only subscription, without a session and with mixed-case group keys", async () => {
+    await start();
+    const { c } = await device(A, [A_DM]);
+    for (const agentSessionKey of [A_DM, GROUP_ONE, "agent:main:signal:group:GroupTwo"]) {
+      const tool = createDesktopCanvasTool({ config, agentSessionKey });
+      const result = await tool.execute("canvas", { action: "show", markdown: "scope test" });
+      expect(result.details).toMatchObject({ status: "ok", devices: 1 });
+      await c.waitFor((m) => m.type === "canvas" && m.sessionKey === agentSessionKey.toLowerCase());
+    }
+    const outside = createDesktopCanvasTool({ config, agentSessionKey: GROUP_NO_A });
+    expect(
+      (await outside.execute("canvas", { action: "show", markdown: "private" })).details,
+    ).toMatchObject({ status: "refused", reason: "no-desktop" });
+    rosterGroups = [];
+    await server!.rosters.refresh();
+    expect(await server!.publishCanvas({ sessionKey: GROUP_TWO, op: "clear" })).toEqual({
+      devices: 0,
+    });
+  });
+
+  it("logs device prefixes separately behind the same remote, scope resends and disconnects, never tokens", async () => {
+    await start();
+    const { c: first } = await device(A);
+    const { c: second } = await device(A);
+    const paired = [first, second].map((c) => c.messages.find((m) => m.type === "paired")!);
+    for (const message of paired) {
+      const prefix = String(message.deviceId).slice(0, 12);
+      expect(
+        logLines.some((line) => line.includes("auth ok") && line.includes(`device=${prefix}`)),
+      ).toBe(true);
+      expect(
+        logLines.some(
+          (line) =>
+            line.includes("subscribe") &&
+            line.includes(`device=${prefix}`) &&
+            line.includes("scope=3"),
+        ),
+      ).toBe(true);
+      expect(logLines.join("\n")).not.toContain(message.sessionToken);
+    }
+    nowMs += 61_000;
+    rosterGroups = [];
+    await server!.rosters.refresh();
+    expect(
+      logLines.filter(
+        (line) => line.includes("scope-resend") && line.includes("why=roster-change"),
+      ),
+    ).toHaveLength(2);
+    first.ws.close();
+    await settle();
+    expect(
+      logLines.some(
+        (line) =>
+          line.includes("disconnect reason=") &&
+          line.includes(String(paired[0].deviceId).slice(0, 12)),
+      ),
+    ).toBe(true);
+  });
+});
+
+it("auto-compaction sends its fresh context while the store is stale and polls never restore the stale bar", async () => {
+  await start();
+  const { c } = await device(A);
+  emitAgentEvent({
+    runId: "automatic",
+    sessionKey: GROUP_ONE,
+    stream: "compaction",
+    data: { phase: "end", contextUsed: 50 },
+  });
+  await c.waitFor((m) => m.type === "status" && m.sessionKey === GROUP_ONE && m.contextUsed === 50);
+  await settle();
+  const latest = () =>
+    c.messages.filter((m) => m.type === "status" && m.sessionKey === GROUP_ONE).at(-1);
+  expect(latest()).toMatchObject({ contextUsed: 50, compactions: 1 });
+  // Persistence catches up (or subsequent usage changes): the store becomes authoritative.
+  contextUsed = 60;
+  await c.waitFor((m) => m.type === "status" && m.sessionKey === GROUP_ONE && m.contextUsed === 60);
+  expect(latest()?.contextUsed).toBe(60);
+});
+
+it("logs refused authentication with device identity and reason, but never peer tokens or close text", async () => {
+  await start();
+  const c = new Client(`wss://127.0.0.1:${server!.port}/desktop`);
+  clients.push(c);
+  await c.open();
+  const secret = "pair-token-must-not-appear";
+  c.send({ type: "pair", token: secret, deviceKey: makeDeviceKeyPair().deviceKey });
+  await c.waitFor((m) => m.type === "error");
+  await settle();
+  expect(
+    logLines.some((line) => /auth refused reason=invalid-token.*device=[a-f0-9]{12}/.test(line)),
+  ).toBe(true);
+  expect(logLines.some((line) => line.includes("disconnect reason=invalid-token"))).toBe(true);
+  expect(logLines.join("\n")).not.toContain(secret);
+});
+
+it("paired and subscribed carry only the inline identity name (§11)", async () => {
+  fs.writeFileSync(
+    path.join(dir, "IDENTITY.md"),
+    "Name: Example ⚡ · **Creature:** assistant · **Vibe:** precise",
+  );
+  await start();
+  const { c, subscribed } = await device(A);
+  expect(c.messages.find((m) => m.type === "paired")?.agent).toBe("Example ⚡");
+  expect(subscribed.agent).toBe("Example ⚡");
 });

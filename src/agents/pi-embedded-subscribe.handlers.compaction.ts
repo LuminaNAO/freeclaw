@@ -1,4 +1,5 @@
 import type { AgentEvent } from "@mariozechner/pi-agent-core";
+import { estimateTokens } from "@mariozechner/pi-coding-agent";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { EmbeddedPiSubscribeContext } from "./pi-embedded-subscribe.handlers.types.js";
@@ -61,10 +62,24 @@ export function handleAutoCompactionEnd(
     ctx.maybeResolveCompactionWait();
     clearStaleAssistantUsageOnSessionMessages(ctx);
   }
+  let contextUsed: number | undefined;
+  if (hasResult && !wasAborted && Array.isArray(ctx.params.session.messages)) {
+    try {
+      const estimate = ctx.params.session.messages.reduce(
+        (sum, message) => sum + estimateTokens(message),
+        0,
+      );
+      if (Number.isFinite(estimate) && estimate >= 0) {
+        contextUsed = estimate;
+      }
+    } catch {
+      // The persisted session usage remains the fallback when estimation is unavailable.
+    }
+  }
   emitAgentEvent({
     runId: ctx.params.runId,
     stream: "compaction",
-    data: { phase: "end", willRetry },
+    data: { phase: "end", willRetry, ...(contextUsed !== undefined ? { contextUsed } : {}) },
   });
   void ctx.params.onAgentEvent?.({
     stream: "compaction",

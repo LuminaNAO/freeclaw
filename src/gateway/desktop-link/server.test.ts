@@ -193,7 +193,13 @@ async function pairDevice(signalId: string) {
   const keys = makeDeviceKeyPair();
   const c = connect();
   await c.open();
-  c.send({ type: "pair", token, deviceKey: keys.deviceKey, deviceName: "Test Desktop" });
+  c.send({
+    type: "pair",
+    token,
+    deviceKey: keys.deviceKey,
+    deviceName: "Test Desktop",
+    signalDeviceId: 3,
+  });
   const paired = await c.waitFor((m) => m.type === "paired");
   return { c, keys, paired, token, deviceId: String(paired.deviceId) };
 }
@@ -365,6 +371,7 @@ describe("desktop link listener (desktop-link §5)", () => {
     await start();
     const { paired, token, deviceId, keys } = await pairDevice(A);
     expect(paired).toMatchObject({ type: "paired", agent: "Placeholder Agent", signalId: A });
+    expect(await server!.store.getDevice(deviceId)).toMatchObject({ signalDeviceId: 3 });
     const devices = await server!.store.listDevices();
     expect(devices).toEqual([
       expect.objectContaining({ deviceId, signalId: A, deviceKey: keys.deviceKey }),
@@ -392,7 +399,11 @@ describe("desktop link listener (desktop-link §5)", () => {
     await start();
     const { deviceId, keys } = await pairDevice(A);
     const ok = await login(deviceId, keys.sign);
-    expect(await ok.waitFor((m) => m.type === "ready")).toMatchObject({ signalId: A, deviceId });
+    expect(await ok.waitFor((m) => m.type === "ready")).toMatchObject({
+      signalId: A,
+      deviceId,
+      agent: "Placeholder Agent",
+    });
 
     const other = makeDeviceKeyPair();
     const bad = await login(deviceId, other.sign);

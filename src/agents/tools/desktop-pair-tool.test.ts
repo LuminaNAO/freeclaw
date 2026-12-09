@@ -54,6 +54,7 @@ async function run(params: {
   channel?: string;
   groupId?: string | null;
   senderId?: string;
+  signalDeviceId?: number;
   sendSignal?: ReturnType<typeof vi.fn>;
 }) {
   const sendSignal = params.sendSignal ?? vi.fn(async () => ({ messageId: "1", timestamp: 1 }));
@@ -65,6 +66,7 @@ async function run(params: {
     agentChannel: params.channel ?? "signal",
     agentGroupId: params.groupId ?? null,
     requesterSenderId: params.senderId ?? `uuid:${A_UUID}`,
+    requesterSignalDeviceId: params.signalDeviceId,
   });
   const result = (await tool.execute("call-1", {})) as {
     details: Record<string, unknown>;
@@ -132,6 +134,7 @@ describe("desktop_pair tool (desktop-link §2, §5)", () => {
     const { sendSignal: _send, modelText, ...details } = out;
     expect(details).toEqual({
       sent: true,
+      pairing: "untargeted",
       agent: "Placeholder Agent",
       expiresAt: new Date(Number(block.exp) * 1000).toISOString(),
       instruction:
@@ -243,4 +246,50 @@ describe("desktop_pair tool (desktop-link §2, §5)", () => {
     expect(names(GROUP)).not.toContain("desktop_pair");
     expect(names(A_DM, off.config)).not.toContain("desktop_pair");
   });
+});
+
+describe("desktop pairing per source device (§11)", () => {
+  it("only reports already paired for the requesting device, and permits revoked devices again", async () => {
+    const { config, store } = setup();
+    const first = await run({ config, store, signalDeviceId: 2 });
+    const block = sentBlock(first.sendSignal);
+    expect(block.forDevice).toBe(2);
+    expect(first).toMatchObject({ pairing: "device", forDevice: 2 });
+    const key = makeDeviceKeyPair();
+    const claimed = await store.claimPairToken({
+      token: block.token,
+      deviceKey: key.deviceKey,
+      signalDeviceId: 2,
+    });
+    expect(claimed.ok).toBe(true);
+    const again = await run({ config, store, signalDeviceId: 2 });
+    expect(again).toMatchObject({ status: "already-paired", sent: false, forDevice: 2 });
+    expect(again.sendSignal).not.toHaveBeenCalled();
+    const second = await run({ config, store, signalDeviceId: 3 });
+    expect(sentBlock(second.sendSignal).forDevice).toBe(3);
+    for (const signalDeviceId of [1, undefined]) {
+      const phone = await run({ config, store, signalDeviceId });
+      expect(phone.pairing).toBe("untargeted");
+      expect(sentBlock(phone.sendSignal)).not.toHaveProperty("forDevice");
+    }
+    if (claimed.ok) {
+      await store.revokeDevice(claimed.device.deviceId);
+    }
+    expect((await run({ config, store, signalDeviceId: 2 })).sent).toBe(true);
+  });
+
+  it("legacy account-only pairing never blocks another desktop", async () => {
+    const { config, store } = setup();
+    const { token } = await store.createPairToken(`uuid:${A_UUID}`);
+    await store.claimPairToken({ token, deviceKey: makeDeviceKeyPair().deviceKey });
+    expect((await run({ config, store, signalDeviceId: 2 })).sent).toBe(true);
+  });
+});
+
+it("the pair block carries only the identity name from an inline IDENTITY file (§11)", async () => {
+  const { config, store, dir } = setup();
+  delete config.ui;
+  config.agents = { defaults: { workspace: dir } };
+  fs.writeFileSync(path.join(dir, "IDENTITY.md"), "Name: Example ⚡ · **Creature:** assistant");
+  expect(sentBlock((await run({ config, store })).sendSignal).agent).toBe("Example ⚡");
 });

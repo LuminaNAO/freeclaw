@@ -88,6 +88,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
   type SignalInboundEntry = {
     senderName: string;
     senderDisplay: string;
+    senderDeviceId?: number;
     senderRecipient: string;
     senderPeerId: string;
     /**
@@ -226,6 +227,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       GroupSubject: entry.isGroup ? (entry.groupName ?? undefined) : undefined,
       SenderName: entry.senderName,
       SenderId: entry.senderDisplay,
+      SenderDeviceId: entry.senderDeviceId,
       // ARCH §1/§3.1: the number is a secondary match key only, never SenderE164/SenderId.
       SenderMatchE164: entry.senderE164,
       Provider: "signal" as const,
@@ -397,7 +399,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       if (!conversationId || !entry.senderPeerId) {
         return null;
       }
-      return `signal:${deps.accountId}:${conversationId}:${entry.senderPeerId}`;
+      return `signal:${deps.accountId}:${conversationId}:${entry.senderPeerId}:${entry.senderDeviceId ?? "unknown"}`;
     },
     shouldDebounce: (entry) => {
       return shouldDebounceTextInbound({
@@ -1128,6 +1130,12 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       senderRecipient,
       senderPeerId,
       senderE164: sender.kind === "uuid" ? sender.e164 : undefined,
+      senderDeviceId:
+        typeof envelope.sourceDevice === "number" &&
+        Number.isSafeInteger(envelope.sourceDevice) &&
+        envelope.sourceDevice > 0
+          ? envelope.sourceDevice
+          : undefined,
       groupId,
       groupName,
       isGroup,
