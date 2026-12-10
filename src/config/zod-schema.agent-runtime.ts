@@ -712,30 +712,11 @@ export const MemorySearchSchema = z
   .optional();
 export { AgentModelSchema };
 
-const AgentRuntimeAcpSchema = z
+const AgentRuntimeSchema = z
   .object({
-    agent: z.string().optional(),
-    backend: z.string().optional(),
-    mode: z.enum(["persistent", "oneshot"]).optional(),
-    cwd: z.string().optional(),
+    type: z.literal("embedded"),
   })
   .strict()
-  .optional();
-
-const AgentRuntimeSchema = z
-  .union([
-    z
-      .object({
-        type: z.literal("embedded"),
-      })
-      .strict(),
-    z
-      .object({
-        type: z.literal("acp"),
-        acp: AgentRuntimeAcpSchema,
-      })
-      .strict(),
-  ])
   .optional();
 
 export const AgentEntrySchema = z
