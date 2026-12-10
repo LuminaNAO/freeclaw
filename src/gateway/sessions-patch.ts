@@ -17,7 +17,7 @@ import {
   normalizeUsageDisplay,
   supportsXHighThinking,
 } from "../auto-reply/thinking.js";
-import type { OpenClawConfig } from "../config/config.js";
+import { getRuntimeConfigSnapshot, type OpenClawConfig } from "../config/config.js";
 import type { SessionEntry } from "../config/sessions.js";
 import {
   isAcpSessionKey,
@@ -92,7 +92,15 @@ export async function applySessionsPatchToStore(params: {
   patch: SessionsPatchParams;
   loadGatewayModelCatalog?: () => Promise<ModelCatalogEntry[]>;
 }): Promise<{ ok: true; entry: SessionEntry } | { ok: false; error: ErrorShape }> {
-  const { cfg, store, storeKey, patch } = params;
+  const { store, storeKey, patch } = params;
+  let catalog: ModelCatalogEntry[] = [];
+  if (typeof patch.model === "string" && patch.model.trim()) {
+    if (!params.loadGatewayModelCatalog) {
+      return { ok: false, error: errorShape(ErrorCodes.UNAVAILABLE, "model catalog unavailable") };
+    }
+    catalog = await params.loadGatewayModelCatalog();
+  }
+  const cfg = getRuntimeConfigSnapshot() ?? params.cfg;
   const now = Date.now();
   const parsedAgent = parseAgentSessionKey(storeKey);
   const sessionAgentId = normalizeAgentId(parsedAgent?.agentId ?? resolveDefaultAgentId(cfg));
@@ -410,13 +418,6 @@ export async function applySessionsPatchToStore(params: {
       if (!trimmed) {
         return invalid("invalid model: empty");
       }
-      if (!params.loadGatewayModelCatalog) {
-        return {
-          ok: false,
-          error: errorShape(ErrorCodes.UNAVAILABLE, "model catalog unavailable"),
-        };
-      }
-      const catalog = await params.loadGatewayModelCatalog();
       const resolved = resolveAllowedModelRef({
         cfg,
         catalog,

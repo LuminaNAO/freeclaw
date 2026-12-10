@@ -70,6 +70,7 @@ import { resolveCommandSecretRefsViaGateway } from "../cli/command-secret-gatewa
 import { getAgentRuntimeCommandSecretTargetIds } from "../cli/command-secret-targets.js";
 import { type CliDeps, createDefaultDeps } from "../cli/deps.js";
 import {
+  getRuntimeConfigSnapshot,
   loadConfig,
   readConfigFileSnapshotForWrite,
   setRuntimeConfigSnapshot,
@@ -91,7 +92,7 @@ import { getRemoteSkillEligibility } from "../infra/skills-remote.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { applyVerboseOverride } from "../sessions/level-overrides.js";
-import { applyModelOverrideToSessionEntry } from "../sessions/model-overrides.js";
+import { resetDisallowedModelOverride } from "../sessions/reset-disallowed-model.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { resolveMessageChannel } from "../utils/message-channel.js";
@@ -133,47 +134,6 @@ async function patchSessionEntry(params: PatchSessionEntryParams): Promise<Sessi
   });
   params.sessionStore[params.sessionKey] = persisted;
   return persisted;
-}
-
-/**
- * Turn an in-memory edit (`before` -> `after`) into the patch + cleared fields
- * for {@link patchSessionEntry}: only what the edit changed is written.
- */
-function diffSessionEntry(
-  before: SessionEntry | undefined,
-  after: SessionEntry,
-): Pick<PatchSessionEntryParams, "patch" | "clear"> {
-  const patch: Partial<SessionEntry> = {};
-  const clear: Array<keyof SessionEntry> = [];
-  const keys = new Set([...Object.keys(before ?? {}), ...Object.keys(after)]);
-  for (const key of keys as Set<keyof SessionEntry>) {
-    const prev = before?.[key];
-    const next = after[key];
-    if (prev === next) {
-      continue;
-    }
-    if (next === undefined) {
-      clear.push(key);
-    } else {
-      (patch as Record<string, unknown>)[key] = next;
-    }
-  }
-  return { patch, clear };
-}
-
-async function persistSessionEntryChanges(params: {
-  sessionStore: Record<string, SessionEntry>;
-  sessionKey: string;
-  storePath: string;
-  before: SessionEntry | undefined;
-  after: SessionEntry;
-}): Promise<SessionEntry> {
-  return await patchSessionEntry({
-    sessionStore: params.sessionStore,
-    sessionKey: params.sessionKey,
-    storePath: params.storePath,
-    ...diffSessionEntry(params.before, params.after),
-  });
 }
 
 function resolveFallbackRetryPrompt(params: { body: string; isFallbackRetry: boolean }): string {
@@ -561,6 +521,7 @@ async function prepareAgentCommandExecution(
     throw new Error("Pass --to <E.164>, --session-id, or --agent to choose a session");
   }
 
+  const initialSnapshot = getRuntimeConfigSnapshot();
   const loadedRaw = loadConfig();
   const sourceConfig = await (async () => {
     try {
@@ -573,12 +534,17 @@ async function prepareAgentCommandExecution(
     }
     return loadedRaw;
   })();
-  const { resolvedConfig: cfg, diagnostics } = await resolveCommandSecretRefsViaGateway({
+  const { resolvedConfig, diagnostics } = await resolveCommandSecretRefsViaGateway({
     config: loadedRaw,
     commandName: "agent",
     targetIds: getAgentRuntimeCommandSecretTargetIds(),
   });
-  setRuntimeConfigSnapshot(cfg, sourceConfig);
+  // Secret resolution may overlap a hot reload. Never republish the older snapshot.
+  const active = getRuntimeConfigSnapshot();
+  const cfg = active && active !== initialSnapshot ? active : resolvedConfig;
+  if (active === initialSnapshot) {
+    setRuntimeConfigSnapshot(cfg, sourceConfig);
+  }
   const normalizedSpawned = normalizeSpawnedRunMetadata({
     spawnedBy: opts.spawnedBy,
     groupId: opts.groupId,
@@ -953,8 +919,16 @@ async function agentCommandInternal(
       });
     }
 
+    const hasAllowlist = Object.keys(cfg.agents?.defaults?.models ?? {}).length > 0;
+    const hasStoredOverride = Boolean(
+      sessionEntry?.modelOverride || sessionEntry?.providerOverride,
+    );
+    const modelOnceRaw = opts.modelOnce?.trim();
+    const needsModelCatalog = hasAllowlist || hasStoredOverride || Boolean(modelOnceRaw);
+    let modelCatalog = needsModelCatalog ? await loadModelCatalog({ config: cfg }) : null;
+    const modelConfig = getRuntimeConfigSnapshot() ?? cfg;
     const configuredDefaultRef = resolveDefaultModelForAgent({
-      cfg,
+      cfg: modelConfig,
       agentId: sessionAgentId,
     });
     const { provider: defaultProvider, model: defaultModel } = normalizeModelRef(
@@ -963,21 +937,13 @@ async function agentCommandInternal(
     );
     let provider = defaultProvider;
     let model = defaultModel;
-    const hasAllowlist = agentCfg?.models && Object.keys(agentCfg.models).length > 0;
-    const hasStoredOverride = Boolean(
-      sessionEntry?.modelOverride || sessionEntry?.providerOverride,
-    );
-    const modelOnceRaw = opts.modelOnce?.trim();
-    const needsModelCatalog = hasAllowlist || hasStoredOverride || Boolean(modelOnceRaw);
     let allowedModelKeys = new Set<string>();
     let allowedModelCatalog: Awaited<ReturnType<typeof loadModelCatalog>> = [];
-    let modelCatalog: Awaited<ReturnType<typeof loadModelCatalog>> | null = null;
     let allowAnyModel = false;
 
-    if (needsModelCatalog) {
-      modelCatalog = await loadModelCatalog({ config: cfg });
+    if (modelCatalog) {
       const allowed = buildAllowedModelSet({
-        cfg,
+        cfg: modelConfig,
         catalog: modelCatalog,
         defaultProvider,
         defaultModel,
@@ -996,24 +962,18 @@ async function agentCommandInternal(
         const normalizedOverride = normalizeModelRef(overrideProvider, overrideModel);
         const key = modelKey(normalizedOverride.provider, normalizedOverride.model);
         if (
-          !isCliProvider(normalizedOverride.provider, cfg) &&
+          !isCliProvider(normalizedOverride.provider, modelConfig) &&
           !allowAnyModel &&
           !allowedModelKeys.has(key)
         ) {
-          const before = { ...entry };
-          const { updated } = applyModelOverrideToSessionEntry({
+          await resetDisallowedModelOverride({
+            cfg: modelConfig,
+            agentId: sessionAgentId,
             entry,
-            selection: { provider: defaultProvider, model: defaultModel, isDefault: true },
+            sessionKey,
+            storePath,
+            allowCli: true,
           });
-          if (updated) {
-            sessionEntry = await persistSessionEntryChanges({
-              sessionStore,
-              sessionKey,
-              storePath,
-              before,
-              after: entry,
-            });
-          }
         }
       }
     }
@@ -1025,7 +985,7 @@ async function agentCommandInternal(
       const normalizedStored = normalizeModelRef(candidateProvider, storedModelOverride);
       const key = modelKey(normalizedStored.provider, normalizedStored.model);
       if (
-        isCliProvider(normalizedStored.provider, cfg) ||
+        isCliProvider(normalizedStored.provider, modelConfig) ||
         allowAnyModel ||
         allowedModelKeys.has(key)
       ) {
@@ -1040,7 +1000,7 @@ async function agentCommandInternal(
       const resolvedOnce = resolveModelRefFromString({
         raw: modelOnceRaw,
         defaultProvider,
-        aliasIndex: buildModelAliasIndex({ cfg, defaultProvider }),
+        aliasIndex: buildModelAliasIndex({ cfg: modelConfig, defaultProvider }),
       });
       const onceKey = resolvedOnce
         ? modelKey(resolvedOnce.ref.provider, resolvedOnce.ref.model)
@@ -1048,7 +1008,7 @@ async function agentCommandInternal(
       if (
         resolvedOnce &&
         onceKey &&
-        (isCliProvider(resolvedOnce.ref.provider, cfg) ||
+        (isCliProvider(resolvedOnce.ref.provider, modelConfig) ||
           allowAnyModel ||
           allowedModelKeys.has(onceKey))
       ) {
