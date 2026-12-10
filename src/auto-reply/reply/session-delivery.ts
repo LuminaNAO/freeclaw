@@ -24,7 +24,7 @@ function resolveSessionKeyChannelHint(sessionKey?: string): string | undefined {
     return undefined;
   }
   const head = parsed.rest.split(":")[0]?.trim().toLowerCase();
-  if (!head || head === "main" || head === "cron" || head === "subagent" || head === "acp") {
+  if (!head || head === "main" || head === "cron" || head === "subagent") {
     return undefined;
   }
   return normalizeMessageChannel(head);

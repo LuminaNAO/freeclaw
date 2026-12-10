@@ -9,7 +9,6 @@ import { installSubagentsCommandCoreMocks } from "./commands-subagents.test-mock
 
 const hoisted = vi.hoisted(() => {
   const callGatewayMock = vi.fn();
-  const readAcpSessionEntryMock = vi.fn();
   const sessionBindingCapabilitiesMock = vi.fn();
   const sessionBindingBindMock = vi.fn();
   const sessionBindingResolveByConversationMock = vi.fn();
@@ -17,7 +16,6 @@ const hoisted = vi.hoisted(() => {
   const sessionBindingUnbindMock = vi.fn();
   return {
     callGatewayMock,
-    readAcpSessionEntryMock,
     sessionBindingCapabilitiesMock,
     sessionBindingBindMock,
     sessionBindingResolveByConversationMock,
@@ -50,14 +48,6 @@ function buildSessionBindingService() {
 vi.mock("../../gateway/call.js", () => ({
   callGateway: hoisted.callGatewayMock,
 }));
-
-vi.mock("../../acp/runtime/session-meta.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../acp/runtime/session-meta.js")>();
-  return {
-    ...actual,
-    readAcpSessionEntry: (params: unknown) => hoisted.readAcpSessionEntryMock(params),
-  };
-});
 
 vi.mock("../../infra/outbound/session-binding-service.js", async (importOriginal) => {
   const actual =
@@ -108,7 +98,7 @@ function createSessionBindingRecord(
 ): SessionBindingRecord {
   return {
     bindingId: "default:thread-1",
-    targetSessionKey: "agent:codex-acp:session-1",
+    targetSessionKey: "agent:helper:session-1",
     targetKind: "session",
     conversation: {
       channel: "discord",
@@ -120,7 +110,7 @@ function createSessionBindingRecord(
     boundAt: Date.now(),
     metadata: {
       boundBy: "user-1",
-      agentId: "codex-acp",
+      agentId: "helper",
     },
     ...overrides,
   };
@@ -139,7 +129,6 @@ describe("/agents; the thread-binding /focus and /unfocus are gone (focus-mode A
   beforeEach(() => {
     resetSubagentRegistryForTests();
     hoisted.callGatewayMock.mockReset();
-    hoisted.readAcpSessionEntryMock.mockReset().mockReturnValue(null);
     hoisted.sessionBindingCapabilitiesMock
       .mockReset()
       .mockReturnValue(createSessionBindingCapabilities());
@@ -210,7 +199,7 @@ describe("/agents; the thread-binding /focus and /unfocus are gone (focus-mode A
 
     expect(text).toContain("agents:");
     expect(text).toContain("thread:thread-1");
-    expect(text).toContain("acp/session bindings:");
+    expect(text).toContain("session bindings:");
     expect(text).toContain("session:agent:main:main");
     expect(text).not.toContain("default:tg-1");
   });
@@ -254,7 +243,7 @@ describe("/agents; the thread-binding /focus and /unfocus are gone (focus-mode A
   });
 
   it("/focus and /unfocus are not thread-binding commands any more", async () => {
-    for (const body of ["/focus codex-acp", "/unfocus"]) {
+    for (const body of ["/focus helper", "/unfocus"]) {
       expect(await handleSubagentsCommand(createDiscordCommandParams(body), true)).toBeNull();
       expect(await handleSubagentsCommand(createTelegramTopicCommandParams(body), true)).toBeNull();
     }
@@ -263,7 +252,7 @@ describe("/agents; the thread-binding /focus and /unfocus are gone (focus-mode A
   });
 
   it("/subagents focus|unfocus are gone: the help is shown, nothing is bound", async () => {
-    for (const body of ["/subagents focus codex-acp", "/subagents unfocus"]) {
+    for (const body of ["/subagents focus helper", "/subagents unfocus"]) {
       const text =
         (await handleSubagentsCommand(createDiscordCommandParams(body), true))?.reply?.text ?? "";
       expect(text).toContain("Usage:");

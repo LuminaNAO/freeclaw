@@ -76,7 +76,7 @@ export function handleSubagentsAgentsAction(ctx: SubagentsCommandContext): Comma
     (entry) => entry.targetKind === "session",
   );
   if (requesterBindings.length > 0) {
-    lines.push("", "acp/session bindings:", "-----");
+    lines.push("", "session bindings:", "-----");
     for (const binding of requesterBindings) {
       const label =
         typeof binding.metadata?.label === "string" && binding.metadata.label.trim()
