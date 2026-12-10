@@ -50,7 +50,7 @@ describe("argv helpers", () => {
     },
     {
       name: "subcommand -v should not be treated as version",
-      argv: ["node", "openclaw", "acp", "-v"],
+      argv: ["node", "openclaw", "nodes", "-v"],
       expected: false,
     },
     {

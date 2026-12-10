@@ -49,7 +49,7 @@ describe("shouldRegisterPrimarySubcommand", () => {
 
   it("keeps eager primary registration for regular command runs", () => {
     expect(shouldRegisterPrimarySubcommand(["node", "openclaw", "status"])).toBe(true);
-    expect(shouldRegisterPrimarySubcommand(["node", "openclaw", "acp", "-v"])).toBe(true);
+    expect(shouldRegisterPrimarySubcommand(["node", "openclaw", "nodes", "-v"])).toBe(true);
   });
 });
 
@@ -123,6 +123,6 @@ describe("shouldEnsureCliPath", () => {
   it("keeps path bootstrap for mutating or unknown commands", () => {
     expect(shouldEnsureCliPath(["node", "openclaw", "message", "send"])).toBe(true);
     expect(shouldEnsureCliPath(["node", "openclaw", "voicecall", "status"])).toBe(true);
-    expect(shouldEnsureCliPath(["node", "openclaw", "acp", "-v"])).toBe(true);
+    expect(shouldEnsureCliPath(["node", "openclaw", "nodes", "-v"])).toBe(true);
   });
 });
