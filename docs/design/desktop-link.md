@@ -265,3 +265,37 @@ delivery event-driven and bounded, not by tuning the interval.
    a model switch storm (8 sessions x 20 switches in 2 s) produces at most one status per session per second; a
    reconnect produces one full snapshot; buffer high-water drops only coalesced status; close/error/auth-failure all
    release state; existing desktop-link suites stay green.
+
+## 13. Client-side log, pulled by the agent (operator, 10 Dec 2026)
+
+The desktop is a native app on a machine we do not watch. When it misbehaves — a launch that takes almost a minute,
+a chat stuck on "reconnecting", a send that never arrives — the gateway sees only its own side. The app must keep a
+full local log and hand it to the agent on request, over the link it already has.
+
+1. **Telemetry, not a privacy boundary (dev).** While we are in development, everything the app does and sees is
+   data the agent already has. Log at full fidelity: message bodies, ids, every frame in and out with its payload,
+   timings, errors with stacks, UI actions, reconnects with reasons, startup phases. The single exception is
+   credential material — pairing tokens, device keys, any secret — which is never written.
+2. **Pull, not push, and no human step.** New link command, agent to app: `logs.fetch` with optional `since`,
+   `until`, `tail` (last N lines), `session` and `level`. The app replies with the content, or a chunked stream for a
+   large window, plus path, size, line count and the app version. The agent pulls it whenever it wants; the operator
+   does not press anything.
+3. **The user keeps a manual path too.** A settings switch plus "export log to folder", so a log can be handed over
+   when the link itself is the thing that is broken (and so the very first diagnosis after a failed pair works).
+4. **The file.** One log per app install, rotated by size with a small number of kept files (bounded total, newest
+   kept), written incrementally and flushed per line group so a hang, crash or kill still leaves the last lines.
+   Structured lines (JSON per line) with a monotonic timestamp and a level, so a window can be filtered without
+   parsing prose.
+5. **Startup is the first question it must answer.** Record each phase with its duration — process start, window
+   created, WebView initialised, link connect, TLS/auth, first subscribe, first paint, first transcript load — and
+   emit one `STARTUP SUMMARY` line with the totals. A slow launch is then explained by the file rather than guessed.
+6. **Link traffic.** Log every frame with direction, type, size and `rev`; never log a streaming token individually —
+   count them per second per chat. A reconnect records its reason (close code, transport error, TLS failure,
+   rev gap) and what triggered it.
+7. **Production posture, one flag.** Before release the same command runs against an opt-in per-device setting and a
+   redacting mode: message bodies, contact names and attachment contents omitted, ids hashed. Dev and production
+   differ only by that flag; no fork, so the thing we debug is the thing we ship.
+8. **Tests.** `logs.fetch` by window, by tail and by level; a rotated file set is read whole and in order; a chunked
+   reply reassembles byte-identical; redacting mode omits bodies and names but keeps structure and timings; startup
+   summary arithmetic; a simulated crash mid-write leaves a parsable prefix; the manual export writes the same bytes
+   the pull returns.
