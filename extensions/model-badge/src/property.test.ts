@@ -136,38 +136,66 @@ async function run(seed: number, backend: "signal" | "fakechat") {
   }
 
   const failures: string[] = [];
+  let withheldUnknown = 0;
   for (const k of e.knownTargets()) {
     const s = e.targetSummary(k)!;
     if (e.status().parked[k] || "error" in s.desired) {
+      continue;
+    }
+    // Item 1: a target whose model has no mark keeps the picture it shows; that is the
+    // converged state for it, and it must still show one of ours.
+    if (e.status().notices.withheld[k]?.why === "unknown-model") {
+      withheldUnknown++;
+      if (!s.applied || s.desired.mark !== "unknown") {
+        failures.push(`${k}: withheld as unknown but ${JSON.stringify(s)}`);
+      }
       continue;
     }
     if (!s.converged) {
       failures.push(`${k}: desired ${s.desired.hash} but showing ${s.applied?.hash ?? "nothing"}`);
     }
   }
-  // Generate/prune: every required asset is on disk, and anything else on disk is still
-  // referenced by applied.json (an asset a target shows is never pruned).
-  const view = e.view()!;
-  const requiredSet = new Set(e.refs().flatMap((ref) => view.requiredFor(ref).map((j) => j.hash)));
-  const appliedSet = new Set(Object.values(e.applied().targets).map((a) => a.hash));
-  const onDisk = new Set(w.assets().map((f) => f.slice(f.lastIndexOf("/") + 1, -4)));
-  const missingRequired = [...requiredSet].filter((h) => !onDisk.has(h));
-  const unreferenced = [...onDisk].filter((h) => !requiredSet.has(h) && !appliedSet.has(h));
-
   const before = w.sends().length;
   await e.runPass("periodic");
   await w.settle(900_000);
   const extra = w.sends().length - before;
 
+  // Item 5: the full generate/prune happens at startup only. After a restart's sweep,
+  // every required asset is on disk, and anything else on disk is still referenced by
+  // applied.json (an asset a target shows is never pruned).
   await e.stop();
   const e2 = await w.startEngine({ instanceId: "after-restart" });
   const beforeRestart = w.sends().length;
   await w.settle(300_000);
   const restartSends = w.sends().length - beforeRestart;
+  const view = e2.view()!;
+  const requiredSet = new Set(e2.refs().flatMap((ref) => view.requiredFor(ref).map((j) => j.hash)));
+  const appliedSet = new Set(Object.values(e2.applied().targets).map((a) => a.hash));
+  const onDisk = new Set(w.assets().map((f) => f.slice(f.lastIndexOf("/") + 1, -4)));
+  const missingRequired = [...requiredSet].filter((h) => !onDisk.has(h));
+  const unreferenced = [...onDisk].filter((h) => !requiredSet.has(h) && !appliedSet.has(h));
   await e2.stop();
 
   const outside = writes.filter((p) => !p.startsWith(`${w.paths.rootDir}/`));
-  return { violations, failures, extra, restartSends, outside, missingRequired, unreferenced };
+  // Item 1, on every write: the unknown mark never went to a target already showing a
+  // picture (checked from what was sent, per target, in order).
+  const shown = new Set<string>();
+  for (const s of w.sends()) {
+    if (w.letterOf(s) === "?" && shown.has(s.target)) {
+      violations.push(`'?' painted over a picture: ${s.target}`);
+    }
+    shown.add(s.target);
+  }
+  return {
+    violations,
+    failures,
+    extra,
+    restartSends,
+    outside,
+    missingRequired,
+    unreferenced,
+    withheldUnknown,
+  };
 }
 
 for (const backend of ["signal", "fakechat"] as const) {

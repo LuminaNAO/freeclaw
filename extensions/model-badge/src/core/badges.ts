@@ -14,6 +14,9 @@ export type Mark = {
   color: string;
   text: string;
   scale: number;
+  // A light ring inside the disc for very dark marks (e.g. black), so the disc reads on a
+  // dark base. Absent for every other mark, so existing asset hashes are unchanged.
+  outline?: string;
 };
 
 export type MarkKind = "rule" | "auto" | "unknown";
@@ -113,7 +116,15 @@ export function styleMark(mark: Mark, style: MarkStyle): Mark {
       : mark.letter;
   const scale =
     typeof style.letterScale === "number" && style.letterScale > 0 ? style.letterScale : mark.scale;
-  return { letter, color, text: textColorFor(color), scale };
+  // The outline belongs to the rule's colour; a restyled colour drops it.
+  const outline = mark.outline && color === mark.color ? { outline: mark.outline } : {};
+  return { letter, color, text: textColorFor(color), scale, ...outline };
+}
+
+// A rule whose letter is "?" is the registry's catch-all for models it does not name: it
+// resolves to the unknown mark (in the rule's colour), never to a guessed letter.
+export function isUnknownRule(r: Pick<BadgeRule, "letter">): boolean {
+  return r.letter === "?";
 }
 
 function compileRule(r: BadgeRule): RegExp | null {
@@ -133,18 +144,34 @@ export function createMarkResolver(rules: BadgeRule[], available: Set<string>) {
   const unmatched = [...available].filter((m) => !ruleFor(m));
   const letters = fallbackLetters(unmatched);
 
-  // Base mark (before steering) for a model, or the unknown mark when it is not available.
+  // Base mark (before steering) for a model, or the unknown mark when it is not available
+  // (the available set comes from the live config, see resolve.ts) or only the registry's
+  // "?" catch-all names it. The engine never paints the unknown mark over a picture.
   return function markFor(model: string | null): MarkResult {
     if (!model || !available.has(model)) {
       return unknownMark();
     }
     const hit = ruleFor(model);
+    if (hit && isUnknownRule(hit.rule)) {
+      const color = normalizeHex(hit.rule.color);
+      return {
+        mark: { letter: "?", color, text: textColorFor(color), scale: 1 },
+        kind: "unknown",
+        label: "unknown",
+      };
+    }
     if (hit) {
       const color = normalizeHex(hit.rule.color);
       const prefer =
         hit.rule.textDark === undefined ? undefined : hit.rule.textDark ? "dark" : "light";
       return {
-        mark: { letter: hit.rule.letter, color, text: textColorFor(color, prefer), scale: 1 },
+        mark: {
+          letter: hit.rule.letter,
+          color,
+          text: textColorFor(color, prefer),
+          scale: 1,
+          ...(hit.rule.outline ? { outline: normalizeHex(hit.rule.outline) } : {}),
+        },
         kind: "rule",
         label: `rule:${hit.rule.letter}`,
       };

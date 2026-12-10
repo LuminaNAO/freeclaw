@@ -46,7 +46,14 @@ export function baseIdentity(base: AssetBase): Record<string, unknown> {
 export function assetHash(mark: Mark, base: AssetBase, size: RenderSize): string {
   return sha256(
     canonicalJSON({
-      badge: { letter: mark.letter, color: mark.color, text: mark.text, scale: mark.scale },
+      // `outline` is absent for every mark but an outlined one, so other hashes are unchanged.
+      badge: {
+        letter: mark.letter,
+        color: mark.color,
+        text: mark.text,
+        scale: mark.scale,
+        outline: mark.outline,
+      },
       base: baseIdentity(base),
       renderer: RENDERER_VERSION,
       size,

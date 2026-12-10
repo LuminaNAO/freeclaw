@@ -42,6 +42,12 @@ import {
   type BadgeProvider,
   type TargetRef,
 } from "./provider.js";
+import {
+  publicationDecision,
+  WITHHELD_TEXT,
+  type PublishDecision,
+  type PublishMode,
+} from "./publication.js";
 import { isStamped, type Renderer } from "./render.js";
 import { overrideSnapshot, type SessionEntryLike } from "./resolve.js";
 import {
@@ -95,6 +101,10 @@ export type EngineDeps = {
   random?: () => number;
   hostname?: string;
   validationErrors?: string[];
+  // Item 4: the publication mode of a target with no `targets.<id>.publish`. Production
+  // never sets it ("request"); the reconciler suites written before the policy set "auto"
+  // to exercise the queue machinery through the opt-in path.
+  defaultPublish?: PublishMode;
 };
 
 // `base` records what the target shows, so image-first selection (§2c.4) can keep it
@@ -128,6 +138,31 @@ type Inputs = {
 };
 
 export type Role = "starting" | "writer" | "standby" | "idle" | "stopped";
+
+// Item 7: one row of `/badge inventory`.
+export type InventoryRow = {
+  target: string;
+  // Still a live target (false: only an applied record remains).
+  tracked: boolean;
+  // What the target is assigned to show now, and where that composite lives.
+  assigned: {
+    hash: string;
+    mark: string | null;
+    model: string | null;
+    appliedAt: number;
+    file: string | null;
+    onDisk: boolean;
+  } | null;
+  // The base under the assigned picture: its source, sha and where it lives.
+  base: {
+    source: "vector" | "image" | "file" | "adopted";
+    sha: string | null;
+    file: string | null;
+  } | null;
+  baseOnDisk: boolean;
+  // The group's own artwork captured on first sight (§2c.8), whether in use or not.
+  adopted: { sha: string | null; active: boolean; none: string | null; file: string | null } | null;
+};
 
 export function createEngine(deps: EngineDeps) {
   const { provider, fs, clock, log, paths: P } = deps;
@@ -214,6 +249,13 @@ export function createEngine(deps: EngineDeps) {
     notices: {
       unavailableModels: {} as Record<string, { firstSeen: number; targets: string[] }>,
       unmatchedModels: {} as Record<string, { letter: string; color: string; firstSeen: number }>,
+      // Item 2: where the available set came from, and any live-config/snapshot drift.
+      availability: {} as Record<string, unknown>,
+      // Item 1/4: targets whose desired state is recorded but not published, and why.
+      withheld: {} as Record<
+        string,
+        { why: string; message: string; since: number; desired: string; model: string }
+      >,
     },
     health: {} as Record<string, unknown>,
     cache: { fingerprint: null, required: 0, present: 0, failed: {}, builtAt: null } as Record<
@@ -221,6 +263,8 @@ export function createEngine(deps: EngineDeps) {
       unknown
     >,
     triggers: {} as Record<string, { count: number; lastSeenAt: number | null }>,
+    // Item 6: set while writes wait for the write budget.
+    pacing: undefined as { reason: string; until: number; queued: number } | undefined,
     ids: {} as Record<string, string>,
   };
 
@@ -243,6 +287,10 @@ export function createEngine(deps: EngineDeps) {
   let pumpTimer: unknown = null;
   let timers: unknown[] = [];
   let lastSendAt = Number.NEGATIVE_INFINITY;
+  // Item 6: per-target last write and the rolling window of write times.
+  const lastWriteAt = new Map<string, number>();
+  const writeTimes: number[] = [];
+  let budgetTimer: unknown = null;
   let pausedUntil = 0;
   let pauseReason: string | null = null;
   let consecutivePauses = 0;
@@ -253,7 +301,15 @@ export function createEngine(deps: EngineDeps) {
   let currentSend: Promise<void> | null = null;
   let rebuildPromise: Promise<void> | null = null;
   let rebuildAgain = false;
+  let sweepAgain = false;
+  // The available models at the last startup sweep (persisted in status.cache.sweep).
+  let sweptModels: string[] | null = null;
   let writeChain: Promise<void> = Promise.resolve();
+  // Item 4: explicit human requests (repaint, regenerate, restore, picture yes) waiting to
+  // be published, per target. Consumed when the target is applied or found converged.
+  const requests = new Set<string>();
+  // A repaint resends a target even when its recorded hash matches.
+  const forced = new Set<string>();
   const errorAttempts = new Map<string, { n: number; nextAt: number }>();
   const ioStreak = new Map<string, { n: number; othersOk: boolean }>();
   const logged = new Map<string, unknown>();
@@ -352,9 +408,20 @@ export function createEngine(deps: EngineDeps) {
     ioStreak.clear();
     try {
       const s = JSON.parse(await fs.readText(statusPath)) as Record<string, unknown>;
-      for (const k of ["parked", "inflight", "notices", "ids"] as const) {
+      for (const k of ["parked", "inflight", "ids"] as const) {
         if (s?.[k] && typeof s[k] === "object") {
           (status as Record<string, unknown>)[k] = s[k];
+        }
+      }
+      // Item 5: the model set of the last startup sweep, to report what was added/removed.
+      const sw = (s?.cache as { sweep?: { list?: unknown } } | undefined)?.sweep?.list;
+      sweptModels = Array.isArray(sw) ? sw.map(String) : null;
+      // A status file from before a notice existed keeps that notice's empty default.
+      if (s?.notices && typeof s.notices === "object") {
+        for (const [k, v] of Object.entries(s.notices as Record<string, unknown>)) {
+          if (k in status.notices && v && typeof v === "object") {
+            (status.notices as Record<string, unknown>)[k] = v;
+          }
         }
       }
       provider.seedIds?.(status.ids);
@@ -503,7 +570,33 @@ export function createEngine(deps: EngineDeps) {
       "defaultModel",
       view.defaultModel ? null : "no default model configured (agents.defaults.model)",
     );
+    noteAvailability(view);
     return true;
+  }
+
+  // Item 2: a disagreement between the live config and the models.json snapshot is a
+  // defect to report, never a reason to paint. Shown in status and logged once per change.
+  function noteAvailability(v: View) {
+    const a = v.availability;
+    const drift =
+      a.snapshotLags.length || a.snapshotStale.length
+        ? {
+            ...(a.snapshotLags.length ? { missingFromSnapshot: a.snapshotLags } : {}),
+            ...(a.snapshotStale.length ? { removedFromConfig: a.snapshotStale } : {}),
+          }
+        : null;
+    status.notices.availability = {
+      live: a.live.length,
+      available: a.available.size,
+      ...(a.sessions.length ? { fromSessions: a.sessions } : {}),
+      ...(drift ? { snapshotDrift: drift } : {}),
+    };
+    setHealth(
+      "modelsSnapshot",
+      drift
+        ? "models.json disagrees with the live config (see notices.availability); the live config is used"
+        : null,
+    );
   }
 
   function makeView(i: Inputs): View {
@@ -512,6 +605,7 @@ export function createEngine(deps: EngineDeps) {
         store: i.store,
         modelsJson: i.modelsJson,
         gatewayConfig: i.gatewayConfig,
+        agentId: i.pluginConfig.agentId,
         badges: i.pluginConfig.badges,
         rules: i.rules,
         overrides: i.pluginConfig.targets,
@@ -639,6 +733,9 @@ export function createEngine(deps: EngineDeps) {
     delete status.parked[k];
     delete status.waiting[k];
     delete status.inflight[k];
+    delete status.notices.withheld[k];
+    requests.delete(k);
+    forced.delete(k);
     targets.delete(k);
     gone.add(k);
     const qi = queue.indexOf(k);
@@ -692,26 +789,61 @@ export function createEngine(deps: EngineDeps) {
 
   // ---------------- layer 1: generated assets ----------------
 
-  function rebuild(reason: string): Promise<void> {
+  // Item 5: two scopes. "sweep" runs at startup only (process start or lease takeover):
+  // it compares the full required set — every live target × every mark of every
+  // available model, plus "?" (§3.1) — against the cache, generates what newly
+  // available models need and prunes what models that are gone left behind (grace
+  // period respected; applied and in-flight assets are never pruned). It is the only
+  // full sweep. "targets" runs on every other trigger: it builds only the asset each
+  // live target's desired state needs, when missing, and prunes nothing but the assets
+  // of removed targets (§3.3).
+  type BuildScope = "sweep" | "targets";
+
+  function rebuild(reason: string, scope: BuildScope = "targets"): Promise<void> {
     if (rebuildPromise) {
       rebuildAgain = true;
+      if (scope === "sweep") {
+        sweepAgain = true;
+      }
       return rebuildPromise;
     }
     rebuildPromise = (async () => {
+      let s: BuildScope = scope;
       do {
         rebuildAgain = false;
-        await doRebuild(reason);
-      } while (rebuildAgain && running);
+        if (sweepAgain) {
+          s = "sweep";
+          sweepAgain = false;
+        }
+        await doRebuild(reason, s);
+        s = "targets";
+      } while ((rebuildAgain || sweepAgain) && running);
     })().finally(() => {
       rebuildPromise = null;
     });
     return rebuildPromise;
   }
 
-  // Image bases first (§2b.2), within the caps; then every live target × every mark of
-  // every available model, plus "?" (§3.1). Generates what is missing, prunes what is
-  // unused (§3.2, §3.3, §3.5) — never a full wipe.
-  async function doRebuild(reason: string) {
+  // The asset each live target's desired state needs now.
+  function desiredJobs(): Map<string, AssetJob> {
+    const out = new Map<string, AssetJob>();
+    if (!view) {
+      return out;
+    }
+    for (const t of targets.values()) {
+      if (pictureHeldRef(t.ref)) {
+        continue;
+      }
+      const d = view.desired(t.ref, t.sessionKey);
+      if (d.ok) {
+        out.set(d.hash, { hash: d.hash, mark: d.mark.mark, base: d.base });
+      }
+    }
+    return out;
+  }
+
+  // Image bases first (§2b.2), within the caps; then the assets of the scope.
+  async function doRebuild(reason: string, scope: BuildScope) {
     if (!view || !cache || !inputs) {
       return;
     }
@@ -728,10 +860,17 @@ export function createEngine(deps: EngineDeps) {
     const fp = view.fingerprint(refs);
 
     const required = new Map<string, AssetJob>();
-    for (const ref of refs) {
-      for (const job of view.requiredFor(ref)) {
-        required.set(job.hash, job);
+    if (scope === "sweep") {
+      for (const ref of refs) {
+        for (const job of view.requiredFor(ref)) {
+          required.set(job.hash, job);
+        }
       }
+    }
+    // The desired assets are always built (a sweep's set contains them already, except
+    // for a model only a session names that the view does not list).
+    for (const [h, job] of desiredJobs()) {
+      required.set(h, job);
     }
     const toRender = new Map(
       [...required].filter(([h]) => (artAttempts.get(h) ?? 0) < L.maxArtAttempts),
@@ -757,14 +896,11 @@ export function createEngine(deps: EngineDeps) {
       }
     }
 
-    const pruned = await pruneUnused(required.keys());
+    const pruned =
+      scope === "sweep" ? await pruneUnused(required.keys()) : await pruneRemovedTargets();
     await pruneBases(refs);
 
-    if (Object.keys(failed).length === 0) {
-      lastBuiltFingerprint = fp;
-    }
-    status.cache = {
-      fingerprint: fp,
+    const summary = {
       required: required.size,
       present,
       failed,
@@ -775,11 +911,55 @@ export function createEngine(deps: EngineDeps) {
       durationMs: clock.now() - t0,
       reason,
     };
+    if (scope === "sweep") {
+      if (Object.keys(failed).length === 0) {
+        lastBuiltFingerprint = fp;
+      }
+      const models = [...view.available].toSorted();
+      const prev = sweptModels;
+      status.cache = {
+        fingerprint: fp,
+        ...summary,
+        sweep: {
+          models: models.length,
+          list: models,
+          added: prev ? models.filter((m) => !prev.includes(m)) : models,
+          removed: prev ? prev.filter((m) => !models.includes(m)) : [],
+          at: clock.now(),
+        },
+      };
+      sweptModels = models;
+    } else {
+      status.cache.targets = summary;
+    }
     log.info(
-      `${tag} assets (${reason}): ${required.size} required, ${res.rendered} rendered, ` +
+      `${tag} assets (${scope}, ${reason}): ${required.size} required, ${res.rendered} rendered, ` +
         `${Object.keys(failed).length} failed, ${pruned} pruned`,
     );
     await persist();
+  }
+
+  // Outside the startup sweep only a removed target's assets go (at once, §3.3).
+  async function pruneRemovedTargets(): Promise<number> {
+    if (!cache || !view || removedBases.size === 0) {
+      return 0;
+    }
+    const keep = new Set<string>();
+    for (const a of Object.values(applied.targets)) {
+      keep.add(a.hash);
+    }
+    for (const i of Object.values(status.inflight)) {
+      keep.add(i.hash);
+    }
+    const live = new Set([...targets.values()].map((t) => view!.imageWant(t.ref).key));
+    const removed = new Set([...removedBases].filter((b) => !live.has(b)));
+    const { pruned } = await cache.prune({
+      keep,
+      graceMs: Number.POSITIVE_INFINITY,
+      removedBases: removed,
+    });
+    removedBases.clear();
+    return pruned;
   }
 
   // An asset goes once nothing needs it: not required, not applied, not in flight, and
@@ -1262,7 +1442,9 @@ export function createEngine(deps: EngineDeps) {
         n.targets.push(k);
       }
       once(`unavailable:${d.model}`, 1, () =>
-        log.warn(`${tag} model ${d.model} is not available; showing "?"`),
+        log.warn(
+          `${tag} model ${d.model} is not available; a target showing a picture keeps it (see notices.withheld)`,
+        ),
       );
     } else if (d.mark.kind === "auto") {
       status.notices.unmatchedModels[d.model] ??= {
@@ -1274,6 +1456,9 @@ export function createEngine(deps: EngineDeps) {
   }
 
   function park(k: string, hash: string, reason: string, message: string) {
+    // A parked request is over; a later explicit request starts a new one.
+    requests.delete(k);
+    forced.delete(k);
     status.parked[k] = {
       hash,
       reason,
@@ -1290,6 +1475,64 @@ export function createEngine(deps: EngineDeps) {
     once(`park:${k}`, `${reason}:${hash}`, () =>
       log.warn(`${tag} target parked (${reason}): ${redact(message)}`),
     );
+  }
+
+  // Whether a target shows a picture now. Only a target known to have none (first seen
+  // with no avatar and never painted by us) counts as bare; anything unknown counts as
+  // showing one, so the unknown mark is never painted over a picture we cannot see.
+  function showsPicture(k: string, t: TargetInfo): boolean {
+    const rec = applied.targets[k];
+    if (rec?.hash || rec?.base || status.inflight[k]) {
+      return true;
+    }
+    if (t.ref.kind === "profile") {
+      // The profile's picture cannot be read; it is assumed to exist.
+      return true;
+    }
+    const seen = view ? adopted.record(view.imageWant(t.ref).key) : null;
+    return seen?.none !== "no-avatar";
+  }
+
+  function publishMode(t: TargetInfo): PublishMode {
+    return (
+      (inputs?.pluginConfig ?? deps.config).targets[targetIdOfRef(t.ref)]?.publish ??
+      deps.defaultPublish ??
+      "request"
+    );
+  }
+
+  function publishDecision(k: string, t: TargetInfo, d: OkDesired): PublishDecision {
+    return publicationDecision({
+      requested: requests.has(k),
+      mode: publishMode(t),
+      showsPicture: showsPicture(k, t),
+      unknownMark: d.mark.kind === "unknown",
+    });
+  }
+
+  // The desired state is recorded in status; the provider is not written. An explicit
+  // request that is blocked (unknown model over a picture) is consumed, not deferred.
+  function withhold(
+    k: string,
+    d: OkDesired,
+    why: Extract<PublishDecision, { publish: false }>["why"],
+  ) {
+    const prev = status.notices.withheld[k];
+    status.notices.withheld[k] = {
+      why,
+      message: WITHHELD_TEXT[why],
+      since: prev?.why === why ? prev.since : clock.now(),
+      desired: d.mark.label,
+      model: d.model,
+    };
+    delete status.waiting[k];
+    if (why === "unknown-model") {
+      requests.delete(k);
+      forced.delete(k);
+      once(`withheld:${k}`, `${why}:${d.model}`, () =>
+        log.warn(`${tag} a target keeps its picture: model ${d.model} has no mark (unknown)`),
+      );
+    }
   }
 
   async function evaluate(
@@ -1340,10 +1583,19 @@ export function createEngine(deps: EngineDeps) {
       delete status.parked[k];
       errorAttempts.delete(k);
     }
-    if (applied.targets[k]?.hash === d.hash) {
+    if (applied.targets[k]?.hash === d.hash && !forced.has(k)) {
       delete status.waiting[k];
+      delete status.notices.withheld[k];
+      requests.delete(k);
       return { action: "skip", why: "converged" };
     }
+    // Items 1 and 4: whether this desired state may be published at all.
+    const decision = publishDecision(k, t, d);
+    if (!decision.publish) {
+      withhold(k, d, decision.why);
+      return { action: "skip", why: decision.why };
+    }
+    delete status.notices.withheld[k];
     if (t.canEdit === false) {
       park(
         k,
@@ -1438,6 +1690,36 @@ export function createEngine(deps: EngineDeps) {
     return Math.max(hintMs ?? 0, Math.round(computed * (1 + 0.1 * random())));
   }
 
+  // Item 6: when the write budget allows the next write. Write times of the rolling
+  // window are kept; the oldest one leaving the window frees a slot.
+  function budgetWaitMs(now: number): number {
+    while (writeTimes.length && writeTimes[0]! <= now - T.writeWindowMs) {
+      writeTimes.shift();
+    }
+    return writeTimes.length < L.writeBudget ? 0 : writeTimes[0]! + T.writeWindowMs - now;
+  }
+
+  // Item 6: a target written less than a cooldown ago waits; it stays queued once, so
+  // every request inside the cooldown coalesces into one write of the latest state.
+  function cooldownWaitMs(k: string, now: number): number {
+    const last = lastWriteAt.get(k);
+    return last === undefined ? 0 : Math.max(0, last + T.targetCooldownMs - now);
+  }
+
+  function holdUntil(k: string, at: number) {
+    if (delayed.has(k)) {
+      return;
+    }
+    delayed.add(k);
+    timers.push(
+      clock.setTimeout(() => {
+        delayed.delete(k);
+        enqueue(k);
+        schedulePump();
+      }, at - clock.now()),
+    );
+  }
+
   async function pump() {
     if (!running || role !== "writer" || currentSend) {
       return;
@@ -1447,22 +1729,37 @@ export function createEngine(deps: EngineDeps) {
       schedulePump();
       return;
     }
+    if (queue.length === 0) {
+      delete status.pacing;
+      return;
+    }
+    const budget = budgetWaitMs(now);
+    if (budget > 0) {
+      status.pacing = { reason: "write-budget", until: now + budget, queued: queue.length };
+      if (!budgetTimer) {
+        budgetTimer = clock.setTimeout(() => {
+          budgetTimer = null;
+          schedulePump();
+        }, budget);
+        timers.push(budgetTimer);
+      }
+      return;
+    }
+    delete status.pacing;
     const k = queue.shift();
     if (k === undefined) {
       return;
     }
+    const cool = cooldownWaitMs(k, now);
+    if (cool > 0) {
+      bump("cooldown-coalesced");
+      holdUntil(k, now + cool);
+      schedulePump();
+      return;
+    }
     const nextAt = errorAttempts.get(k)?.nextAt ?? 0;
     if (now < nextAt) {
-      if (!delayed.has(k)) {
-        delayed.add(k);
-        timers.push(
-          clock.setTimeout(() => {
-            delayed.delete(k);
-            enqueue(k);
-            schedulePump();
-          }, nextAt - now),
-        );
-      }
+      holdUntil(k, nextAt);
       schedulePump();
       return;
     }
@@ -1502,6 +1799,8 @@ export function createEngine(deps: EngineDeps) {
     await persist();
 
     lastSendAt = clock.now();
+    lastWriteAt.set(k, lastSendAt);
+    writeTimes.push(lastSendAt);
     bump("send");
     let result: ApplyResult;
     try {
@@ -1521,6 +1820,8 @@ export function createEngine(deps: EngineDeps) {
   }
 
   function recordApplied(k: string, d: OkDesired) {
+    requests.delete(k);
+    forced.delete(k);
     applied.targets[k] = {
       hash: d.hash,
       appliedAt: clock.now(),
@@ -1717,24 +2018,23 @@ export function createEngine(deps: EngineDeps) {
 
     const refs = liveRefs();
     const fp = view!.fingerprint(refs);
+    const prevFp = prevView?.fingerprint(refs) ?? null;
     const availChanged =
       prevView !== null &&
       [...prevView.available].toSorted().join("\n") !== [...view!.available].toSorted().join("\n");
     const defaultChanged = prevView !== null && prevView.defaultModel !== view!.defaultModel;
 
-    if (fp !== lastBuiltFingerprint) {
+    // Item c: one tick coalesces every trigger it saw (catalogue, inputs, session switch,
+    // new target) into one set of targets to re-evaluate, each evaluated once. The
+    // publication policy then decides whether anything is written; with the shipped
+    // default a background trigger only records the desired state.
+    const dirty = new Set<string>();
+    if (fp !== prevFp || defaultChanged || wasBroken) {
       bump(availChanged ? "models-available-change" : "inputs-change");
-      await rebuild(availChanged ? "available models changed" : "inputs changed");
       for (const k of targets.keys()) {
-        markDirty(k);
-      }
-    } else if (defaultChanged || wasBroken) {
-      bump("inputs-change");
-      for (const k of targets.keys()) {
-        markDirty(k);
+        dirty.add(k);
       }
     }
-
     for (const [k, t] of targets) {
       if (!t.sessionKey) {
         continue;
@@ -1744,11 +2044,19 @@ export function createEngine(deps: EngineDeps) {
       snapshots.set(t.sessionKey, snap);
       if (!prevKeys.has(k)) {
         bump("target-create");
-        markDirty(k);
+        dirty.add(k);
       } else if (prev !== undefined && prev !== snap) {
         bump("session-model-change");
-        markDirty(k);
+        dirty.add(k);
       }
+    }
+    if (dirty.size === 0) {
+      return;
+    }
+    // Item 5: only the assets these desired states need; the full sweep is startup's.
+    await rebuild(availChanged ? "available models changed" : "inputs changed");
+    for (const k of dirty) {
+      markDirty(k);
     }
   }
 
@@ -1802,28 +2110,12 @@ export function createEngine(deps: EngineDeps) {
     await recordStats();
     await adoptNew();
     await sweepPictures();
-    const refs = liveRefs();
     scheduleScenes();
-    const imagesPending =
-      images.pending(
-        refs
-          .filter((r) => !view!.baseLocked(r))
-          .map((r) => view!.imageWant(r))
-          .filter((w) => !scenePending(w.key)),
-      ) > 0;
-    if (reason === "startup" || imagesPending || view!.fingerprint(refs) !== lastBuiltFingerprint) {
-      await rebuild(reason);
-    } else {
-      // No input changed, but repaints since the last rebuild may have left assets that
-      // nothing references any more: prune them on the periodic pass.
-      const pruned = await pruneUnused(
-        refs.flatMap((r) => view!.requiredFor(r).map((j) => j.hash)),
-      );
-      if (pruned > 0) {
-        status.cache.pruned = pruned;
-      }
-      await pruneBases(refs);
-    }
+    // Item 5: startup (process start or lease takeover) is the one full sweep: generate
+    // for newly available models, prune for gone ones. Every other pass (periodic,
+    // operator, regenerate, restore) only builds what the targets' desired states are
+    // missing, so it can repair a missing asset or picture but never mass-renders.
+    await rebuild(reason, reason === "startup" ? "sweep" : "targets");
     await reconcileAll(reason);
   }
 
@@ -1959,6 +2251,8 @@ export function createEngine(deps: EngineDeps) {
         clock.clearTimeout(pumpTimer);
       }
       pumpTimer = null;
+      budgetTimer = null;
+      delayed.clear();
       queue.length = 0;
       if (currentSend) {
         const pending = currentSend;
@@ -2116,6 +2410,8 @@ export function createEngine(deps: EngineDeps) {
           return { ok: true as const, state: "declined" as const };
         }
         await accept(key, "answer", cleaned.purpose ?? undefined);
+        // `picture yes` is an explicit request: publishes without opt-in (item 4).
+        requests.add(k);
         await releasePictures([k]);
         return { ok: true as const, state: "accepted" as const };
       });
@@ -2128,7 +2424,8 @@ export function createEngine(deps: EngineDeps) {
 
     // Stepping seams for tests.
     watchTick,
-    rebuild: (reason = "manual") => rebuild(reason),
+    // Test seam: a full sweep by default (what startup runs).
+    rebuild: (reason = "manual", scope: BuildScope = "sweep") => rebuild(reason, scope),
     runPass: async (kind = "periodic") => {
       const l = await tryLease();
       if (l !== "standby") {
@@ -2171,14 +2468,12 @@ export function createEngine(deps: EngineDeps) {
           return { ok: false as const, message: notDrivenOr(k) };
         }
         delete status.parked[k];
-        // Forget the recorded hash so the target is sent again, but keep what it shows:
-        // image first never trades a shown image for vector on a repaint (§2c.4).
-        const rec = applied.targets[k];
-        if (rec?.base) {
-          applied.targets[k] = { hash: "", appliedAt: 0, base: rec.base };
-        } else {
-          delete applied.targets[k];
-        }
+        // An explicit request: publishes without opt-in (item 4), and is sent again even
+        // when the recorded hash already matches (`forced`). The applied record is kept,
+        // so the asset the target shows stays protected from pruning until a new one is
+        // applied, and image first keeps what it shows (§2c.4).
+        requests.add(k);
+        forced.add(k);
         errorAttempts.delete(k);
         ioStreak.delete(k);
         if (pauseReason === "captcha") {
@@ -2227,6 +2522,8 @@ export function createEngine(deps: EngineDeps) {
           return { ok: false as const, message: "the profile uses profileBaseImage" };
         }
         const key = view.imageWant(t.ref).key;
+        // An explicit request: publishes without opt-in (item 4).
+        requests.add(k);
         // §2c.14: an explicit regenerate on a pending, asked or declined group is a yes.
         if (pictureHeld(t)) {
           await accept(key, "regenerate");
@@ -2250,6 +2547,7 @@ export function createEngine(deps: EngineDeps) {
           };
         }
         if (images.state === "unconfigured") {
+          requests.delete(k);
           return { ok: false as const, message: "image generation is unconfigured" };
         }
         const generation = await images.regenerate(key);
@@ -2278,6 +2576,8 @@ export function createEngine(deps: EngineDeps) {
         if (adopted.active(key)) {
           return { ok: true as const, already: true };
         }
+        // An explicit request: publishes without opt-in (item 4).
+        requests.add(k);
         await adopted.setActive(key, true);
         await fullPass("restore");
         return { ok: true as const };
@@ -2321,6 +2621,124 @@ export function createEngine(deps: EngineDeps) {
         scene: pictureHeld(t) ? null : sceneSummary(t.ref),
         picture: t.ref.kind === "group" ? describePicture(pictures.get(pictureKey(t.ref))) : null,
       };
+    },
+
+    // Item 7, salvage: a read-only inventory of every target — what it is assigned to
+    // show now (the applied picture), its base (source, sha, where the base file lives)
+    // and where the composite lives — so an operator can take a baseline copy before
+    // changing anything. Reads only: no state, no provider call, nothing pruned.
+    async inventory() {
+      const rows: InventoryRow[] = [];
+      const keys = new Set([...targets.keys(), ...Object.keys(applied.targets)]);
+      for (const k of [...keys].toSorted()) {
+        const t = targets.get(k);
+        const ref = t?.ref ?? parseTargetKey(k);
+        const rec = applied.targets[k];
+        const composite = rec?.hash && cache ? cache.pngPath(rec.hash) : null;
+        const b = rec?.base;
+        let base: InventoryRow["base"] = null;
+        if (b?.kind === "vector") {
+          base = { source: "vector", sha: null, file: null };
+        } else if (b?.kind === "raster") {
+          const file =
+            b.source === "adopted"
+              ? (adopted.bySha(b.sha)?.file ?? null)
+              : b.source === "file"
+                ? inputs?.profileFile?.sha === b.sha
+                  ? inputs.profileFile.file
+                  : null
+                : (images.bySha(b.sha)?.file ?? null);
+          base = { source: b.source, sha: b.sha, file };
+        }
+        const adoptedRec = ref && view ? adopted.record(view.imageWant(ref).key) : null;
+        rows.push({
+          target: k,
+          tracked: Boolean(t),
+          assigned: rec?.hash
+            ? {
+                hash: rec.hash,
+                mark: rec.mark ?? null,
+                model: rec.model ?? null,
+                appliedAt: rec.appliedAt,
+                file: composite,
+                onDisk: composite ? Boolean(await fs.stat(composite)) : false,
+              }
+            : null,
+          base,
+          baseOnDisk: base?.file ? Boolean(await fs.stat(base.file)) : false,
+          adopted: adoptedRec
+            ? {
+                sha: adoptedRec.sha ?? null,
+                active: Boolean(adoptedRec.active),
+                none: adoptedRec.none ?? null,
+                file: adoptedRec.sha ? (adopted.bySha(adoptedRec.sha)?.file ?? null) : null,
+              }
+            : null,
+        });
+      }
+      return { provider: provider.id, stateDir: P.stateDir, targets: rows };
+    },
+
+    // Item 7: copies each target's assigned composite (and its base, when on disk) into
+    // `dir`, which the caller chose. The only writes are new files in `dir`; nothing of
+    // the engine's state, cache or the provider is touched. Never overwrites a file.
+    async exportInventory(dir: string) {
+      if (!path.isAbsolute(dir)) {
+        return { ok: false as const, message: "the export directory must be an absolute path" };
+      }
+      const root = path.resolve(dir);
+      const own = path.resolve(P.rootDir);
+      if (root === own || root.startsWith(own + path.sep)) {
+        return {
+          ok: false as const,
+          message: "the export directory must be outside the plugin's state directory",
+        };
+      }
+      const inv = await api.inventory();
+      const out = path.join(root, provider.id);
+      await fs.mkdirp(out);
+      const files: Array<{ target: string; kind: "composite" | "base"; file: string }> = [];
+      const skipped: Array<{ target: string; reason: string }> = [];
+      const put = async (name: string, from: string) => {
+        const to = path.join(out, name);
+        if (await fs.stat(to)) {
+          throw new Error(`${name} already exists in the export directory`);
+        }
+        await fs.writeFile(to, await fs.readFile(from));
+        return to;
+      };
+      try {
+        for (const r of inv.targets) {
+          const name = r.target.replace(/[^a-z0-9._=-]+/gi, "_");
+          if (!r.assigned?.file || !r.assigned.onDisk) {
+            skipped.push({
+              target: r.target,
+              reason: r.assigned ? "assigned picture is not on disk" : "nothing assigned",
+            });
+          } else {
+            files.push({
+              target: r.target,
+              kind: "composite",
+              file: await put(`${name}.png`, r.assigned.file),
+            });
+          }
+          if (r.base?.file && r.baseOnDisk) {
+            const ext = r.base.source === "adopted" ? "img" : "png";
+            files.push({
+              target: r.target,
+              kind: "base",
+              file: await put(`${name}.base.${ext}`, r.base.file),
+            });
+          }
+        }
+        await fs.writeFile(
+          path.join(out, "inventory.json"),
+          JSON.stringify({ exportedAt: clock.now(), ...inv }, null, 1),
+        );
+      } catch (err) {
+        return { ok: false as const, message: String((err as Error)?.message ?? err), files };
+      }
+      return { ok: true as const, dir: out, files, skipped };
     },
 
     // `/badge audit`: a read-only consistency check of both layers.

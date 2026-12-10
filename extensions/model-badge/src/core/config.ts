@@ -3,6 +3,7 @@ import { BANNED_PROMPT_WORDS } from "./baseart.js";
 import { isHex } from "./color.js";
 import { isMotif, MOTIFS } from "./motif.js";
 import { PALETTE_NAMES } from "./palette.js";
+import { DEFAULT_BADGES } from "./registry-defaults.js";
 
 // Plugin config (plugins.entries.model-badge.config). Everything operator-specific is
 // runtime config; nothing here is committed data (ARCH §2.4).
@@ -12,10 +13,20 @@ export type BadgeRule = {
   letter: string;
   color: string;
   textDark?: boolean;
+  // A light ring inside the disc, for very dark mark colours.
+  outline?: string;
 };
 // ARCH §2c.8: `base` overrides per target whether its own artwork is adopted (default
 // adopt) or a base is always generated.
-export type TargetOverride = { motif?: string; palette?: string; base?: "adopt" | "generate" };
+export type TargetOverride = {
+  motif?: string;
+  palette?: string;
+  base?: "adopt" | "generate";
+  // Item 4: "auto" opts this target in to automatic publication (a model switch repaints
+  // it). Unset/"request": only an explicit request (repaint, regenerate, restore, picture
+  // yes) publishes, and a target with no picture may be repaired.
+  publish?: "auto" | "request";
+};
 
 export type SecretRefLike = { source: string; provider: string; id: string };
 
@@ -79,12 +90,20 @@ export const DEFAULT_TIMING = {
   imageGenMaxBackoffMs: 1_800_000,
   leaseHeartbeatMs: 30_000,
   leaseTtlMs: 120_000,
+  // Item 6: a target is written at most once per cooldown; requests inside it coalesce
+  // into one write of the latest desired state when it ends.
+  targetCooldownMs: 120_000,
+  // Item 6: at most `limits.writeBudget` writes per window, across all targets; the
+  // rest wait (paced, in order) for the window to roll.
+  writeWindowMs: 600_000,
 };
 
 export const DEFAULT_LIMITS = {
   maxAttempts: 5,
   maxArtAttempts: 3,
   ioErrorParkThreshold: 10,
+  // Item 6: writes per `timing.writeWindowMs`.
+  writeBudget: 10,
 };
 
 export type Timing = typeof DEFAULT_TIMING;
@@ -339,11 +358,18 @@ export function normalizeConfig(raw: unknown, ctx: { gatewayStateDir: string }):
     groups[id] = normalizeGroups(providerBlocks[id].groups, `${id}.groups`, errors);
   }
 
+  // Absent → the shipped registry (registry-defaults.ts). Present, even empty → exactly the
+  // operator's list.
   const badges: BadgeRule[] = [];
-  if (c.badges !== undefined && !Array.isArray(c.badges)) {
+  if (c.badges !== undefined && c.badges !== null && !Array.isArray(c.badges)) {
     errors.push("badges must be an array of { pattern, letter, color } rules");
   }
-  for (const [i, b] of (Array.isArray(c.badges) ? c.badges : []).entries()) {
+  const rawBadges: unknown[] = Array.isArray(c.badges)
+    ? c.badges
+    : c.badges === undefined || c.badges === null
+      ? DEFAULT_BADGES.map((r) => ({ ...r }))
+      : [];
+  for (const [i, b] of rawBadges.entries()) {
     const r = obj(b);
     if (typeof r.pattern !== "string" || !r.pattern) {
       errors.push(`badges[${i}].pattern is required`);
@@ -357,11 +383,22 @@ export function normalizeConfig(raw: unknown, ctx: { gatewayStateDir: string }):
       errors.push(`badges[${i}].color must be #RRGGBB`);
       continue;
     }
+    if (r.outline !== undefined && !isHex(r.outline)) {
+      errors.push(`badges[${i}].outline must be #RRGGBB`);
+      continue;
+    }
+    try {
+      new RegExp(r.pattern, "i");
+    } catch {
+      errors.push(`badges[${i}].pattern is not a valid regular expression`);
+      continue;
+    }
     badges.push({
       pattern: r.pattern,
       letter: r.letter.toUpperCase(),
       color: r.color.toUpperCase(),
       textDark: typeof r.textDark === "boolean" ? r.textDark : undefined,
+      ...(isHex(r.outline) ? { outline: r.outline.toUpperCase() } : {}),
     });
   }
 
@@ -380,10 +417,14 @@ export function normalizeConfig(raw: unknown, ctx: { gatewayStateDir: string }):
     if (o.base !== undefined && o.base !== "adopt" && o.base !== "generate") {
       errors.push(`targets.${k}.base must be "adopt" or "generate"`);
     }
+    if (o.publish !== undefined && o.publish !== "auto" && o.publish !== "request") {
+      errors.push(`targets.${k}.publish must be "auto" or "request"`);
+    }
     targets[k.toLowerCase()] = {
       motif: isMotif(o.motif) ? o.motif : undefined,
       palette: typeof o.palette === "string" ? o.palette.toLowerCase() : undefined,
       base: o.base === "adopt" || o.base === "generate" ? o.base : undefined,
+      ...(o.publish === "auto" || o.publish === "request" ? { publish: o.publish } : {}),
     };
   }
 

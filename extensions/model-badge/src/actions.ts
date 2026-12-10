@@ -26,6 +26,9 @@ export const ACTIONS = [
   "purge",
   // ARCH §2c.14: the members' answer to "do you want a group picture?".
   "picture",
+  // Item 7 (salvage): read-only list of every target's assigned picture and base, with an
+  // optional export of the artwork to a caller-supplied directory.
+  "inventory",
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -45,6 +48,8 @@ export type ActionArgs = {
   // picture: the members' answer and, optionally, what the group is for (one sentence).
   decision?: string;
   purpose?: string;
+  // inventory: an absolute directory to copy each target's assigned artwork into.
+  exportDir?: string;
 };
 
 // Who is asking and from where. `senderId` is the gateway's authenticated sender id;
@@ -352,6 +357,47 @@ export function createActions(deps: ActionDeps) {
     return { ok: true, text, details: { ok: true, target: key, picture: r.state } };
   }
 
+  // Item 7: `/badge inventory [export <dir>]`. Lists every target across all providers;
+  // it names other groups, so it is operator-only, like `status all`. Read-only: export
+  // only writes new files into the directory the operator names.
+  async function inventory(args: ActionArgs, role: Role): Promise<ActionResult> {
+    if (role.kind !== "operator") {
+      return refuse(
+        "the inventory lists every target and reads their artwork, so it is for operators only",
+        WHO_OPERATORS,
+      );
+    }
+    const providers: Record<string, unknown> = {};
+    const lines: string[] = [];
+    for (const e of deps.engines()) {
+      const inv = await e.inventory();
+      let exported: unknown = null;
+      if (args.exportDir) {
+        const r = await e.exportInventory(args.exportDir);
+        if (!r.ok) {
+          return fail(`Export failed: ${r.message}.`, { provider: e.provider.id });
+        }
+        exported = { dir: r.dir, files: r.files.length, skipped: r.skipped };
+      }
+      providers[e.provider.id] = { ...inv, ...(exported ? { exported } : {}) };
+      lines.push(`${e.provider.id}: ${inv.targets.length} target(s); state in ${inv.stateDir}`);
+      for (const r of inv.targets) {
+        const a = r.assigned
+          ? `${r.assigned.mark ?? "?"} (${r.assigned.model ?? "?"}) ${r.assigned.onDisk ? r.assigned.file : "missing on disk"}`
+          : "nothing assigned";
+        const b = r.base
+          ? `${r.base.source}${r.base.sha ? ` ${r.base.sha.slice(0, 12)}` : ""}${r.base.file ? ` ${r.base.file}` : ""}`
+          : "none";
+        lines.push(`  ${r.target}${r.tracked ? "" : " (untracked)"}: ${a}; base ${b}`);
+      }
+      if (exported) {
+        const x = exported as { dir: string; files: number };
+        lines.push(`  exported ${x.files} file(s) to ${x.dir}`);
+      }
+    }
+    return { ok: true, text: lines.join("\n"), details: { ok: true, providers } };
+  }
+
   async function audit(ctx: ActionContext, role: Role): Promise<ActionResult> {
     if (role.kind === "none") {
       return refuse(whyText(role, "audit"), WHO_MEMBER);
@@ -500,6 +546,8 @@ export function createActions(deps: ActionDeps) {
         return audit(ctx, role);
       case "picture":
         return picture(ctx, args, role);
+      case "inventory":
+        return inventory(args, role);
       case "purge": {
         // Destructive: operator-only by slash command and tool alike (§2c.1).
         if (role.kind !== "operator") {

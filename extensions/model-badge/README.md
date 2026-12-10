@@ -56,8 +56,10 @@ bundled default). Enable it with `openclaw plugins enable model-badge`.
     "groups": { "mode": "all", "ids": [] }, // all | include | exclude: which groups this agent paints
   },
   "operators": ["<sender id>"],
-  "badges": [{ "pattern": "opus", "letter": "O", "color": "#9B59D0" }],
-  "targets": { "<target id>": { "motif": "waves", "palette": "ocean", "base": "adopt" } }, // base: adopt (default) | generate
+  "badges": null, // unset = the shipped registry below; a list replaces it entirely
+  "targets": {
+    "<target id>": { "motif": "waves", "palette": "ocean", "base": "adopt", "publish": "request" },
+  }, // base: adopt (default) | generate; publish: request (default) | auto
   "steering": { "allowGroupMembers": true, "rules": [] }, // false: operator-only
   "ask": { "mode": "ask", "expireMs": 604800000 }, // ask | paint | skip (ARCH §2c.14)
   "imageGen": null, // or { "kind": "openai-images", "baseUrl", "model", "apiKey": <SecretRef> }
@@ -71,11 +73,92 @@ bundled default). Enable it with `openclaw plugins enable model-badge`.
 }
 ```
 
+### Badge registry (shipped default)
+
+With `badges` unset, a fresh install uses the operators' approved registry, shipped as data
+(`src/core/registry-defaults.ts`, mirrored as the schema default in `openclaw.plugin.json`).
+Patterns are case-insensitive regular expressions tried in order against the full model id
+and the part after the provider key; the first match wins.
+
+| Pattern                    | Mark | Colour                       |
+| -------------------------- | ---- | ---------------------------- |
+| `claude-fable`             | F    | `#FFD700` gold               |
+| `gpt-6.*-sol`              | S    | `#F5E9CF` cream              |
+| `gpt-6.*-astra`            | A    | `#F5F5F5` white              |
+| `(?:kimi\|\bk3\b).*\b1m\b` | KH   | `#2E6BD6` dark blue          |
+| `kimi\|\bk3\b`             | KL   | `#5DADE2` light blue         |
+| `grok-4\.7`                | G    | `#000000`, outline `#F5F5F5` |
+| `claude-opus`              | O    | `#9B59D0`                    |
+| `claude-sonnet`            | SN   | `#E67E22`                    |
+| `claude-haiku`             | H    | `#1ABC9C`                    |
+| `deepseek-v4.*pro`         | DS   | `#4A6FA5`                    |
+| `deepseek.*flash`          | DF   | `#8FB3D9`                    |
+| `qwen.*max`                | QM   | `#8A0303` blood red          |
+| `qwen`                     | QL   | `#E74C3C` red                |
+| `.*`                       | ?    | `#95A5A6` grey (unknown)     |
+
+To override, set `plugins.entries.model-badge.config.badges` to your own ordered list of
+`{ "pattern", "letter", "color", "textDark"?, "outline"? }`. The list replaces the
+registry (it is not merged), so copy the rows you want to keep; `[]` means no rules (every
+model gets a generated fallback mark). A rule whose letter is `?` is the unknown mark.
+
 State lives in `<gateway state dir>/plugins/model-badge/`: `style.json` (shared) and one
 directory per provider with `applied.json`, `status.json`, `writer.lease`, `assets/` and
 `adopted/` (groups' own artwork, §2c.8), `bases/` (stored image bases plus `generations.json`, the per-target regenerate counter), `scenes/scenes.json` (per-target written scenes, §2c.11), `pictures/pictures.json` (per-target
 picture state and answered purpose, §2c.14). The Signal daemon opens avatars by path, so this directory must be readable by
 the daemon's user, and the daemon must be local (loopback HTTP or the unix socket).
+
+## When an avatar is written (publication policy)
+
+The engine always works out each target's desired picture. Whether it writes that picture
+to the channel is a separate decision, made in `src/core/publication.ts`:
+
+- **An explicit request always publishes, with no opt-in.** These are `/badge repaint`,
+  `/badge regenerate`, `/badge restore`, `/badge picture yes` and the matching tool
+  actions, from an operator or a permitted group member (§2c.14 permissions are unchanged).
+- **Background events only record.** A model switch, a catalogue or `badges` change, a
+  style change and the periodic pass update the desired state and status, but write
+  nothing. Status shows the target under `notices.withheld` with
+  `why: "awaiting-request"`.
+- **Opt-in per target.** `targets.<id>.publish: "auto"` lets background events publish
+  for that target. The default is `"request"`.
+- **Repair.** A target known to have no picture at all (first seen with no avatar) is
+  painted automatically.
+- **Never `?` over a picture.** If a target's model resolves to the unknown mark and
+  the target already shows a picture, nothing is written. This holds even on an explicit
+  request. The current picture stays, and the condition is recorded in
+  `notices.withheld` (`why: "unknown-model"`) and `notices.unavailableModels`. The `?`
+  mark is only painted on a target with no picture.
+
+**Availability.** Available models are read from the live gateway config:
+
+- `models.providers`
+- `agents.defaults.model` (primary and fallbacks)
+- the keys of `agents.defaults.models`
+- the agent's own `agents.list` model
+
+The session store's pins are added too. The generated `models.json` snapshot is only a
+fast path for providers it alone knows. If it disagrees with the config, the config
+wins. The disagreement is reported in `notices.availability.snapshotDrift` and
+`health.modelsSnapshot`; it never causes a repaint.
+
+**Assets.** At startup (process start or writer-lease takeover), the engine compares the
+full required set against the cache:
+
+- required set: every live target × every mark of every available model, plus `?`
+- generates assets for newly available models
+- prunes assets for models that are gone, after `timing.pruneGraceMs`; an asset a target
+  shows is never pruned
+- reports what changed in `cache.sweep` (`added`, `removed`)
+
+This is the only full sweep. Every other trigger only builds the one asset each target's
+desired state needs, which also repairs a missing asset.
+
+**Pacing.** Requested writes are spaced `timing.queueSpacingMs` apart. Across all targets
+there are at most `limits.writeBudget` writes (default 10) per `timing.writeWindowMs`
+(default 10 min). A target is written at most once per `timing.targetCooldownMs` (default
+2 min). Requests inside a target's cooldown coalesce into one write of its latest
+desired state.
 
 ## Triggers (ARCH §5.2)
 
@@ -233,11 +316,11 @@ restart; its stored state is kept in case it is included again.
 
 Everything is reachable by asking the agent. The tool `model_badge` has the actions
 `status | style.list | style.preview | style.add | style.remove | style.reset | repaint |
-regenerate | restore | audit | purge | picture`; `model_badge_style` is an alias that also takes the old short
+regenerate | restore | audit | inventory | purge | picture`; `model_badge_style` is an alias that also takes the old short
 style actions. `/badge` is the same set as a convenience:
 
 `/badge status [all|<target>] | repaint [this|<target>|profile] | regenerate [this|<target>|profile] |
-restore [this|<target>] | audit | purge confirm | picture yes|no [this|<target>] [purpose] | style list | style preview <json> | style add <json> | style remove <id…> | style reset`
+restore [this|<target>] | audit | inventory [export <dir>] | purge confirm | picture yes|no [this|<target>] [purpose] | style list | style preview <json> | style add <json> | style remove <id…> | style reset`
 
 Both go through one dispatcher, and authority is checked there on the authenticated sender
 id the gateway passes in, never on tool arguments. Operators (`operators`) may do
@@ -245,6 +328,26 @@ everything. Group members (with `steering.allowGroupMembers`, on by default) may
 group they are asking from: style rules with that group's `targetId`, repaint, regenerate,
 restore, picture, status and audit of that group. Global rules, other groups, the profile, `status all`,
 `style reset` and `purge` are operator-only. A refusal says why and who can.
+
+### Inventory (salvage, read-only)
+
+`/badge inventory` (tool: `action: "inventory"`) lists every target with:
+
+- what it is assigned to show now: mark, model and the composite's path under `assets/`
+- its base: source (`adopted`, `image`, `file` or `vector`), sha and the base file's path
+  under `adopted/` or `bases/`
+- its captured own artwork, if any
+
+`/badge inventory export <absolute dir>` (tool: `exportDir`) copies each target's
+assigned composite (`<target>.png`) and base (`<target>.base.img|png`) into
+`<dir>/<provider>/`, along with an `inventory.json` of the listing.
+
+It never writes anywhere else. It does not touch the engine's state, cache or the
+channel, and it refuses to overwrite an existing file or to export into the plugin's own
+state directory.
+
+Use it to take a baseline copy of today's badges before changing the badge system.
+It is operator-only because it lists every target.
 
 ## Rasteriser
 
