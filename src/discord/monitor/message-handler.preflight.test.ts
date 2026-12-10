@@ -226,10 +226,10 @@ describe("preflightDiscordMessage", () => {
     transcribeFirstAudioMock.mockReset();
   });
 
-  it("drops bound-thread bot system messages to prevent ACP self-loop", async () => {
+  it("drops bound-thread bot system messages to prevent a self-loop", async () => {
     const threadBinding = createThreadBinding({
       targetKind: "session",
-      targetSessionKey: "agent:main:acp:discord-thread-1",
+      targetSessionKey: "agent:main:subagent:discord-thread-1",
     });
     const threadId = "thread-system-1";
     const parentId = "channel-parent-1";
@@ -237,7 +237,7 @@ describe("preflightDiscordMessage", () => {
       id: "m-system-1",
       channelId: threadId,
       content:
-        "⚙️ codex-acp session active (auto-unfocus in 24h). Messages here go directly to this session.",
+        "⚙️ helper session active (auto-unfocus in 24h). Messages here go directly to this session.",
       author: {
         id: "relay-bot-1",
         bot: true,
@@ -261,7 +261,7 @@ describe("preflightDiscordMessage", () => {
   it("keeps bound-thread regular bot messages flowing when allowBots=true", async () => {
     const threadBinding = createThreadBinding({
       targetKind: "session",
-      targetSessionKey: "agent:main:acp:discord-thread-1",
+      targetSessionKey: "agent:main:subagent:discord-thread-1",
     });
     const threadId = "thread-bot-regular-1";
     const parentId = "channel-parent-regular-1";

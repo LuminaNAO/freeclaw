@@ -49,16 +49,7 @@ function readChoices(option: CommandOption | undefined): unknown[] | undefined {
 }
 
 describe("createDiscordNativeCommand option wiring", () => {
-  it("uses autocomplete for /acp action so inline action values are accepted", () => {
-    const command = createNativeCommand("acp");
-    const action = findOption(command, "action");
-
-    expect(action).toBeDefined();
-    expect(typeof readAutocomplete(action)).toBe("function");
-    expect(readChoices(action)).toBeUndefined();
-  });
-
-  it("keeps static choices for non-acp string action arguments", () => {
+  it("keeps static choices for string action arguments", () => {
     const command = createNativeCommand("voice");
     const action = findOption(command, "action");
 

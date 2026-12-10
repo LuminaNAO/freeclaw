@@ -168,7 +168,7 @@ function inferDeliveryFromSessionKey(agentSessionKey?: string): CronDelivery | n
     return null;
   }
   const head = parts[0]?.trim().toLowerCase();
-  if (!head || head === "main" || head === "subagent" || head === "acp") {
+  if (!head || head === "main" || head === "subagent") {
     return null;
   }
 

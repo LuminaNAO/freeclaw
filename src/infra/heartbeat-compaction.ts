@@ -13,7 +13,6 @@ import { DEFAULT_CONTEXT_TOKENS } from "../agents/defaults.js";
 import {
   buildAllowedModelSet,
   buildModelAliasIndex,
-  isCliProvider,
   modelKey,
   resolveDefaultModelForAgent,
   resolveModelRefFromString,
@@ -272,9 +271,6 @@ function canRunMemoryFlush(params: {
   provider: string;
   entry: SessionEntry;
 }): boolean {
-  if (isCliProvider(params.provider, params.cfg)) {
-    return false;
-  }
   if (hasAlreadyFlushedForCurrentCompaction(params.entry)) {
     return false;
   }

@@ -63,7 +63,7 @@ export function buildSystemdUnit({
     "TimeoutStartSec=30",
     "SuccessExitStatus=0 143",
     // Keep service children in the same lifecycle so restarts do not leave
-    // orphan ACP/runtime workers behind.
+    // orphan runtime workers behind.
     "KillMode=control-group",
     workingDirLine,
     ...envLines,

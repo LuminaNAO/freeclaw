@@ -88,7 +88,6 @@ Text + native (when enabled):
 - `/session idle <duration|off>` (manage inactivity auto-unbind for thread bindings)
 - `/session max-age <duration|off>` (manage hard max-age auto-unbind for thread bindings)
 - `/subagents list|kill|log|info|send|steer|spawn` (inspect, control, or spawn sub-agent runs for the current session)
-- `/acp spawn|cancel|steer|close|status|set-mode|set|cwd|permissions|timeout|model|reset-options|doctor|install|sessions` (inspect and control ACP runtime sessions)
 - `/agents` (list thread-bound agents for this session)
 - `/focus [here|<session-key> [normal|hyper]] | off [here|<session-key>]` (operator-only focus. Each session has a tier: `none` < `normal` < `hyper`; the active level is the highest tier any session holds. A person's message runs only in sessions whose tier is at least the active level; others wait on disk, get one "busy" notice, and are replayed as one combined prompt per session as soon as their session is allowed again. `/focus` alone shows the focused sessions with tier and since, the active level and the waiting count per session; `/focus here|<key> [tier]` sets a tier (default `normal`); `/focus off here|<key>` sets that session back to `none`; `/focus off` clears all focus. Cron, heartbeat, subagent and announce turns are never held. Same as `openclaw gateway focus [status|set <key> [--tier t]|off [<key>|--all]] [--json]` and the gateway `focus` method. The old name `/focusmode` still works for one release.)
 - `/kill <id|#|all>` (immediately abort one or all running sub-agents for this session; no confirmation message)
@@ -135,7 +134,6 @@ Notes:
 - `/restart` is enabled by default; set `commands.restart: false` to disable it.
 - Discord-only native command: `/vc join|leave|status` controls voice channels (requires `channels.discord.voice` and native commands; not available as text).
 - Discord thread-binding commands (`/agents`, `/session idle`, `/session max-age`) require effective thread bindings to be enabled (`session.threadBindings.enabled` and/or `channels.discord.threadBindings.enabled`).
-- ACP command reference and runtime behavior: [ACP Agents](/tools/acp-agents).
 - `/verbose` is meant for debugging and extra visibility; keep it **off** in normal use.
 - `/fast on|off` persists a session override. Use the Sessions UI `inherit` option to clear it and fall back to config defaults.
 - Tool failure summaries are still shown when relevant, but detailed failure text is only included when `/verbose` is `on` or `full`.

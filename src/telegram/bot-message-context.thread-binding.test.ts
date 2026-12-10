@@ -37,7 +37,7 @@ describe("buildTelegramMessageContext bound conversation override", () => {
   it("routes forum topic messages to the bound session", async () => {
     hoisted.resolveByConversationMock.mockReturnValue({
       bindingId: "default:-100200300:topic:77",
-      targetSessionKey: "agent:codex-acp:session-1",
+      targetSessionKey: "agent:helper:session-1",
     });
 
     const ctx = await buildTelegramMessageContextForTest({
@@ -58,14 +58,14 @@ describe("buildTelegramMessageContext bound conversation override", () => {
       accountId: "default",
       conversationId: "-100200300:topic:77",
     });
-    expect(ctx?.ctxPayload?.SessionKey).toBe("agent:codex-acp:session-1");
+    expect(ctx?.ctxPayload?.SessionKey).toBe("agent:helper:session-1");
     expect(hoisted.touchMock).toHaveBeenCalledWith("default:-100200300:topic:77", undefined);
   });
 
   it("treats named-account bound conversations as explicit route matches", async () => {
     hoisted.resolveByConversationMock.mockReturnValue({
       bindingId: "work:-100200300:topic:77",
-      targetSessionKey: "agent:codex-acp:session-2",
+      targetSessionKey: "agent:helper:session-2",
     });
 
     const ctx = await buildTelegramMessageContextForTest({
@@ -85,14 +85,14 @@ describe("buildTelegramMessageContext bound conversation override", () => {
     expect(ctx).not.toBeNull();
     expect(ctx?.route.accountId).toBe("work");
     expect(ctx?.route.matchedBy).toBe("binding.channel");
-    expect(ctx?.ctxPayload?.SessionKey).toBe("agent:codex-acp:session-2");
+    expect(ctx?.ctxPayload?.SessionKey).toBe("agent:helper:session-2");
     expect(hoisted.touchMock).toHaveBeenCalledWith("work:-100200300:topic:77", undefined);
   });
 
   it("routes dm messages to the bound session", async () => {
     hoisted.resolveByConversationMock.mockReturnValue({
       bindingId: "default:1234",
-      targetSessionKey: "agent:codex-acp:session-dm",
+      targetSessionKey: "agent:helper:session-dm",
     });
 
     const ctx = await buildTelegramMessageContextForTest({
@@ -110,7 +110,7 @@ describe("buildTelegramMessageContext bound conversation override", () => {
       accountId: "default",
       conversationId: "1234",
     });
-    expect(ctx?.ctxPayload?.SessionKey).toBe("agent:codex-acp:session-dm");
+    expect(ctx?.ctxPayload?.SessionKey).toBe("agent:helper:session-dm");
     expect(hoisted.touchMock).toHaveBeenCalledWith("default:1234", undefined);
   });
 });

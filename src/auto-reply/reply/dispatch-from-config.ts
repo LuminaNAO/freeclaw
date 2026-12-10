@@ -43,13 +43,13 @@ import { getReplyFromConfig } from "../reply.js";
 import type { FinalizedMsgContext } from "../templating.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { formatAbortReplyText, tryFastAbortFromMessage } from "./abort.js";
-import { shouldBypassAcpDispatchForCommand, tryDispatchAcpReply } from "./dispatch-acp.js";
 import { holdForFocus } from "./focus-gate.js";
 import { shouldSkipDuplicateInbound } from "./inbound-dedupe.js";
 import { isSlashCommandParsingDisabled, resolveQuietSlashCommands } from "./quiet-session.js";
 import type { ReplyDispatcher, ReplyDispatchKind } from "./reply-dispatcher.js";
 import { shouldSuppressReasoningPayload } from "./reply-payloads.js";
 import { isRoutableChannel, routeReply } from "./route-reply.js";
+import { isCommandAllowedThroughSendPolicy } from "./send-policy-command-bypass.js";
 import { resolveRunTypingPolicy } from "./typing-policy.js";
 
 const AUDIO_PLACEHOLDER_RE = /^<media:audio>(\s*\([^)]*\))?$/i;
@@ -224,7 +224,6 @@ export async function dispatchReplyFromConfig(params: {
     const sessionStoreEntry = resolveSessionStoreLookup(ctx, cfg);
     // Quiet sessions ARCH §3.1: decide once whether command parsing is off for this message.
     resolveQuietSlashCommands({ ctx, cfg, entry: sessionStoreEntry.entry });
-    const acpDispatchSessionKey = sessionStoreEntry.sessionKey ?? sessionKey;
     const inboundAudio = isInboundAudioContext(ctx);
     const sessionTtsAuto = normalizeTtsAutoMode(sessionStoreEntry.entry?.ttsAuto);
     // Voice ARCH §5.1: decided once per turn. When automatic TTS will voice this reply, block
@@ -378,8 +377,8 @@ export async function dispatchReplyFromConfig(params: {
         return { queuedFinal, counts };
       }
 
-      const bypassAcpForCommand =
-        !isSlashCommandParsingDisabled(ctx) && shouldBypassAcpDispatchForCommand(ctx, cfg);
+      const commandBypassesSendPolicy =
+        !isSlashCommandParsingDisabled(ctx) && isCommandAllowedThroughSendPolicy(ctx, cfg);
 
       const sendPolicy = resolveSendPolicy({
         cfg,
@@ -393,7 +392,7 @@ export async function dispatchReplyFromConfig(params: {
           undefined,
         chatType: sessionStoreEntry.entry?.chatType,
       });
-      if (sendPolicy === "deny" && !bypassAcpForCommand) {
+      if (sendPolicy === "deny" && !commandBypassesSendPolicy) {
         logVerbose(
           `Send blocked by policy for session ${sessionStoreEntry.sessionKey ?? sessionKey ?? "unknown"}`,
         );
@@ -404,27 +403,6 @@ export async function dispatchReplyFromConfig(params: {
       }
 
       const shouldSendToolSummaries = ctx.ChatType !== "group" && ctx.CommandSource !== "native";
-      const acpDispatch = await tryDispatchAcpReply({
-        ctx,
-        cfg,
-        dispatcher,
-        sessionKey: acpDispatchSessionKey,
-        inboundAudio,
-        sessionTtsAuto,
-        ttsChannel,
-        shouldRouteToOriginating,
-        originatingChannel,
-        originatingTo,
-        shouldSendToolSummaries,
-        bypassForCommand: bypassAcpForCommand,
-        onReplyStart: params.replyOptions?.onReplyStart,
-        recordProcessed,
-        markIdle,
-      });
-      if (acpDispatch) {
-        return acpDispatch;
-      }
-
       // Track accumulated block text for TTS generation after streaming completes.
       // When block streaming succeeds, there's no final reply, so we need to generate
       // TTS audio separately from the accumulated block content.
@@ -537,32 +515,6 @@ export async function dispatchReplyFromConfig(params: {
         },
         cfg,
       );
-
-      if (ctx.AcpDispatchTailAfterReset === true) {
-        // Command handling prepared a trailing prompt after ACP in-place reset.
-        // Route that tail through ACP now (same turn) instead of embedded dispatch.
-        ctx.AcpDispatchTailAfterReset = false;
-        const acpTailDispatch = await tryDispatchAcpReply({
-          ctx,
-          cfg,
-          dispatcher,
-          sessionKey: acpDispatchSessionKey,
-          inboundAudio,
-          sessionTtsAuto,
-          ttsChannel,
-          shouldRouteToOriginating,
-          originatingChannel,
-          originatingTo,
-          shouldSendToolSummaries,
-          bypassForCommand: false,
-          onReplyStart: params.replyOptions?.onReplyStart,
-          recordProcessed,
-          markIdle,
-        });
-        if (acpTailDispatch) {
-          return acpTailDispatch;
-        }
-      }
 
       const replies = replyResult ? (Array.isArray(replyResult) ? replyResult : [replyResult]) : [];
 

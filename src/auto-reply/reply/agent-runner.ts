@@ -2,7 +2,6 @@ import fs from "node:fs";
 import { lookupContextTokens } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { resolveModelAuthMode } from "../../agents/model-auth.js";
-import { isCliProvider } from "../../agents/model-selection.js";
 import { queueEmbeddedPiMessage, waitForEmbeddedPiRunEnd } from "../../agents/pi-embedded.js";
 import { toPlainFailurePayloads } from "../../agents/plain-failure.js";
 import { applySessionContextLimitToTokens } from "../../agents/session-context-limit.js";
@@ -508,9 +507,6 @@ export async function runReplyAgent(params: {
         });
       }
     }
-    const cliSessionId = isCliProvider(providerUsed, cfg)
-      ? runResult.meta?.agentMeta?.sessionId?.trim()
-      : undefined;
     // Session context limit ARCH §1.2: lowered by this session's own limit (absent: unchanged).
     const contextTokensUsed = applySessionContextLimitToTokens(
       agentCfgContextTokens ??
@@ -530,7 +526,6 @@ export async function runReplyAgent(params: {
       providerUsed,
       contextTokensUsed,
       systemPromptReport: runResult.meta?.systemPromptReport,
-      cliSessionId,
     });
 
     // no-reply-tool §4.6: on a heartbeat, `no_reply` is the ack, with the same outcome as HEARTBEAT_OK.

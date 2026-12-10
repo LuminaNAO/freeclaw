@@ -174,28 +174,8 @@ describe("commands registry", () => {
     }
   });
 
-  it("keeps ACP native action choices aligned with implemented handlers", () => {
-    const acp = listChatCommands().find((command) => command.key === "acp");
-    expect(acp).toBeTruthy();
-    const actionArg = acp?.args?.find((arg) => arg.name === "action");
-    expect(actionArg?.choices).toEqual([
-      "spawn",
-      "cancel",
-      "steer",
-      "close",
-      "sessions",
-      "status",
-      "set-mode",
-      "set",
-      "cwd",
-      "permissions",
-      "timeout",
-      "model",
-      "reset-options",
-      "doctor",
-      "install",
-      "help",
-    ]);
+  it("does not offer the removed /acp command", () => {
+    expect(listChatCommands().find((command) => command.key === "acp")).toBeUndefined();
   });
 
   it("registers fast mode as a first-class options command", () => {

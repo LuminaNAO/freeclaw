@@ -1,7 +1,5 @@
-import { setCliSessionId } from "../../agents/cli-session.js";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
-import { isCliProvider } from "../../agents/model-selection.js";
 import { applySessionContextLimitToTokens } from "../../agents/session-context-limit.js";
 import { deriveSessionTotalTokens, hasNonzeroUsage } from "../../agents/usage.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -81,23 +79,6 @@ export async function updateSessionStoreAfterAgentRun(params: {
         provider: providerUsed,
         model: modelUsed,
       });
-    }
-    if (isCliProvider(providerUsed, cfg)) {
-      const cliSessionId = result.meta.agentMeta?.sessionId?.trim();
-      if (cliSessionId) {
-        const cliPatch: SessionEntry = {
-          sessionId,
-          updatedAt: patch.updatedAt ?? Date.now(),
-          ...(existing?.cliSessionIds ? { cliSessionIds: existing.cliSessionIds } : {}),
-        };
-        setCliSessionId(cliPatch, providerUsed, cliSessionId);
-        if (cliPatch.cliSessionIds) {
-          patch.cliSessionIds = cliPatch.cliSessionIds;
-        }
-        if (cliPatch.claudeCliSessionId) {
-          patch.claudeCliSessionId = cliPatch.claudeCliSessionId;
-        }
-      }
     }
     if (result.meta.systemPromptReport) {
       patch.systemPromptReport = result.meta.systemPromptReport;

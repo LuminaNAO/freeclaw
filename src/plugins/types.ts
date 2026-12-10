@@ -807,7 +807,7 @@ export type PluginHookSubagentContext = {
   requesterSessionKey?: string;
 };
 
-export type PluginHookSubagentTargetKind = "subagent" | "acp";
+export type PluginHookSubagentTargetKind = "subagent" | "session";
 
 type PluginHookSubagentSpawnBase = {
   childSessionKey: string;

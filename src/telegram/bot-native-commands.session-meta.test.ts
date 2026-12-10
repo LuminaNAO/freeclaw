@@ -8,11 +8,6 @@ import {
 type RegisterTelegramNativeCommandsParams = Parameters<typeof registerTelegramNativeCommands>[0];
 
 // All mocks scoped to this file only — does not affect bot-native-commands.test.ts
-
-type ResolveConfiguredAcpBindingRecordFn =
-  typeof import("../acp/persistent-bindings.js").resolveConfiguredAcpBindingRecord;
-type EnsureConfiguredAcpBindingSessionFn =
-  typeof import("../acp/persistent-bindings.js").ensureConfiguredAcpBindingSession;
 type DispatchReplyWithBufferedBlockDispatcherFn =
   typeof import("../auto-reply/reply/provider-dispatcher.js").dispatchReplyWithBufferedBlockDispatcher;
 type DispatchReplyWithBufferedBlockDispatcherParams =
@@ -28,13 +23,6 @@ const dispatchReplyResult: DispatchReplyWithBufferedBlockDispatcherResult = {
   counts: {} as DispatchReplyWithBufferedBlockDispatcherResult["counts"],
 };
 
-const persistentBindingMocks = vi.hoisted(() => ({
-  resolveConfiguredAcpBindingRecord: vi.fn<ResolveConfiguredAcpBindingRecordFn>(() => null),
-  ensureConfiguredAcpBindingSession: vi.fn<EnsureConfiguredAcpBindingSessionFn>(async () => ({
-    ok: true,
-    sessionKey: "agent:codex:acp:binding:telegram:default:seed",
-  })),
-}));
 const sessionMocks = vi.hoisted(() => ({
   recordSessionMetaFromInbound: vi.fn(),
   resolveStorePath: vi.fn(),
@@ -54,14 +42,6 @@ const sessionBindingMocks = vi.hoisted(() => ({
   touch: vi.fn(),
 }));
 
-vi.mock("../acp/persistent-bindings.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../acp/persistent-bindings.js")>();
-  return {
-    ...actual,
-    resolveConfiguredAcpBindingRecord: persistentBindingMocks.resolveConfiguredAcpBindingRecord,
-    ensureConfiguredAcpBindingSession: persistentBindingMocks.ensureConfiguredAcpBindingSession,
-  };
-});
 vi.mock("../config/sessions.js", () => ({
   recordSessionMetaFromInbound: sessionMocks.recordSessionMetaFromInbound,
   resolveStorePath: sessionMocks.resolveStorePath,
@@ -277,36 +257,8 @@ function registerAndResolveCommandHandler(params: {
   });
 }
 
-function createConfiguredAcpTopicBinding(boundSessionKey: string) {
-  return {
-    spec: {
-      channel: "telegram",
-      accountId: "default",
-      conversationId: "-1001234567890:topic:42",
-      parentConversationId: "-1001234567890",
-      agentId: "codex",
-      mode: "persistent",
-    },
-    record: {
-      bindingId: "config:acp:telegram:default:-1001234567890:topic:42",
-      targetSessionKey: boundSessionKey,
-      targetKind: "session",
-      conversation: {
-        channel: "telegram",
-        accountId: "default",
-        conversationId: "-1001234567890:topic:42",
-        parentConversationId: "-1001234567890",
-      },
-      status: "active",
-      boundAt: 0,
-    },
-  } satisfies import("../acp/persistent-bindings.js").ResolvedConfiguredAcpBinding;
-}
-
 function expectUnauthorizedNewCommandBlocked(sendMessage: ReturnType<typeof vi.fn>) {
   expect(replyMocks.dispatchReplyWithBufferedBlockDispatcher).not.toHaveBeenCalled();
-  expect(persistentBindingMocks.resolveConfiguredAcpBindingRecord).not.toHaveBeenCalled();
-  expect(persistentBindingMocks.ensureConfiguredAcpBindingSession).not.toHaveBeenCalled();
   expect(sendMessage).toHaveBeenCalledWith(
     -1001234567890,
     "You are not authorized to use this command.",
@@ -316,13 +268,6 @@ function expectUnauthorizedNewCommandBlocked(sendMessage: ReturnType<typeof vi.f
 
 describe("registerTelegramNativeCommands — session metadata", () => {
   beforeEach(() => {
-    persistentBindingMocks.resolveConfiguredAcpBindingRecord.mockClear();
-    persistentBindingMocks.resolveConfiguredAcpBindingRecord.mockReturnValue(null);
-    persistentBindingMocks.ensureConfiguredAcpBindingSession.mockClear();
-    persistentBindingMocks.ensureConfiguredAcpBindingSession.mockResolvedValue({
-      ok: true,
-      sessionKey: "agent:codex:acp:binding:telegram:default:seed",
-    });
     sessionMocks.recordSessionMetaFromInbound.mockClear().mockResolvedValue(undefined);
     sessionMocks.resolveStorePath.mockClear().mockReturnValue("/tmp/openclaw-sessions.json");
     replyMocks.dispatchReplyWithBufferedBlockDispatcher
@@ -443,39 +388,6 @@ describe("registerTelegramNativeCommands — session metadata", () => {
     expect(deliveryMocks.deliverReplies).not.toHaveBeenCalled();
   });
 
-  it("routes Telegram native commands through configured ACP topic bindings", async () => {
-    const boundSessionKey = "agent:codex:acp:binding:telegram:default:feedface";
-    persistentBindingMocks.resolveConfiguredAcpBindingRecord.mockReturnValue(
-      createConfiguredAcpTopicBinding(boundSessionKey),
-    );
-    persistentBindingMocks.ensureConfiguredAcpBindingSession.mockResolvedValue({
-      ok: true,
-      sessionKey: boundSessionKey,
-    });
-
-    const { handler } = registerAndResolveStatusHandler({
-      cfg: {},
-      allowFrom: ["200"],
-      groupAllowFrom: ["200"],
-    });
-    await handler(buildStatusTopicCommandContext());
-
-    expect(persistentBindingMocks.resolveConfiguredAcpBindingRecord).toHaveBeenCalledTimes(1);
-    expect(persistentBindingMocks.ensureConfiguredAcpBindingSession).toHaveBeenCalledTimes(1);
-    const dispatchCall = (
-      replyMocks.dispatchReplyWithBufferedBlockDispatcher.mock.calls as unknown as Array<
-        [{ ctx?: { CommandTargetSessionKey?: string } }]
-      >
-    )[0]?.[0];
-    expect(dispatchCall?.ctx?.CommandTargetSessionKey).toBe(boundSessionKey);
-    const sessionMetaCall = (
-      sessionMocks.recordSessionMetaFromInbound.mock.calls as unknown as Array<
-        [{ sessionKey?: string }]
-      >
-    )[0]?.[0];
-    expect(sessionMetaCall?.sessionKey).toBe("agent:codex:telegram:slash:200");
-  });
-
   it("routes Telegram native commands through topic-specific agent sessions", async () => {
     const { handler } = registerAndResolveStatusHandler({
       cfg: {},
@@ -501,7 +413,7 @@ describe("registerTelegramNativeCommands — session metadata", () => {
   it("routes Telegram native commands through bound topic sessions", async () => {
     sessionBindingMocks.resolveByConversation.mockReturnValue({
       bindingId: "default:-1001234567890:topic:42",
-      targetSessionKey: "agent:codex-acp:session-1",
+      targetSessionKey: "agent:helper:session-1",
     });
 
     const { handler } = registerAndResolveStatusHandler({
@@ -521,64 +433,14 @@ describe("registerTelegramNativeCommands — session metadata", () => {
         [{ ctx?: { CommandTargetSessionKey?: string } }]
       >
     )[0]?.[0];
-    expect(dispatchCall?.ctx?.CommandTargetSessionKey).toBe("agent:codex-acp:session-1");
+    expect(dispatchCall?.ctx?.CommandTargetSessionKey).toBe("agent:helper:session-1");
     expect(sessionBindingMocks.touch).toHaveBeenCalledWith(
       "default:-1001234567890:topic:42",
       undefined,
     );
   });
 
-  it("aborts native command dispatch when configured ACP topic binding cannot initialize", async () => {
-    const boundSessionKey = "agent:codex:acp:binding:telegram:default:feedface";
-    persistentBindingMocks.resolveConfiguredAcpBindingRecord.mockReturnValue(
-      createConfiguredAcpTopicBinding(boundSessionKey),
-    );
-    persistentBindingMocks.ensureConfiguredAcpBindingSession.mockResolvedValue({
-      ok: false,
-      sessionKey: boundSessionKey,
-      error: "gateway unavailable",
-    });
-
-    const { handler, sendMessage } = registerAndResolveStatusHandler({
-      cfg: {},
-      allowFrom: ["200"],
-      groupAllowFrom: ["200"],
-    });
-    await handler(buildStatusTopicCommandContext());
-
-    expect(replyMocks.dispatchReplyWithBufferedBlockDispatcher).not.toHaveBeenCalled();
-    expect(sendMessage).toHaveBeenCalledWith(
-      -1001234567890,
-      "Configured ACP binding is unavailable right now. Please try again.",
-      expect.objectContaining({ message_thread_id: 42 }),
-    );
-  });
-
-  it("keeps /new blocked in ACP-bound Telegram topics when sender is unauthorized", async () => {
-    const boundSessionKey = "agent:codex:acp:binding:telegram:default:feedface";
-    persistentBindingMocks.resolveConfiguredAcpBindingRecord.mockReturnValue(
-      createConfiguredAcpTopicBinding(boundSessionKey),
-    );
-    persistentBindingMocks.ensureConfiguredAcpBindingSession.mockResolvedValue({
-      ok: true,
-      sessionKey: boundSessionKey,
-    });
-
-    const { handler, sendMessage } = registerAndResolveCommandHandler({
-      commandName: "new",
-      cfg: {},
-      allowFrom: [],
-      groupAllowFrom: [],
-      useAccessGroups: true,
-    });
-    await handler(buildStatusTopicCommandContext());
-
-    expectUnauthorizedNewCommandBlocked(sendMessage);
-  });
-
   it("keeps /new blocked for unbound Telegram topics when sender is unauthorized", async () => {
-    persistentBindingMocks.resolveConfiguredAcpBindingRecord.mockReturnValue(null);
-
     const { handler, sendMessage } = registerAndResolveCommandHandler({
       commandName: "new",
       cfg: {},

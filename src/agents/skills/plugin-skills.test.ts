@@ -17,36 +17,6 @@ const { resolvePluginSkillDirs } = await import("./plugin-skills.js");
 
 const tempDirs = createTrackedTempDirs();
 
-function buildRegistry(params: { acpxRoot: string; helperRoot: string }): PluginManifestRegistry {
-  return {
-    diagnostics: [],
-    plugins: [
-      {
-        id: "acpx",
-        name: "ACPX Runtime",
-        channels: [],
-        providers: [],
-        skills: ["./skills"],
-        origin: "workspace",
-        rootDir: params.acpxRoot,
-        source: params.acpxRoot,
-        manifestPath: path.join(params.acpxRoot, "openclaw.plugin.json"),
-      },
-      {
-        id: "helper",
-        name: "Helper",
-        channels: [],
-        providers: [],
-        skills: ["./skills"],
-        origin: "workspace",
-        rootDir: params.helperRoot,
-        source: params.helperRoot,
-        manifestPath: path.join(params.helperRoot, "openclaw.plugin.json"),
-      },
-    ],
-  };
-}
-
 function createSinglePluginRegistry(params: {
   pluginRoot: string;
   skills: string[];
@@ -69,16 +39,6 @@ function createSinglePluginRegistry(params: {
   };
 }
 
-async function setupAcpxAndHelperRegistry() {
-  const workspaceDir = await tempDirs.make("openclaw-");
-  const acpxRoot = await tempDirs.make("openclaw-acpx-plugin-");
-  const helperRoot = await tempDirs.make("openclaw-helper-plugin-");
-  await fs.mkdir(path.join(acpxRoot, "skills"), { recursive: true });
-  await fs.mkdir(path.join(helperRoot, "skills"), { recursive: true });
-  hoisted.loadPluginManifestRegistry.mockReturnValue(buildRegistry({ acpxRoot, helperRoot }));
-  return { workspaceDir, acpxRoot, helperRoot };
-}
-
 async function setupPluginOutsideSkills() {
   const workspaceDir = await tempDirs.make("openclaw-");
   const pluginRoot = await tempDirs.make("openclaw-plugin-");
@@ -93,33 +53,20 @@ afterEach(async () => {
 });
 
 describe("resolvePluginSkillDirs", () => {
-  it.each([
-    {
-      name: "keeps acpx plugin skills when ACP is enabled",
-      acpEnabled: true,
-      expectedDirs: ({ acpxRoot, helperRoot }: { acpxRoot: string; helperRoot: string }) => [
-        path.resolve(acpxRoot, "skills"),
-        path.resolve(helperRoot, "skills"),
-      ],
-    },
-    {
-      name: "skips acpx plugin skills when ACP is disabled",
-      acpEnabled: false,
-      expectedDirs: ({ helperRoot }: { acpxRoot: string; helperRoot: string }) => [
-        path.resolve(helperRoot, "skills"),
-      ],
-    },
-  ])("$name", async ({ acpEnabled, expectedDirs }) => {
-    const { workspaceDir, acpxRoot, helperRoot } = await setupAcpxAndHelperRegistry();
+  it("returns the skill dirs of enabled plugins", async () => {
+    const workspaceDir = await tempDirs.make("openclaw-");
+    const pluginRoot = await tempDirs.make("openclaw-helper-plugin-");
+    await fs.mkdir(path.join(pluginRoot, "skills"), { recursive: true });
+    hoisted.loadPluginManifestRegistry.mockReturnValue(
+      createSinglePluginRegistry({ pluginRoot, skills: ["./skills"] }),
+    );
 
     const dirs = resolvePluginSkillDirs({
       workspaceDir,
-      config: {
-        acp: { enabled: acpEnabled },
-      } as OpenClawConfig,
+      config: { plugins: { entries: { helper: { enabled: true } } } } as OpenClawConfig,
     });
 
-    expect(dirs).toEqual(expectedDirs({ acpxRoot, helperRoot }));
+    expect(dirs).toEqual([path.resolve(pluginRoot, "skills")]);
   });
 
   it("rejects plugin skill paths that escape the plugin root", async () => {

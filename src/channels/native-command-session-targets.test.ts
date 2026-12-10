@@ -9,11 +9,11 @@ describe("resolveNativeCommandSessionTargets", () => {
         sessionPrefix: "discord:slash",
         userId: "user-1",
         targetSessionKey: "agent:codex:discord:channel:chan-1",
-        boundSessionKey: "agent:codex:acp:binding:discord:default:seed",
+        boundSessionKey: "agent:main:subagent:discord-bound",
       }),
     ).toEqual({
-      sessionKey: "agent:codex:acp:binding:discord:default:seed",
-      commandTargetSessionKey: "agent:codex:acp:binding:discord:default:seed",
+      sessionKey: "agent:main:subagent:discord-bound",
+      commandTargetSessionKey: "agent:main:subagent:discord-bound",
     });
   });
 

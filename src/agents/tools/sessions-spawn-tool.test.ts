@@ -2,22 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const hoisted = vi.hoisted(() => {
   const spawnSubagentDirectMock = vi.fn();
-  const spawnAcpDirectMock = vi.fn();
   return {
     spawnSubagentDirectMock,
-    spawnAcpDirectMock,
   };
 });
 
 vi.mock("../subagent-spawn.js", () => ({
   SUBAGENT_SPAWN_MODES: ["run", "session"],
   spawnSubagentDirect: (...args: unknown[]) => hoisted.spawnSubagentDirectMock(...args),
-}));
-
-vi.mock("../acp-spawn.js", () => ({
-  ACP_SPAWN_MODES: ["run", "session"],
-  ACP_SPAWN_STREAM_TARGETS: ["parent"],
-  spawnAcpDirect: (...args: unknown[]) => hoisted.spawnAcpDirectMock(...args),
 }));
 
 const { createSessionsSpawnTool } = await import("./sessions-spawn-tool.js");
@@ -28,11 +20,6 @@ describe("sessions_spawn tool", () => {
       status: "accepted",
       childSessionKey: "agent:main:subagent:1",
       runId: "run-subagent",
-    });
-    hoisted.spawnAcpDirectMock.mockReset().mockResolvedValue({
-      status: "accepted",
-      childSessionKey: "agent:codex:acp:1",
-      runId: "run-acp",
     });
   });
 
@@ -81,7 +68,6 @@ describe("sessions_spawn tool", () => {
         agentSessionKey: "agent:main:main",
       }),
     );
-    expect(hoisted.spawnAcpDirectMock).not.toHaveBeenCalled();
   });
 
   it("passes inherited workspaceDir from tool context, not from tool args", async () => {
@@ -103,149 +89,48 @@ describe("sessions_spawn tool", () => {
     );
   });
 
-  it("routes to ACP runtime when runtime=acp", async () => {
+  it('rejects runtime="acp": external coding agents are not available', async () => {
     const tool = createSessionsSpawnTool({
       agentSessionKey: "agent:main:main",
       agentChannel: "discord",
-      agentAccountId: "default",
-      agentTo: "channel:123",
-      agentThreadId: "456",
     });
 
-    const result = await tool.execute("call-2", {
+    const result = await tool.execute("call-acp", {
       runtime: "acp",
-      task: "investigate the failing CI run",
       agentId: "codex",
-      cwd: "/workspace",
+      task: "investigate flaky tests",
       thread: true,
       mode: "session",
-      streamTo: "parent",
     });
 
-    expect(result.details).toMatchObject({
-      status: "accepted",
-      childSessionKey: "agent:codex:acp:1",
-      runId: "run-acp",
-    });
-    expect(hoisted.spawnAcpDirectMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        task: "investigate the failing CI run",
-        agentId: "codex",
-        cwd: "/workspace",
-        thread: true,
-        mode: "session",
-        streamTo: "parent",
-      }),
-      expect.objectContaining({
-        agentSessionKey: "agent:main:main",
-      }),
-    );
+    expect(result.details).toMatchObject({ status: "error" });
+    expect((result.details as { error?: string }).error).toContain("runtime=acp is not supported");
     expect(hoisted.spawnSubagentDirectMock).not.toHaveBeenCalled();
   });
 
-  it("forwards ACP sandbox options and requester sandbox context", async () => {
-    const tool = createSessionsSpawnTool({
-      agentSessionKey: "agent:main:subagent:parent",
-      sandboxed: true,
-    });
-
-    await tool.execute("call-2b", {
-      runtime: "acp",
-      task: "investigate",
-      agentId: "codex",
-      sandbox: "require",
-    });
-
-    expect(hoisted.spawnAcpDirectMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        task: "investigate",
-        sandbox: "require",
-      }),
-      expect.objectContaining({
-        agentSessionKey: "agent:main:subagent:parent",
-        sandboxed: true,
-      }),
-    );
+  it("only offers the subagent runtime in its schema and description", () => {
+    const tool = createSessionsSpawnTool();
+    const schema = tool.parameters as {
+      properties?: Record<string, { enum?: string[]; anyOf?: Array<{ const?: string }> }>;
+    };
+    const runtime = schema.properties?.runtime;
+    const runtimeValues = runtime?.enum ?? runtime?.anyOf?.map((entry) => entry.const) ?? [];
+    expect(runtimeValues).toEqual(["subagent"]);
+    expect(schema.properties).not.toHaveProperty("resumeSessionId");
+    expect(schema.properties).not.toHaveProperty("streamTo");
+    expect(tool.description).not.toMatch(/acp/i);
   });
 
-  it("passes resumeSessionId through to ACP spawns", async () => {
-    const tool = createSessionsSpawnTool({
-      agentSessionKey: "agent:main:main",
-    });
+  it.each([
+    ["resumeSessionId", "7f4a78e0-f6be-43fe-855c-c1c4fd229bc4"],
+    ["streamTo", "parent"],
+  ])("rejects the removed %s parameter", async (key, value) => {
+    const tool = createSessionsSpawnTool({ agentSessionKey: "agent:main:main" });
 
-    await tool.execute("call-2c", {
-      runtime: "acp",
-      task: "resume prior work",
-      agentId: "codex",
-      resumeSessionId: "7f4a78e0-f6be-43fe-855c-c1c4fd229bc4",
-    });
+    const result = await tool.execute("call-removed", { task: "resume prior work", [key]: value });
 
-    expect(hoisted.spawnAcpDirectMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        task: "resume prior work",
-        agentId: "codex",
-        resumeSessionId: "7f4a78e0-f6be-43fe-855c-c1c4fd229bc4",
-      }),
-      expect.any(Object),
-    );
-  });
-
-  it("rejects resumeSessionId without runtime=acp", async () => {
-    const tool = createSessionsSpawnTool({
-      agentSessionKey: "agent:main:main",
-    });
-
-    const result = await tool.execute("call-guard", {
-      task: "resume prior work",
-      resumeSessionId: "7f4a78e0-f6be-43fe-855c-c1c4fd229bc4",
-    });
-
-    expect(JSON.stringify(result)).toContain("resumeSessionId is only supported for runtime=acp");
-    expect(hoisted.spawnSubagentDirectMock).not.toHaveBeenCalled();
-    expect(hoisted.spawnAcpDirectMock).not.toHaveBeenCalled();
-  });
-
-  it("rejects attachments for ACP runtime", async () => {
-    const tool = createSessionsSpawnTool({
-      agentSessionKey: "agent:main:main",
-      agentChannel: "discord",
-      agentAccountId: "default",
-      agentTo: "channel:123",
-      agentThreadId: "456",
-    });
-
-    const result = await tool.execute("call-3", {
-      runtime: "acp",
-      task: "analyze file",
-      attachments: [{ name: "a.txt", content: "hello", encoding: "utf8" }],
-    });
-
-    expect(result.details).toMatchObject({
-      status: "error",
-    });
-    const details = result.details as { error?: string };
-    expect(details.error).toContain("attachments are currently unsupported for runtime=acp");
-    expect(hoisted.spawnAcpDirectMock).not.toHaveBeenCalled();
-    expect(hoisted.spawnSubagentDirectMock).not.toHaveBeenCalled();
-  });
-
-  it('rejects streamTo when runtime is not "acp"', async () => {
-    const tool = createSessionsSpawnTool({
-      agentSessionKey: "agent:main:main",
-    });
-
-    const result = await tool.execute("call-3b", {
-      runtime: "subagent",
-      task: "analyze file",
-      streamTo: "parent",
-    });
-
-    expect(result.details).toMatchObject({
-      status: "error",
-    });
-    const details = result.details as { error?: string };
-    expect(details.error).toContain("streamTo is only supported for runtime=acp");
-    expect(hoisted.spawnAcpDirectMock).not.toHaveBeenCalled();
+    expect(result.details).toMatchObject({ status: "error" });
+    expect((result.details as { error?: string }).error).toContain(`${key} is not supported`);
     expect(hoisted.spawnSubagentDirectMock).not.toHaveBeenCalled();
   });
 

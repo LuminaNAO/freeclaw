@@ -13,23 +13,11 @@ import {
 
 const repoRoot = resolveRepoRoot(import.meta.url);
 
-const acpCoreProtectedSources = [
-  path.join(repoRoot, "src", "acp"),
-  path.join(repoRoot, "src", "agents", "acp-spawn.ts"),
-  path.join(repoRoot, "src", "auto-reply", "reply", "commands-acp"),
-  path.join(repoRoot, "src", "infra", "outbound", "conversation-id.ts"),
-];
-
 const channelCoreProtectedSources = [
   path.join(repoRoot, "src", "channels", "thread-bindings-policy.ts"),
   path.join(repoRoot, "src", "channels", "thread-bindings-messages.ts"),
 ];
-const acpUserFacingTextSources = [
-  path.join(repoRoot, "src", "auto-reply", "reply", "commands-acp"),
-];
 const systemMarkLiteralGuardSources = [
-  path.join(repoRoot, "src", "auto-reply", "reply", "commands-acp"),
-  path.join(repoRoot, "src", "auto-reply", "reply", "dispatch-acp.ts"),
   path.join(repoRoot, "src", "auto-reply", "reply", "directive-handling.shared.ts"),
   path.join(repoRoot, "src", "channels", "thread-bindings-messages.ts"),
 ];
@@ -92,8 +80,6 @@ function matchesChannelModuleSpecifier(specifier) {
   return channelSegmentRe.test(specifier.replaceAll("\\", "/"));
 }
 
-const userFacingChannelNameRe =
-  /\b(?:discord|telegram|slack|signal|imessage|whatsapp|google\s*chat|irc|line|zalo|matrix|msteams|bluebubbles)\b/i;
 const systemMarkLiteral = "⚙️";
 
 function isModuleSpecifierStringNode(node) {
@@ -237,25 +223,6 @@ export function findChannelCoreReverseDependencyViolations(content, fileName = "
   });
 }
 
-export function findAcpUserFacingChannelNameViolations(content, fileName = "source.ts") {
-  const sourceFile = ts.createSourceFile(fileName, content, ts.ScriptTarget.Latest, true);
-  const violations = [];
-
-  const visit = (node) => {
-    const text = readStringLiteral(node);
-    if (text && userFacingChannelNameRe.test(text) && !isModuleSpecifierStringNode(node)) {
-      violations.push({
-        line: toLine(sourceFile, node),
-        reason: `user-facing text references channel name (${JSON.stringify(text)})`,
-      });
-    }
-    ts.forEachChild(node, visit);
-  };
-
-  visit(sourceFile);
-  return violations;
-}
-
 export function findSystemMarkLiteralViolations(content, fileName = "source.ts") {
   const sourceFile = ts.createSourceFile(fileName, content, ts.ScriptTarget.Latest, true);
   const violations = [];
@@ -277,19 +244,9 @@ export function findSystemMarkLiteralViolations(content, fileName = "source.ts")
 
 const boundaryRuleSets = [
   {
-    id: "acp-core",
-    sources: acpCoreProtectedSources,
-    scan: (content, fileName) => findChannelAgnosticBoundaryViolations(content, fileName),
-  },
-  {
     id: "channel-core-reverse-deps",
     sources: channelCoreProtectedSources,
     scan: (content, fileName) => findChannelCoreReverseDependencyViolations(content, fileName),
-  },
-  {
-    id: "acp-user-facing-text",
-    sources: acpUserFacingTextSources,
-    scan: (content, fileName) => findAcpUserFacingChannelNameViolations(content, fileName),
   },
   {
     id: "system-mark-literal-usage",

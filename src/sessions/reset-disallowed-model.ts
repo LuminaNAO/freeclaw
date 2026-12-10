@@ -1,6 +1,5 @@
 import {
   buildAllowedModelSet,
-  isCliProvider,
   modelKey,
   normalizeModelRef,
   resolveDefaultModelForAgent,
@@ -16,7 +15,6 @@ export async function resetDisallowedModelOverride(params: {
   entry: SessionEntry;
   sessionKey: string;
   storePath?: string;
-  allowCli?: boolean;
 }) {
   const reset = (entry?: SessionEntry) => {
     if (
@@ -36,11 +34,7 @@ export async function resetDisallowedModelOverride(params: {
       defaultModel: defaults.model,
       agentId: params.agentId,
     });
-    if (
-      allowed.allowAny ||
-      allowed.allowedKeys.has(modelKey(ref.provider, ref.model)) ||
-      (params.allowCli && isCliProvider(ref.provider, cfg))
-    ) {
+    if (allowed.allowAny || allowed.allowedKeys.has(modelKey(ref.provider, ref.model))) {
       return false;
     }
     const selection = { ...defaults, isDefault: true };

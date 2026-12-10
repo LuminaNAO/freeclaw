@@ -28,7 +28,7 @@ describe("buildProgram version alias handling", () => {
   });
 
   it("does not treat subcommand -v as root version alias", () => {
-    process.argv = ["node", "openclaw", "acp", "-v"];
+    process.argv = ["node", "openclaw", "nodes", "-v"];
     const exitSpy = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
       throw new Error(`unexpected process.exit:${String(code)}`);
     }) as typeof process.exit);

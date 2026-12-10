@@ -1024,12 +1024,7 @@
               },
               {
                 "group": "Agent coordination",
-                "pages": [
-                  "tools/agent-send",
-                  "tools/subagents",
-                  "tools/acp-agents",
-                  "tools/multi-agent-sandbox-tools"
-                ]
+                "pages": ["tools/agent-send", "tools/subagents", "tools/multi-agent-sandbox-tools"]
               },
               {
                 "group": "Skills",
@@ -1220,7 +1215,6 @@
                       "gateway/openai-http-api",
                       "gateway/openresponses-http-api",
                       "gateway/tools-invoke-http-api",
-                      "gateway/cli-backends",
                       "gateway/local-models"
                     ]
                   },
@@ -1261,7 +1255,6 @@
                 "group": "CLI commands",
                 "pages": [
                   "cli/index",
-                  "cli/acp",
                   "cli/agent",
                   "cli/agents",
                   "cli/approvals",
@@ -1362,8 +1355,6 @@
                 "pages": [
                   "design/kilo-gateway-integration",
                   "experiments/onboarding-config-protocol",
-                  "experiments/plans/acp-thread-bound-agents",
-                  "experiments/plans/acp-unified-streaming-refactor",
                   "experiments/plans/browser-evaluate-cdp-refactor",
                   "experiments/plans/openresponses-gateway",
                   "experiments/plans/pty-process-supervision",
@@ -1802,7 +1793,6 @@
                       "zh-CN/gateway/openai-http-api",
                       "zh-CN/gateway/openresponses-http-api",
                       "zh-CN/gateway/tools-invoke-http-api",
-                      "zh-CN/gateway/cli-backends",
                       "zh-CN/gateway/local-models"
                     ]
                   },
@@ -1852,7 +1842,6 @@
                 "group": "CLI 命令",
                 "pages": [
                   "zh-CN/cli/index",
-                  "zh-CN/cli/acp",
                   "zh-CN/cli/agent",
                   "zh-CN/cli/agents",
                   "zh-CN/cli/approvals",

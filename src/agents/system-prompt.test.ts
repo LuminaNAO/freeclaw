@@ -244,38 +244,6 @@ describe("buildAgentSystemPrompt", () => {
     expect(prompt).toContain("sessions_send");
   });
 
-  it("documents ACP sessions_spawn agent targeting requirements", () => {
-    const prompt = buildAgentSystemPrompt({
-      workspaceDir: "/tmp/openclaw",
-      toolNames: ["sessions_spawn"],
-    });
-
-    expect(prompt).toContain("sessions_spawn");
-    expect(prompt).toContain(
-      'runtime="acp" requires `agentId` unless `acp.defaultAgent` is configured',
-    );
-    expect(prompt).toContain("not agents_list");
-  });
-
-  it("guides harness requests to ACP thread-bound spawns", () => {
-    const prompt = buildAgentSystemPrompt({
-      workspaceDir: "/tmp/openclaw",
-      toolNames: ["sessions_spawn", "subagents", "agents_list", "exec"],
-    });
-
-    expect(prompt).toContain(
-      'For requests like "do this in codex/claude code/gemini", treat it as ACP harness intent',
-    );
-    expect(prompt).toContain(
-      'On Discord, default ACP harness requests to thread-bound persistent sessions (`thread: true`, `mode: "session"`)',
-    );
-    expect(prompt).toContain(
-      "do not route ACP harness requests through `subagents`/`agents_list` or local PTY exec flows",
-    );
-    expect(prompt).toContain(
-      'do not call `message` with `action=thread-create`; use `sessions_spawn` (`runtime: "acp"`, `thread: true`) as the single thread creation path',
-    );
-  });
   it("defaults to direct work instead of delegating complex coding tasks", () => {
     const prompt = buildAgentSystemPrompt({
       workspaceDir: "/tmp/openclaw",
@@ -284,48 +252,31 @@ describe("buildAgentSystemPrompt", () => {
 
     expect(prompt).toContain("Work directly with the current model and tools by default.");
     expect(prompt).toContain(
-      "Do not delegate coding work to a sub-agent or external coding harness",
+      "Do not delegate coding work to a sub-agent unless the user explicitly asks for delegation.",
     );
     expect(prompt).toContain("Task complexity or duration alone is not a reason to delegate.");
     expect(prompt).not.toContain("If a task is more complex or takes longer, spawn a sub-agent.");
   });
 
-  it("omits ACP harness guidance when ACP is disabled", () => {
-    const prompt = buildAgentSystemPrompt({
-      workspaceDir: "/tmp/openclaw",
-      toolNames: ["sessions_spawn", "subagents", "agents_list", "exec"],
-      acpEnabled: false,
-    });
+  it("has no external coding-agent delegation guidance", () => {
+    for (const sandboxInfo of [undefined, { enabled: true }]) {
+      const prompt = buildAgentSystemPrompt({
+        workspaceDir: "/tmp/openclaw",
+        toolNames: ["sessions_spawn", "subagents", "agents_list", "exec", "message"],
+        sandboxInfo,
+      });
 
-    expect(prompt).not.toContain(
-      'For requests like "do this in codex/claude code/gemini", treat it as ACP harness intent',
-    );
-    expect(prompt).not.toContain('runtime="acp" requires `agentId`');
-    expect(prompt).not.toContain("not ACP harness ids");
-    expect(prompt).toContain("- sessions_spawn: Spawn an isolated sub-agent session");
-    expect(prompt).toContain("- agents_list: List OpenClaw agent ids allowed for sessions_spawn");
-  });
-
-  it("omits ACP harness spawn guidance for sandboxed sessions and shows ACP block note", () => {
-    const prompt = buildAgentSystemPrompt({
-      workspaceDir: "/tmp/openclaw",
-      toolNames: ["sessions_spawn", "subagents", "agents_list", "exec"],
-      sandboxInfo: {
-        enabled: true,
-      },
-    });
-
-    expect(prompt).not.toContain('runtime="acp" requires `agentId`');
-    expect(prompt).not.toContain("ACP harness ids follow acp.allowedAgents");
-    expect(prompt).not.toContain(
-      'For requests like "do this in codex/claude code/gemini", treat it as ACP harness intent',
-    );
-    expect(prompt).not.toContain(
-      'do not call `message` with `action=thread-create`; use `sessions_spawn` (`runtime: "acp"`, `thread: true`) as the single thread creation path',
-    );
-    expect(prompt).toContain("ACP harness spawns are blocked from sandboxed sessions");
-    expect(prompt).toContain('`runtime: "acp"`');
-    expect(prompt).toContain('Use `runtime: "subagent"` instead.');
+      expect(prompt).not.toMatch(/\bacp\b/i);
+      expect(prompt).not.toMatch(/\bacpx\b/i);
+      expect(prompt).not.toContain("Claude Code");
+      expect(prompt).not.toMatch(/codex/i);
+      expect(prompt).not.toMatch(/gemini/i);
+      expect(prompt).not.toContain("harness");
+      expect(prompt).not.toContain("defaultAgent");
+      expect(prompt).not.toContain("allowedAgents");
+      expect(prompt).toContain("- sessions_spawn: Spawn an isolated sub-agent session");
+      expect(prompt).toContain("- agents_list: List OpenClaw agent ids allowed for sessions_spawn");
+    }
   });
 
   it("preserves tool casing in the prompt", () => {
@@ -724,12 +675,7 @@ describe("buildSubagentSystemPrompt", () => {
       "You CAN spawn your own sub-agents for parallel or complex work using `sessions_spawn`.",
     );
     expect(prompt).toContain("sessions_spawn");
-    expect(prompt).toContain('runtime: "acp"');
-    expect(prompt).toContain("For ACP harness sessions (codex/claudecode/gemini)");
-    expect(prompt).toContain("set `agentId` unless `acp.defaultAgent` is configured");
     expect(prompt).toContain("Do not ask users to run slash commands or CLI");
-    expect(prompt).toContain("Do not use `exec` (`openclaw ...`, `acpx ...`)");
-    expect(prompt).toContain("Use `subagents` only for OpenClaw subagents");
     expect(prompt).toContain("Subagent results auto-announce back to you");
     expect(prompt).toContain(
       "After spawning children, do NOT call sessions_list, sessions_history, exec sleep, or any polling tool.",
@@ -749,18 +695,16 @@ describe("buildSubagentSystemPrompt", () => {
     expect(prompt).toContain("instead of full-file `cat`");
   });
 
-  it("omits ACP spawning guidance when ACP is disabled", () => {
+  it("has no external coding-agent spawning guidance", () => {
     const prompt = buildSubagentSystemPrompt({
       childSessionKey: "agent:main:subagent:abc",
       task: "research task",
       childDepth: 1,
       maxSpawnDepth: 2,
-      acpEnabled: false,
     });
 
-    expect(prompt).not.toContain('runtime: "acp"');
-    expect(prompt).not.toContain("For ACP harness sessions (codex/claudecode/gemini)");
-    expect(prompt).not.toContain("set `agentId` unless `acp.defaultAgent` is configured");
+    expect(prompt).not.toMatch(/\bacpx?\b/i);
+    expect(prompt).not.toMatch(/codex|claudecode|claude code|gemini/i);
     expect(prompt).toContain("You CAN spawn your own sub-agents");
   });
 

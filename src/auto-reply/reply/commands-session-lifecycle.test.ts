@@ -67,7 +67,7 @@ type FakeBinding = {
   accountId: string;
   channelId: string;
   threadId: string;
-  targetKind: "subagent" | "acp";
+  targetKind: "subagent" | "session";
   targetSessionKey: string;
   agentId: string;
   boundBy: string;
