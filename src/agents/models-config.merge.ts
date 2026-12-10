@@ -177,10 +177,17 @@ function shouldPreserveExistingApiKey(params: {
   existing: ExistingProviderConfig;
   nextEntry: ProviderConfig;
   secretRefManagedProviders: ReadonlySet<string>;
+  explicitApiKeyProviders: ReadonlySet<string>;
 }): boolean {
-  const { providerKey, existing, nextEntry, secretRefManagedProviders } = params;
+  const { providerKey, existing, nextEntry, secretRefManagedProviders, explicitApiKeyProviders } =
+    params;
   const nextApiKey = typeof nextEntry.apiKey === "string" ? nextEntry.apiKey : "";
   if (nextApiKey && isNonSecretApiKeyMarker(nextApiKey)) {
+    return false;
+  }
+  // An apiKey set in config models.providers always wins over the value left in models.json,
+  // otherwise a changed key never reaches the agent until models.json is edited by hand.
+  if (nextApiKey && explicitApiKeyProviders.has(providerKey)) {
     return false;
   }
   return (
@@ -216,9 +223,11 @@ export function mergeWithExistingProviderSecrets(params: {
   existingProviders: Record<string, ExistingProviderConfig>;
   secretRefManagedProviders: ReadonlySet<string>;
   explicitBaseUrlProviders: ReadonlySet<string>;
+  explicitApiKeyProviders?: ReadonlySet<string>;
 }): Record<string, ProviderConfig> {
   const { nextProviders, existingProviders, secretRefManagedProviders, explicitBaseUrlProviders } =
     params;
+  const explicitApiKeyProviders = params.explicitApiKeyProviders ?? new Set<string>();
   const mergedProviders: Record<string, ProviderConfig> = {};
   for (const [key, entry] of Object.entries(existingProviders)) {
     mergedProviders[key] = entry;
@@ -236,6 +245,7 @@ export function mergeWithExistingProviderSecrets(params: {
         existing,
         nextEntry: newEntry,
         secretRefManagedProviders,
+        explicitApiKeyProviders,
       })
     ) {
       preserved.apiKey = existing.apiKey;

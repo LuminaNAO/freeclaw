@@ -31,6 +31,7 @@ import {
 } from "../context-window-guard.js";
 import { DEFAULT_CONTEXT_TOKENS, DEFAULT_MODEL, DEFAULT_PROVIDER } from "../defaults.js";
 import { FailoverError, resolveFailoverStatus } from "../failover-error.js";
+import { withLiveModelProviders } from "../live-provider-config.js";
 import {
   applyLocalNoAuthHeaderOverride,
   ensureAuthProfileStore,
@@ -293,8 +294,11 @@ function truncateSilentReplyReason(reason: string | undefined): string {
 }
 
 export async function runEmbeddedPiAgent(
-  params: RunEmbeddedPiAgentParams,
+  rawParams: RunEmbeddedPiAgentParams,
 ): Promise<EmbeddedPiRunResult> {
+  // Callers may hold a config captured before a hot reload; provider endpoints and keys come from the
+  // live runtime config so a models.providers change applies to the next turn.
+  const params = { ...rawParams, config: withLiveModelProviders(rawParams.config) };
   const sessionLane = resolveSessionLane(params.sessionKey?.trim() || params.sessionId);
   const globalLane = resolveGlobalLane(params.lane);
   const enqueueGlobal =

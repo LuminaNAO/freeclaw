@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../../config/config.js";
+import { isNonSecretApiKeyMarker } from "../model-auth-markers.js";
 import {
   findNormalizedProviderValue,
   normalizeProviderId,
@@ -64,6 +65,16 @@ export function resolveAuthProfileEligibility(params: {
   };
 }
 
+/**
+ * True when config sets a literal apiKey for this provider under models.providers (in the runtime
+ * config SecretRefs are already resolved to strings). Markers such as env var names do not count.
+ */
+function hasExplicitConfigApiKey(cfg: OpenClawConfig | undefined, provider: string): boolean {
+  const entry = findNormalizedProviderValue(cfg?.models?.providers, provider);
+  const apiKey: unknown = entry?.apiKey;
+  return typeof apiKey === "string" && apiKey.trim().length > 0 && !isNonSecretApiKeyMarker(apiKey);
+}
+
 export function resolveAuthProfileOrder(params: {
   cfg?: OpenClawConfig;
   store: AuthProfileStore;
@@ -102,7 +113,17 @@ export function resolveAuthProfileOrder(params: {
       profileId,
       now,
     }).eligible;
-  let filtered = baseOrder.filter(isValidProfile);
+  // models.providers.<id>.apiKey in config is the operator's current key for that provider. A static
+  // api_key profile left in auth-profiles.json (often "<id>:default" from onboarding) must not keep
+  // sending an older key after the config changes. OAuth/token profiles, an explicit auth order and a
+  // preferred profile still win.
+  const configKeyWins = !explicitOrder && hasExplicitConfigApiKey(cfg, provider);
+  const isUsableProfile = (profileId: string): boolean =>
+    isValidProfile(profileId) &&
+    (!configKeyWins ||
+      profileId === preferredProfile ||
+      store.profiles[profileId]?.type !== "api_key");
+  let filtered = baseOrder.filter(isUsableProfile);
 
   // Repair config/store profile-id drift from older onboarding flows:
   // if configured profile ids no longer exist in auth-profiles.json, scan the
@@ -110,7 +131,7 @@ export function resolveAuthProfileOrder(params: {
   const allBaseProfilesMissing = baseOrder.every((profileId) => !store.profiles[profileId]);
   if (filtered.length === 0 && explicitProfiles.length > 0 && allBaseProfilesMissing) {
     const storeProfiles = listProfilesForProvider(store, provider);
-    filtered = storeProfiles.filter(isValidProfile);
+    filtered = storeProfiles.filter(isUsableProfile);
   }
 
   const deduped = dedupeProfileIds(filtered);
