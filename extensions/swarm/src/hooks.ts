@@ -7,15 +7,17 @@ import type {
   PluginHookMessageSendingEvent,
   PluginHookToolContext,
 } from "openclaw/plugin-sdk/swarm";
+import { openChildrenOf } from "./children.js";
 import type { RunEnd } from "./delivery.js";
 import { SWARM_EMIT_TOOL } from "./emit.js";
 import { lastInputSeqFor, type SwarmEngine, type TaskState } from "./engine.js";
-import { handleRunError, runErrorOf } from "./heal.js";
-import { RELAY_ROLE } from "./holon.js";
+import { handleLeadMiss, leadOwes } from "./finality.js";
+import { handleRunError, runErrorOf, sessionRolesOf } from "./heal.js";
+import { isMemberRole, RELAY_ROLE } from "./holon.js";
 import { onRelayRunEnd, relayMemberReply, relayModelOf } from "./relay.js";
 import { TASKMASTER } from "./routing.js";
 import { isSwarmSessionKey, laneRoleOf, parseSwarmSessionKey } from "./sessions.js";
-import type { SwarmEvent } from "./store.js";
+import { readEvents, readTasksIndex, type SwarmEvent } from "./store.js";
 
 // Run end: exit enforcement and run errors (ARCH §5, §7, §7.1), plus the model check (ARCH §3, §10.5).
 // A run is over when the gateway reports the whole run settled (mailbox), never earlier.
@@ -37,6 +39,33 @@ export function decideFollowUp(
   return countSince(events, "WORKER_EXIT_WITHOUT_EMIT", role, inputSeq) <= 1
     ? "re-prompt"
     : "escalate";
+}
+
+/** A child holon got its parent lead's answer (PARENT) after `afterTs`, or is closed. */
+export function childAnsweredAfter(engine: SwarmEngine, child: string, afterTs: number): boolean {
+  if (readTasksIndex(engine.stateDir)[child]?.status !== "open") {
+    return true;
+  }
+  try {
+    return readEvents(engine.stateDir, child).some(
+      (e) => e.kind === "system" && e.event === "PARENT" && e.ts >= afterTs,
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Swarm finality §2: what the lead's owed answer depends on outside its own log. */
+export function leadView(engine: SwarmEngine, state: TaskState) {
+  const taskId = state.contract.id;
+  return {
+    openChildren: () => openChildrenOf(engine.stateDir, taskId),
+    childAnswered: (child: string, afterTs: number) => childAnsweredAfter(engine, child, afterTs),
+    othersBusy: () =>
+      sessionRolesOf(state.holon).some(
+        (r) => r !== TASKMASTER && !engine.mailbox.isIdle(engine.sessionKey(taskId, r)),
+      ),
+  };
 }
 
 /** Seq of the DELIVERED event that started this run, if the swarm started it. */
@@ -94,14 +123,20 @@ export function createSwarmHooks(getEngine: () => SwarmEngine | undefined) {
       if (state.status !== "open") {
         return;
       }
-      // Emitted = the role logged an emit after the delivery that started this run.
+      // Emitted = the role logged a routed emit after the delivery that started this run
+      // (a refused emit is never logged as an emit: swarm finality §1).
       const since = deliverySeqFor(state.events, end.runId) ?? 0;
-      if (state.events.some((e) => e.kind === "emit" && e.from === ref.role && e.seq > since)) {
+      const own = state.events.filter(
+        (e) => e.kind === "emit" && e.from === ref.role && e.seq > since,
+      );
+      if (own.length > 0) {
         await recheckMemberLane(engine, ref);
         return;
       }
       if (ref.role === TASKMASTER) {
-        await handleTaskmasterSilence(engine, state);
+        if (!(await handleTaskmasterSilence(engine, state))) {
+          await handleLeadSilence(engine, state, end.runId);
+        }
         return;
       }
       const inputSeq = lastInputSeqFor(state.events, ref.role) ?? 0;
@@ -137,12 +172,12 @@ export function createSwarmHooks(getEngine: () => SwarmEngine | undefined) {
   }
 
   /** If the taskmaster itself ends silently while an escalation is pending, escalate for it. */
-  async function handleTaskmasterSilence(engine: SwarmEngine, state: TaskState) {
+  async function handleTaskmasterSilence(engine: SwarmEngine, state: TaskState): Promise<boolean> {
     const last = [...state.events]
       .toReversed()
       .find((e) => e.to === TASKMASTER && e.kind !== "send");
     if (last?.event !== "WORKER_EXIT_WITHOUT_EMIT" || !/Escalate now/.test(last.body ?? "")) {
-      return;
+      return false;
     }
     await engine.toUpstream(state.contract.id, state, {
       event: "BLOCKED",
@@ -150,6 +185,34 @@ export function createSwarmHooks(getEngine: () => SwarmEngine | undefined) {
       sha: state.sha,
       body: `escalated by swarm: ${last.body}`,
     });
+    return true;
+  }
+
+  /**
+   * Swarm finality §2: an agent lead's turn ended without a routed event while it owes an
+   * answer to an input it has seen: re-prompt once at once, then escalate. An input still
+   * queued for the lead gives it another turn first; nothing is decided until that ends.
+   */
+  async function handleLeadSilence(engine: SwarmEngine, state: TaskState, runId: string) {
+    if (isMemberRole(state.holon, TASKMASTER)) {
+      return; // a member lead speaks through the relay, which has its own enforcement
+    }
+    const sessionKey = engine.sessionKey(state.contract.id, TASKMASTER);
+    if (engine.mailbox.hasPending(sessionKey) || engine.mailbox.isHeld(sessionKey)) {
+      return;
+    }
+    const owed = leadOwes(state, leadView(engine, state));
+    if (!owed) {
+      return;
+    }
+    const delivery = state.events.findLast((e) => e.kind === "send" && e.data?.runId === runId);
+    const seen = Array.isArray(delivery?.data?.seqs)
+      ? Math.max(...(delivery.data.seqs as number[]), delivery.seq)
+      : Number.POSITIVE_INFINITY;
+    if (owed.seq > seen) {
+      return; // the owed input reached the lead after this run started
+    }
+    await handleLeadMiss(engine, state, owed, "text-only");
   }
 
   async function onLlmInput(event: PluginHookLlmInputEvent, ctx: PluginHookAgentContext) {

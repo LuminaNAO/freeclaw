@@ -1,5 +1,6 @@
 import { msgIdFor, type DeliveryRequest, type RunEnd } from "./delivery.js";
 import type { SwarmEngine, TaskState } from "./engine.js";
+import { handleLeadMiss, notePlanInfo, planOwedAfterLeadTurn } from "./finality.js";
 import { isMemberRole, membersOf, RELAY_ROLE, type Holon } from "./holon.js";
 import { MEMBER_POSTED } from "./members.js";
 import { TASKMASTER } from "./routing.js";
@@ -431,6 +432,28 @@ export function sessionRolesOf(holon: Holon): string[] {
   ];
 }
 
+/**
+ * Swarm finality §3/§4 for an idle holon (nothing in flight). A worker whose turn ended on a
+ * PLAN for information is told to go on. A PLAN still unanswered after the lead's turn: the
+ * lead owes it (re-prompt once, then escalate), never the worker's idle re-delivery.
+ */
+async function sweepPlans(engine: SwarmEngine, state: TaskState): Promise<string | undefined> {
+  for (const role of sessionRolesOf(state.holon)) {
+    if (role !== TASKMASTER && role !== RELAY_ROLE) {
+      const told = await notePlanInfo(engine, state, role);
+      if (told) {
+        return told;
+      }
+    }
+  }
+  const owed = planOwedAfterLeadTurn(state);
+  if (owed && !isMemberRole(state.holon, TASKMASTER) && !waitingOutside(state.events, owed.seq)) {
+    const outcome = await handleLeadMiss(engine, state, owed, "plan-unanswered");
+    return outcome === "none" ? undefined : TASKMASTER;
+  }
+  return undefined;
+}
+
 type Outstanding = { role: string; inputSeq: number; entry: OutboxEntry; undelivered: boolean };
 
 /** The last undelivered or unanswered input of the holon, if any. */
@@ -494,6 +517,10 @@ export async function sweepHolon(
   );
   if (inFlight || openChildren(taskId).length > 0) {
     return undefined;
+  }
+  const planned = await sweepPlans(engine, state);
+  if (planned) {
+    return planned;
   }
   const outbox = readOutbox(engine.stateDir, taskId);
   const found = outstandingInput(state, outbox, roles);

@@ -69,17 +69,22 @@ describe("swarm_emit routing (default build template)", () => {
     expect(runtime.runs[0]).toMatchObject({ lane: "subagent", deliver: false });
   });
 
-  it("logs an unrouted event, tells the taskmaster and delivers nothing to workers", async () => {
+  it("refuses an unrouted event with the valid list, logs it and delivers nothing (swarm finality §1)", async () => {
     const { runtime, emit, stateDir } = setup();
     const res = await emit("build", {
       event: "AUDIT_PASS",
       sha: "abc123",
       body: "not mine",
     });
-    expect(res).toMatchObject({ ok: true, routedTo: null });
-    expect(String(res.notice)).toMatch(/no route/);
-    expect(runtime.runs.map((r) => r.sessionKey)).toEqual([key("taskmaster")]);
-    expect(readEvents(stateDir, TASK).find((e) => e.kind === "emit")?.to ?? null).toBeNull();
+    expect(res).toMatchObject({ ok: false, error: "no route for AUDIT_PASS from build" });
+    expect(res.valid).toEqual(expect.arrayContaining(["BUILD_DONE", "BLOCKED", "PLAN"]));
+    expect(runtime.runs).toHaveLength(0);
+    const log = readEvents(stateDir, TASK);
+    expect(log.filter((e) => e.kind === "emit")).toHaveLength(0);
+    expect(log.find((e) => e.event === "EMIT_UNROUTED")).toMatchObject({
+      from: "build",
+      data: { event: "AUDIT_PASS" },
+    });
   });
 
   it("ARCH §10.6: BLOCKED and later BUILD_DONE for the same input are both routed", async () => {

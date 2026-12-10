@@ -65,7 +65,8 @@ describe("exit enforcement (run settled, ARCH §5)", () => {
     const { runtime, engine, give } = setup();
     await give("build");
     await runtime.end(key("build"));
-    await runtime.end(key("taskmaster"));
+    // The lead's turn is scripted here (its own exit enforcement is in finality.test.ts).
+    await runtime.settleAll();
     // The same input runs again (a restart re-delivery adds no new input) and ends silently.
     await engine.mailbox.deliver({
       stateDir: engine.stateDir,
@@ -84,7 +85,7 @@ describe("exit enforcement (run settled, ARCH §5)", () => {
     const { runtime, give, emit } = setup();
     await give("build");
     await runtime.end(key("build"));
-    await runtime.end(key("taskmaster"));
+    await runtime.settleAll(); // the lead's turn, scripted: it answers with the emit below
     await emit("taskmaster", {
       event: "RETRY",
       sha: SHA,
