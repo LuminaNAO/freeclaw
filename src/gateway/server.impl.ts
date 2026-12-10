@@ -29,7 +29,7 @@ import {
   resolveControlUiRootSync,
 } from "../infra/control-ui-assets.js";
 import { isDiagnosticsEnabled } from "../infra/diagnostic-events.js";
-import { logAcceptedEnvOption } from "../infra/env.js";
+import { isTruthyEnvValue, logAcceptedEnvOption } from "../infra/env.js";
 import { createExecApprovalForwarder } from "../infra/exec-approval-forwarder.js";
 import { registerFocusReplayer } from "../infra/focus-mode.js";
 import { onHeartbeatEvent } from "../infra/heartbeat-events.js";
@@ -778,11 +778,22 @@ export async function startGatewayServer(
     void (async () => {
       const { recoverPendingDeliveries } = await import("../infra/outbound/delivery-queue.js");
       const { deliverOutboundPayloads } = await import("../infra/outbound/deliver.js");
+      const { createChannelReadyWaiter } = await import("../infra/outbound/channel-ready.js");
       const logRecovery = log.child("delivery-recovery");
       await recoverPendingDeliveries({
         deliver: deliverOutboundPayloads,
         log: logRecovery,
         cfg: cfgAtStart,
+        // Replay only once each entry's channel can send (e.g. the signal daemon socket is
+        // up); bounded, and an entry whose channel is not ready keeps its retry count.
+        waitForChannelReady: createChannelReadyWaiter({
+          cfg: cfgAtStart,
+          getRuntimeSnapshot,
+          channelsStarted: !(
+            isTruthyEnvValue(process.env.OPENCLAW_SKIP_CHANNELS) ||
+            isTruthyEnvValue(process.env.OPENCLAW_SKIP_PROVIDERS)
+          ),
+        }),
       });
     })().catch((err) => log.error(`Delivery recovery failed: ${String(err)}`));
   }
