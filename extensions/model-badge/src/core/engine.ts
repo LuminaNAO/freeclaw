@@ -238,6 +238,8 @@ export function createEngine(deps: EngineDeps) {
       unknown
     >,
     triggers: {} as Record<string, { count: number; lastSeenAt: number | null }>,
+    // Item 6: set while writes wait for the write budget.
+    pacing: undefined as { reason: string; until: number; queued: number } | undefined,
     ids: {} as Record<string, string>,
   };
 
@@ -260,6 +262,10 @@ export function createEngine(deps: EngineDeps) {
   let pumpTimer: unknown = null;
   let timers: unknown[] = [];
   let lastSendAt = Number.NEGATIVE_INFINITY;
+  // Item 6: per-target last write and the rolling window of write times.
+  const lastWriteAt = new Map<string, number>();
+  const writeTimes: number[] = [];
+  let budgetTimer: unknown = null;
   let pausedUntil = 0;
   let pauseReason: string | null = null;
   let consecutivePauses = 0;
@@ -1659,6 +1665,36 @@ export function createEngine(deps: EngineDeps) {
     return Math.max(hintMs ?? 0, Math.round(computed * (1 + 0.1 * random())));
   }
 
+  // Item 6: when the write budget allows the next write. Write times of the rolling
+  // window are kept; the oldest one leaving the window frees a slot.
+  function budgetWaitMs(now: number): number {
+    while (writeTimes.length && writeTimes[0]! <= now - T.writeWindowMs) {
+      writeTimes.shift();
+    }
+    return writeTimes.length < L.writeBudget ? 0 : writeTimes[0]! + T.writeWindowMs - now;
+  }
+
+  // Item 6: a target written less than a cooldown ago waits; it stays queued once, so
+  // every request inside the cooldown coalesces into one write of the latest state.
+  function cooldownWaitMs(k: string, now: number): number {
+    const last = lastWriteAt.get(k);
+    return last === undefined ? 0 : Math.max(0, last + T.targetCooldownMs - now);
+  }
+
+  function holdUntil(k: string, at: number) {
+    if (delayed.has(k)) {
+      return;
+    }
+    delayed.add(k);
+    timers.push(
+      clock.setTimeout(() => {
+        delayed.delete(k);
+        enqueue(k);
+        schedulePump();
+      }, at - clock.now()),
+    );
+  }
+
   async function pump() {
     if (!running || role !== "writer" || currentSend) {
       return;
@@ -1668,22 +1704,37 @@ export function createEngine(deps: EngineDeps) {
       schedulePump();
       return;
     }
+    if (queue.length === 0) {
+      delete status.pacing;
+      return;
+    }
+    const budget = budgetWaitMs(now);
+    if (budget > 0) {
+      status.pacing = { reason: "write-budget", until: now + budget, queued: queue.length };
+      if (!budgetTimer) {
+        budgetTimer = clock.setTimeout(() => {
+          budgetTimer = null;
+          schedulePump();
+        }, budget);
+        timers.push(budgetTimer);
+      }
+      return;
+    }
+    delete status.pacing;
     const k = queue.shift();
     if (k === undefined) {
       return;
     }
+    const cool = cooldownWaitMs(k, now);
+    if (cool > 0) {
+      bump("cooldown-coalesced");
+      holdUntil(k, now + cool);
+      schedulePump();
+      return;
+    }
     const nextAt = errorAttempts.get(k)?.nextAt ?? 0;
     if (now < nextAt) {
-      if (!delayed.has(k)) {
-        delayed.add(k);
-        timers.push(
-          clock.setTimeout(() => {
-            delayed.delete(k);
-            enqueue(k);
-            schedulePump();
-          }, nextAt - now),
-        );
-      }
+      holdUntil(k, nextAt);
       schedulePump();
       return;
     }
@@ -1723,6 +1774,8 @@ export function createEngine(deps: EngineDeps) {
     await persist();
 
     lastSendAt = clock.now();
+    lastWriteAt.set(k, lastSendAt);
+    writeTimes.push(lastSendAt);
     bump("send");
     let result: ApplyResult;
     try {
@@ -2173,6 +2226,8 @@ export function createEngine(deps: EngineDeps) {
         clock.clearTimeout(pumpTimer);
       }
       pumpTimer = null;
+      budgetTimer = null;
+      delayed.clear();
       queue.length = 0;
       if (currentSend) {
         const pending = currentSend;

@@ -434,6 +434,12 @@
           },
           "leaseTtlMs": {
             "type": "number"
+          },
+          "targetCooldownMs": {
+            "type": "number"
+          },
+          "writeWindowMs": {
+            "type": "number"
           }
         }
       },
@@ -448,6 +454,9 @@
             "type": "number"
           },
           "ioErrorParkThreshold": {
+            "type": "number"
+          },
+          "writeBudget": {
             "type": "number"
           }
         }

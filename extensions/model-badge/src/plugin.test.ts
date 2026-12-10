@@ -329,6 +329,8 @@ describe.skipIf(!rasteriser)(
                   leaseHeartbeatMs: 5000,
                   reconcileIntervalMs: 600_000,
                   pruneGraceMs: 0,
+                  // Wiring, not pacing (pacing.test.ts): repaint right after the first paint.
+                  targetCooldownMs: 0,
                 },
               },
             },

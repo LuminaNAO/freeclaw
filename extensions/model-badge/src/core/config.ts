@@ -90,12 +90,20 @@ export const DEFAULT_TIMING = {
   imageGenMaxBackoffMs: 1_800_000,
   leaseHeartbeatMs: 30_000,
   leaseTtlMs: 120_000,
+  // Item 6: a target is written at most once per cooldown; requests inside it coalesce
+  // into one write of the latest desired state when it ends.
+  targetCooldownMs: 120_000,
+  // Item 6: at most `limits.writeBudget` writes per window, across all targets; the
+  // rest wait (paced, in order) for the window to roll.
+  writeWindowMs: 600_000,
 };
 
 export const DEFAULT_LIMITS = {
   maxAttempts: 5,
   maxArtAttempts: 3,
   ioErrorParkThreshold: 10,
+  // Item 6: writes per `timing.writeWindowMs`.
+  writeBudget: 10,
 };
 
 export type Timing = typeof DEFAULT_TIMING;
