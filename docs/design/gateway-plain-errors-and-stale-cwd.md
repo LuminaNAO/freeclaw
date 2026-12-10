@@ -14,7 +14,21 @@ Today, when an embedded run fails before replying, the channel receives the raw 
   Rate-limit and timeout failures keep their own short plain wording (e.g. "I'm being rate-limited, please try again
   shortly."), still with no internals.
 - The full error stays in the gateway log, unchanged, with the run id; the user-facing line carries no id.
-- A config switch is not needed; this is the only behaviour.
+- Per-agent cause line: `plainErrors` (boolean) under `agents.defaults` and on each `agents.list[]` entry, read
+  for the agent that owns the failed run (from its session key; never another agent's entry). Default `true`:
+  the behaviour above, unchanged. With `false` the channel gets the cause as one fixed sentence when a structured
+  cause is known, and the generic line otherwise:
+  - model not allowed (structured `model_not_allowed` reason from model selection): "That model is not allowed in
+    this configuration." The model id is added in brackets only when it matches a strict shape (letters, digits,
+    `. _ : -`, at most 64 characters, starting with a letter or digit, containing a letter);
+  - credentials (failover reason `auth`/`auth_permanent` with status 401/403): "<Provider> rejected the
+    credentials.", where the provider id must match a strict shape;
+  - rate limit and timeout: their lines above;
+  - provider refusals: the generic line until a structured refusal record exists;
+  - anything else: the generic line.
+- No-prose rule: every cause sentence is a fixed literal; only a provider id and a model id that pass their strict
+  shape are inserted, so no upstream error text, path, stack, command or log hint can reach a channel. The log
+  entry (full error and stack, with the run id) is the same for both settings.
 - Tests: an injected ENOENT/chdir failure, a generic thrown error and a rate-limit failure each produce the plain line
   on the channel and the full error in the log; no host path or "openclaw logs" ever reaches a channel.
 
