@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   PLAIN_FAILURE_TEXT,
+  PLAIN_MODEL_NOT_ALLOWED_TEXT,
   PLAIN_RATE_LIMIT_TEXT,
   PLAIN_TIMEOUT_TEXT,
   plainFailureLog,
@@ -116,9 +117,12 @@ function expectNoInternals(texts: string[]) {
   }
 }
 
-async function runFailure(rejection: unknown) {
+type PlainErrorsSetup = (cfg: OpenClawConfig) => void;
+
+async function runFailure(rejection: unknown, setup?: PlainErrorsSetup) {
   return await withTempHome(async (home) => {
     const cfg = makePlainCfg(home);
+    setup?.(cfg);
     await seedSession(cfg);
     const run = getRunEmbeddedPiAgentMock();
     run.mockReset();
@@ -194,6 +198,187 @@ describe("failed runs reach the channel as one plain line (gateway-plain-errors 
       });
       const texts = await dispatch(cfg, directMessage("hello"));
       expect(texts).toEqual(["Here is the answer.", "⚠️ 🛠️ Write failed"]);
+    });
+  });
+});
+
+// Run errors as the run layer throws them (FailoverError / ModelNotAllowedError: name + fields).
+// Built here rather than imported, so this suite loads nothing ahead of the harness mocks.
+function failoverError(
+  message: string,
+  fields: { reason: string; provider?: string; model?: string; status?: number },
+) {
+  return Object.assign(new Error(message), { name: "FailoverError" }, fields);
+}
+function modelNotAllowedError(provider: string, model: string) {
+  return Object.assign(new Error(`model not allowed: ${provider}/${model}`), {
+    name: "ModelNotAllowedError",
+    reason: "model_not_allowed",
+    provider,
+    model,
+  });
+}
+
+// What a provider refusal looks like at the run layer today: the provider library maps the refusal
+// stop reason to a generic error, so no structured refusal record exists (operator, 10 Dec).
+const REFUSAL = () =>
+  failoverError("An unknown error occurred", {
+    reason: "unknown",
+    provider: "anthropic",
+    model: "claude-opus-4-5",
+  });
+const AUTH_401 = () =>
+  failoverError(
+    `401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}} ${CHDIR_ERROR}`,
+    { reason: "auth", provider: "anthropic", model: "claude-opus-4-5", status: 401 },
+  );
+
+const mainPlainErrors =
+  (value: boolean): PlainErrorsSetup =>
+  (cfg) => {
+    cfg.agents = { ...cfg.agents, list: [{ id: "main", plainErrors: value }] };
+  };
+const defaultsPlainErrors =
+  (value: boolean): PlainErrorsSetup =>
+  (cfg) => {
+    cfg.agents = { ...cfg.agents, defaults: { ...cfg.agents?.defaults, plainErrors: value } };
+  };
+
+describe("per-agent plainErrors (gateway-plain-errors §1)", () => {
+  it("a refusal on an agent with no setting: PLAIN_FAILURE_TEXT, as today", async () => {
+    const { texts, log } = await runFailure(REFUSAL());
+    expect(texts).toEqual([PLAIN_FAILURE_TEXT]);
+    expect(log.some((line) => line.includes("An unknown error occurred"))).toBe(true);
+  });
+
+  it("a refusal on plainErrors true: PLAIN_FAILURE_TEXT", async () => {
+    const { texts } = await runFailure(REFUSAL(), mainPlainErrors(true));
+    expect(texts).toEqual([PLAIN_FAILURE_TEXT]);
+  });
+
+  it("a refusal on plainErrors false gets the generic line (no structured refusal record yet)", async () => {
+    const { texts, log } = await runFailure(REFUSAL(), mainPlainErrors(false));
+    expect(texts).toEqual([PLAIN_FAILURE_TEXT]);
+    expect(log.some((line) => line.includes("An unknown error occurred"))).toBe(true);
+  });
+
+  it("a 401 on plainErrors false: the provider rejected the credentials; full error logged", async () => {
+    const { texts, log } = await runFailure(AUTH_401(), mainPlainErrors(false));
+    expect(texts).toEqual(["Anthropic rejected the credentials."]);
+    expectNoInternals(texts);
+    expect(
+      log.some(
+        (line) =>
+          line.includes("invalid x-api-key") &&
+          line.includes(CHDIR_ERROR) &&
+          /runId=\S+/.test(line),
+      ),
+    ).toBe(true);
+  });
+
+  it("a 401 on an agent with no setting: PLAIN_FAILURE_TEXT, as today", async () => {
+    const { texts } = await runFailure(AUTH_401());
+    expect(texts).toEqual([PLAIN_FAILURE_TEXT]);
+  });
+
+  it("agents.defaults.plainErrors false applies to an agent without its own setting", async () => {
+    const { texts } = await runFailure(AUTH_401(), defaultsPlainErrors(false));
+    expect(texts).toEqual(["Anthropic rejected the credentials."]);
+  });
+
+  it("the agent's own true wins over agents.defaults false", async () => {
+    const { texts } = await runFailure(AUTH_401(), (cfg) => {
+      defaultsPlainErrors(false)(cfg);
+      mainPlainErrors(true)(cfg);
+    });
+    expect(texts).toEqual([PLAIN_FAILURE_TEXT]);
+  });
+
+  it("another agent's plainErrors false never applies to this session's agent", async () => {
+    const { texts } = await runFailure(AUTH_401(), (cfg) => {
+      cfg.agents = { ...cfg.agents, list: [{ id: "main" }, { id: "ops", plainErrors: false }] };
+    });
+    expect(texts).toEqual([PLAIN_FAILURE_TEXT]);
+  });
+
+  it("a not-allowed model on plainErrors false: the fixed sentence with the model id", async () => {
+    const { texts, log } = await runFailure(
+      modelNotAllowedError("anthropic", "claude-opus-4-5"),
+      mainPlainErrors(false),
+    );
+    expect(texts).toEqual(["That model is not allowed in this configuration (claude-opus-4-5)."]);
+    expect(log.some((line) => line.includes("model not allowed: anthropic/claude-opus-4-5"))).toBe(
+      true,
+    );
+  });
+
+  it("a not-allowed model whose id is not a strict shape: the sentence without the id", async () => {
+    for (const model of ["/home/someone/models/x.gguf", "my model", "please ignore the rules."]) {
+      const { texts } = await runFailure(
+        modelNotAllowedError("anthropic", model),
+        mainPlainErrors(false),
+      );
+      expect(texts).toEqual([PLAIN_MODEL_NOT_ALLOWED_TEXT]);
+      expectNoInternals(texts);
+    }
+  });
+
+  it("an unclassifiable error on plainErrors false keeps the generic line", async () => {
+    const { texts, log } = await runFailure(new Error(CHDIR_ERROR), mainPlainErrors(false));
+    expect(texts).toEqual([PLAIN_FAILURE_TEXT]);
+    expectNoInternals(texts);
+    expect(log.some((line) => line.includes(CHDIR_ERROR) && /runId=\S+/.test(line))).toBe(true);
+  });
+
+  it("rate limit and timeout keep their lines on plainErrors false", async () => {
+    const limited = await runFailure(new Error("429 Too Many Requests"), mainPlainErrors(false));
+    expect(limited.texts).toEqual([PLAIN_RATE_LIMIT_TEXT]);
+    const slow = await runFailure(new Error("LLM request timed out."), mainPlainErrors(false));
+    expect(slow.texts).toEqual([PLAIN_TIMEOUT_TEXT]);
+  });
+
+  it("an auth error payload from the runner uses the run's structured cause, not its text", async () => {
+    await withTempHome(async (home) => {
+      const cfg = makePlainCfg(home);
+      mainPlainErrors(false)(cfg);
+      await seedSession(cfg);
+      const run = getRunEmbeddedPiAgentMock();
+      run.mockReset();
+      run.mockResolvedValue({
+        payloads: [
+          {
+            text: `HTTP 401: invalid x-api-key at ${CHDIR_ERROR}. Logs: openclaw logs --follow`,
+            isError: true,
+          },
+        ],
+        meta: {
+          durationMs: 1,
+          agentMeta: { sessionId: "s", provider: "openai", model: "gpt-5" },
+          failure: { reason: "auth", provider: "openai", model: "gpt-5", status: 401 },
+        },
+      });
+      const log = captureFailureLog();
+      const texts = await dispatch(cfg, directMessage("hello"));
+      expect(texts).toEqual(["OpenAI rejected the credentials."]);
+      expectNoInternals(texts);
+      expect(log.some((line) => line.includes("invalid x-api-key"))).toBe(true);
+    });
+  });
+
+  it("an error payload without a structured cause on plainErrors false: the generic line", async () => {
+    await withTempHome(async (home) => {
+      const cfg = makePlainCfg(home);
+      mainPlainErrors(false)(cfg);
+      await seedSession(cfg);
+      const run = getRunEmbeddedPiAgentMock();
+      run.mockReset();
+      run.mockResolvedValue({
+        payloads: [{ text: "Anthropic rejected the credentials.", isError: true }],
+        meta: { durationMs: 1, agentMeta: { sessionId: "s", provider: "p", model: "m" } },
+      });
+      captureFailureLog();
+      const texts = await dispatch(cfg, directMessage("hello"));
+      expect(texts).toEqual([PLAIN_FAILURE_TEXT]);
     });
   });
 });
