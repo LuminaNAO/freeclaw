@@ -33,6 +33,7 @@ import {
   DM_GROUP_ACCESS_REASON,
   resolvePinnedMainDmOwnerFromAllowlist,
 } from "../../security/dm-policy-shared.js";
+import { signalRosterActivity } from "../../sessions/status-events.js";
 import { normalizeE164 } from "../../utils.js";
 import { migrateSignalDmSessionToUuid } from "../dm-session-rekey.js";
 import {
@@ -603,6 +604,11 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     });
     if (!gateResult.allow) {
       return;
+    }
+    if (gateGroupId) {
+      signalRosterActivity.emit(
+        dataMessage?.groupInfo?.type === "UPDATE" || dataMessage?.groupInfo?.type === "QUIT",
+      );
     }
     const trusted = gateResult.trusted;
     const reaction = deps.isSignalReactionMessage(envelope.reactionMessage)

@@ -33,6 +33,7 @@ export type SignalDataMessage = {
   attachments?: Array<SignalAttachment>;
   mentions?: Array<SignalMention> | null;
   groupInfo?: {
+    type?: string | null;
     groupId?: string | null;
     groupName?: string | null;
   } | null;
@@ -47,6 +48,7 @@ export type SignalReactionMessage = {
   targetSentTimestamp?: number | null;
   isRemove?: boolean | null;
   groupInfo?: {
+    type?: string | null;
     groupId?: string | null;
     groupName?: string | null;
   } | null;

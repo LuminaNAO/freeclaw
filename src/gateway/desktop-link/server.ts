@@ -10,10 +10,12 @@ import {
   isUnspecifiedAddress,
   resolveDesktopLinkConfig,
 } from "../../config/desktop-link.js";
+import { resolveSessionStoreTargets } from "../../config/sessions/targets.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
 import { onDesktopDelivery } from "../../infra/desktop-delivery-events.js";
 import { onRawToolPayload } from "../../infra/tool-raw-events.js";
 import { rawDataToString } from "../../infra/ws.js";
+import { queueDepthChanges, signalRosterActivity } from "../../sessions/status-events.js";
 import { resolveAssistantIdentity } from "../assistant-identity.js";
 import { createDesktopBlobStore, type DesktopBlobStore, isDesktopBlobId } from "./blobs.js";
 import type { DesktopCanvasItem } from "./canvas.js";
@@ -31,6 +33,7 @@ import {
   desktopChallengePayload,
   DESKTOP_PROTOCOL_VERSION,
   type DesktopScopeEntry,
+  type DesktopStatus,
   type DesktopServerMessage,
   type DesktopSubscribedMessage,
 } from "./protocol.js";
@@ -39,13 +42,10 @@ import {
   createSignalListGroups,
   type DesktopRosterCache,
 } from "./rosters.js";
-import {
-  buildDesktopScope,
-  desktopScopeFingerprint,
-  desktopSessionExists,
-} from "./scope-announce.js";
+import { buildDesktopScope, desktopScopeFingerprint } from "./scope-announce.js";
 import { parseDesktopSessionTarget } from "./scope.js";
 import { readDesktopSessionStatus } from "./session-status.js";
+import { watchDesktopStatusStore } from "./status-store.js";
 import {
   createDesktopLinkStore,
   type DesktopLinkStore,
@@ -130,7 +130,7 @@ export type StartDesktopLinkParams = {
   /** Injectable roster source (tests); defaults to signal-cli listGroups on enabled accounts. */
   listGroups?: () => Promise<unknown[]>;
   rosterWindowMs?: number;
-  readStatus?: typeof readDesktopSessionStatus;
+  readStatus?: (key: string) => DesktopStatus;
   log?: { info: (msg: string) => void; warn: (msg: string) => void };
   now?: () => number;
   /** Injectable blob store (tests); defaults to `<state>/desktop/blobs`. */
@@ -211,8 +211,12 @@ export async function startDesktopLinkServer(
     log: log?.warn,
     onRefresh: () => onRosterRefresh(),
   });
-  const readStatus = params.readStatus ?? readDesktopSessionStatus;
-  const sessionExists = params.sessionExists ?? desktopSessionExists;
+  let statusStore: Awaited<ReturnType<typeof watchDesktopStatusStore>> | undefined;
+  const readStatus =
+    params.readStatus ??
+    ((key: string) => readDesktopSessionStatus(key, getConfig(), statusStore?.read(key)));
+  const sessionExists =
+    params.sessionExists ?? ((key: string) => statusStore?.exists(key) ?? false);
   const scopeResendMinMs = params.scopeResendMinMs ?? SCOPE_RESEND_MIN_MS;
   const hub = createDesktopLinkHub({
     rosters,
@@ -446,7 +450,12 @@ export async function startDesktopLinkServer(
   });
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
 
+  let accepting = false;
   httpsServer.on("upgrade", (req, socket, head) => {
+    if (!accepting) {
+      socket.destroy();
+      return;
+    }
     const pathname = (req.url ?? "").split("?")[0];
     if (pathname !== DESKTOP_LINK_PATH) {
       socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
@@ -810,18 +819,9 @@ export async function startDesktopLinkServer(
     });
   });
 
-  const offAgent = onAgentEvent((evt) => hub.handleAgentEvent(evt));
-  const offDelivery = onDesktopDelivery((evt) => hub.handleDelivery(evt));
-  const offRawTool = onRawToolPayload((payload) => hub.handleRawTool(payload));
-  // collaboration-mode §1: the status carries the collaboration watch; push it when it changes.
-  const offCollaboration = onCollaborationStatusChange((key) => hub.statusChanged(key));
   const sweepBlobs = () => {
     blobs.sweep().catch((err) => log?.warn(`desktop link: blob sweep failed: ${String(err)}`));
   };
-  sweepBlobs();
-  const blobTimer = setInterval(sweepBlobs, BLOB_SWEEP_MS);
-  blobTimer.unref?.();
-
   await new Promise<void>((resolve, reject) => {
     httpsServer.once("error", reject);
     httpsServer.listen(resolved.port, resolved.bind, () => {
@@ -832,16 +832,42 @@ export async function startDesktopLinkServer(
   const address = httpsServer.address() as AddressInfo;
   // Defence in depth (§1 "never 0.0.0.0"): check what the socket actually bound, not the config.
   if (!isExplicitBoundAddress(address)) {
-    offAgent();
-    offDelivery();
-    offRawTool();
-    offCollaboration();
-    clearInterval(blobTimer);
     await new Promise<void>((resolve) => httpsServer.close(() => resolve()));
     throw new Error(
       `desktop link: refusing a wildcard listener (bound ${address?.address ?? "unknown"})`,
     );
   }
+  try {
+    statusStore = await watchDesktopStatusStore({
+      paths: params.sessionStorePath
+        ? [params.sessionStorePath]
+        : resolveSessionStoreTargets(getConfig(), { allAgents: true }).map((t) => t.storePath),
+      changed: hub.statusChanged,
+      warn: log?.warn,
+    });
+  } catch (err) {
+    for (const client of wss.clients) {
+      client.terminate();
+    }
+    await new Promise<void>((resolve) => httpsServer.close(() => resolve()));
+    throw err;
+  }
+  const offAgent = onAgentEvent((evt) => hub.handleAgentEvent(evt));
+  const offDelivery = onDesktopDelivery((evt) => hub.handleDelivery(evt));
+  const offRawTool = onRawToolPayload((payload) => hub.handleRawTool(payload));
+  // collaboration-mode §1: the status carries the collaboration watch; push it when it changes.
+  const offCollaboration = onCollaborationStatusChange((key) => hub.statusChanged(key));
+  const offQueue = queueDepthChanges.listen(hub.statusChanged);
+  const offRoster = signalRosterActivity.listen((membershipChanged) => {
+    if (hub.subscribers().length) {
+      void (membershipChanged ? rosters.refresh() : rosters.refreshIfStale());
+    }
+  });
+  sweepBlobs();
+  const blobTimer = setInterval(sweepBlobs, BLOB_SWEEP_MS);
+  blobTimer.unref?.();
+
+  accepting = true;
   log?.info(`desktop link listening on wss://${resolved.bind}:${address.port}${DESKTOP_LINK_PATH}`);
 
   return {
@@ -912,6 +938,10 @@ export async function startDesktopLinkServer(
       };
     },
     async close() {
+      accepting = false;
+      offQueue();
+      offRoster();
+      await statusStore?.close();
       offAgent();
       offDelivery();
       offRawTool();

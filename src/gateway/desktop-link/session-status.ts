@@ -4,8 +4,9 @@ import { getFollowupQueueDepth } from "../../auto-reply/reply/queue/enqueue.js";
 import { readCollaborationStatus } from "../../collaboration/manager.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { resolveFreshSessionTotalTokens } from "../../config/sessions/types.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import { resolveSessionContextWindowSummary } from "../../sessions/context-limit-summary.js";
-import { loadSessionEntry, resolveSessionModelRef } from "../session-utils.js";
+import { resolveSessionModelRef } from "../session-utils.js";
 import type { DesktopStatus } from "./protocol.js";
 
 /**
@@ -36,12 +37,12 @@ export function resolveDesktopModelAlias(
 }
 
 /** §4 `status` for one session, read from the session store (read-only). */
-export function readDesktopSessionStatus(sessionKey: string): DesktopStatus {
-  let cfg: OpenClawConfig | undefined;
+export function readDesktopSessionStatus(
+  sessionKey: string,
+  cfg: OpenClawConfig,
+  entry?: SessionEntry,
+): DesktopStatus {
   try {
-    const loaded = loadSessionEntry(sessionKey);
-    cfg = loaded.cfg;
-    const entry = loaded.entry;
     const ref = resolveSessionModelRef(cfg, entry, undefined);
     const thinking =
       entry?.thinkingLevel ??

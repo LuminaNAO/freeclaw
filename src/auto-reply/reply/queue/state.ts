@@ -1,4 +1,5 @@
 import { finishStackFiles, stackFilesOf } from "../../../infra/session-stack.js";
+import { queueDepthChanges } from "../../../sessions/status-events.js";
 import { resolveGlobalMap } from "../../../shared/global-singleton.js";
 import { applyQueueRuntimeSettings } from "../../../utils/queue-helpers.js";
 import type { FollowupRun, QueueDropPolicy, QueueMode, QueueSettings } from "./types.js";
@@ -88,5 +89,8 @@ export function clearFollowupQueue(key: string): number {
   queue.lastRun = undefined;
   queue.lastEnqueuedAt = 0;
   FOLLOWUP_QUEUES.delete(cleaned);
+  if (cleared) {
+    queueDepthChanges.emit(cleaned);
+  }
   return cleared;
 }

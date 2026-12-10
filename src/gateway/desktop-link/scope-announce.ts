@@ -1,7 +1,6 @@
 import type { OpenClawConfig } from "../../config/config.js";
 import { resolveDefaultSignalAccountId } from "../../signal/accounts.js";
 import { resolveSignalInboundRoute } from "../../signal/inbound-route.js";
-import { loadSessionEntry } from "../session-utils.js";
 import type { DesktopScopeEntry, DesktopStatus } from "./protocol.js";
 import type { DesktopSharedGroup } from "./rosters.js";
 import {
@@ -38,15 +37,6 @@ export function resolveDesktopGroupSessionKey(
     groupId: group.groupId,
     senderPeerId: "",
   }).sessionKey.toLowerCase();
-}
-
-/** Default existence check: the session has an entry in its agent's session store. */
-export function desktopSessionExists(sessionKey: string): boolean {
-  try {
-    return loadSessionEntry(sessionKey).entry !== undefined;
-  } catch {
-    return false;
-  }
 }
 
 export function buildDesktopScope(params: {

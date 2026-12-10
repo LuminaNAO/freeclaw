@@ -8,6 +8,7 @@ import {
 } from "../../gateway/session-utils.fs.js";
 import { writeTextAtomic } from "../../infra/json-files.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { sessionIndexWrites } from "../../sessions/status-events.js";
 import {
   deliveryContextFromSession,
   mergeDeliveryContext,
@@ -601,6 +602,7 @@ async function writeSessionStoreAtomic(params: {
   serialized: string;
 }): Promise<void> {
   await writeTextAtomic(params.storePath, params.serialized, { mode: 0o600 });
+  sessionIndexWrites.emit(params);
   updateSessionStoreWriteCaches({
     storePath: params.storePath,
     store: params.store,
