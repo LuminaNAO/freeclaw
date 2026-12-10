@@ -24,6 +24,8 @@ export const DEFAULT_TOOL_ALLOW = [
   "sessions_spawn",
   "sessions_yield",
   "no_reply",
+  "no_action",
+  "collaborate",
   "subagents",
   "session_status",
 ] as const;

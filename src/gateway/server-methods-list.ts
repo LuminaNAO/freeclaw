@@ -115,6 +115,8 @@ const BASE_METHODS = [
   "signal.trust.markAgent",
   "signal.trust.unmarkAgent",
   "signal.trust.agents",
+  "desktop.devices.list",
+  "desktop.devices.revoke",
   "sessions.setQuiet",
   "sessions.quiet.get",
 ];

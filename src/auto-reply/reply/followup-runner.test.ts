@@ -399,6 +399,42 @@ describe("createFollowupRunner messaging tool dedupe", () => {
     expect(store[sessionKey]?.outputTokens).toBe(50);
   });
 
+  it("reports desktop `delivered` with the Signal send timestamp of the run (desktop-link §4)", async () => {
+    const { onDesktopDelivery } = await import("../../infra/desktop-delivery-events.js");
+    const events: unknown[] = [];
+    const off = onDesktopDelivery((evt) => events.push(evt));
+    let runId: string | undefined;
+    runEmbeddedPiAgentMock.mockImplementationOnce(async (args: { runId: string }) => {
+      runId = args.runId;
+      return { meta: {}, payloads: [{ text: "hello world!" }] };
+    });
+    routeReplyMock.mockResolvedValueOnce({ ok: true, messageId: "1764000000123" });
+    try {
+      const runner = createMessagingDedupeRunner(createAsyncReplySpy());
+      await runner({
+        ...createQueuedRun({
+          run: {
+            messageProvider: "signal",
+            sessionKey: "agent:main:signal:direct:uuid:placeholder",
+          },
+        }),
+        originatingChannel: "signal",
+        originatingTo: "uuid:placeholder",
+      } as FollowupRun);
+    } finally {
+      off();
+    }
+    expect(runId).toBeTruthy();
+    expect(events).toEqual([
+      {
+        runId,
+        sessionKey: "agent:main:signal:direct:uuid:placeholder",
+        channel: "signal",
+        messageTimestamp: 1764000000123,
+      },
+    ]);
+  });
+
   it("does not fall back to dispatcher when cross-channel origin routing fails", async () => {
     routeReplyMock.mockResolvedValueOnce({
       ok: false,

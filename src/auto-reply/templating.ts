@@ -124,6 +124,8 @@ export type MsgContext = {
   OwnerAllowFrom?: Array<string | number>;
   SenderName?: string;
   SenderId?: string;
+  /** Trusted Signal source device; never parsed from message text. */
+  SenderDeviceId?: number;
   SenderUsername?: string;
   SenderTag?: string;
   SenderE164?: string;

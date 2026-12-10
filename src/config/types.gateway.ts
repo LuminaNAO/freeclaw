@@ -383,6 +383,36 @@ export type GatewayToolsConfig = {
   allow?: string[];
 };
 
+/**
+ * Desktop link (docs/design/desktop-link.md §1): a separate TLS WebSocket listener that streams
+ * a paired human's own chats to FreeClaw Desktop. Off by default.
+ */
+export type GatewayDesktopLinkConfig = {
+  /** Minimum interval between status pushes for one session (default 1000 ms). */
+  statusMinMs?: number;
+  /** Default: false. When off nothing listens and nothing changes. */
+  enabled?: boolean;
+  /** Explicit IP address to bind (never 0.0.0.0 / ::), e.g. the WireGuard address. */
+  bind?: string;
+  /** TCP port of the desktop listener (separate from the main gateway port). */
+  port?: number;
+  /** TLS is required: PEM certificate and key (self-signed is fine; its SHA-256 is pinned). */
+  tls?: {
+    certFile?: string;
+    keyFile?: string;
+  };
+  /**
+   * §7: extra IP addresses an agent desk link (`desktop_desk`) may point at, besides `bind`.
+   * Addresses only, never 0.0.0.0 / ::.
+   */
+  deskHosts?: string[];
+  /**
+   * §7: the agentdesk port block (`portRange`: VNC + web pairs, inclusive). Only the web port of
+   * each pair (low + 2k + 1) is accepted in a desk link. Default: [40830, 40839] (agentdesk's default).
+   */
+  deskPorts?: [number, number];
+};
+
 export type GatewayConfig = {
   /** Single multiplexed port for Gateway WS + HTTP (default: 18789). */
   port?: number;
@@ -433,4 +463,6 @@ export type GatewayConfig = {
    * Set to 0 to disable. Default: 5.
    */
   channelHealthCheckMinutes?: number;
+  /** FreeClaw Desktop link listener (off by default). */
+  desktopLink?: GatewayDesktopLinkConfig;
 };

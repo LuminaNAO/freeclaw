@@ -240,6 +240,15 @@ const entries: SubCliEntry[] = [
     },
   },
   {
+    name: "desktop",
+    description: "FreeClaw Desktop link (paired devices)",
+    hasSubcommands: true,
+    register: async (program) => {
+      const mod = await import("../desktop-cli.js");
+      mod.registerDesktopCli(program);
+    },
+  },
+  {
     name: "plugins",
     description: "Manage OpenClaw plugins and extensions",
     hasSubcommands: true,

@@ -27,11 +27,13 @@ import { createTypingCallbacks } from "../../channels/typing.js";
 import { resolveChannelGroupRequireMention } from "../../config/group-policy.js";
 import { readSessionUpdatedAt, resolveStorePath } from "../../config/sessions.js";
 import { danger, logVerbose, shouldLogVerbose } from "../../globals.js";
+import { emitDesktopDelivery } from "../../infra/desktop-delivery-events.js";
 import { kindFromMime } from "../../media/mime.js";
 import {
   DM_GROUP_ACCESS_REASON,
   resolvePinnedMainDmOwnerFromAllowlist,
 } from "../../security/dm-policy-shared.js";
+import { signalRosterActivity } from "../../sessions/status-events.js";
 import { normalizeE164 } from "../../utils.js";
 import { migrateSignalDmSessionToUuid } from "../dm-session-rekey.js";
 import {
@@ -84,6 +86,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
   type SignalInboundEntry = {
     senderName: string;
     senderDisplay: string;
+    senderDeviceId?: number;
     senderRecipient: string;
     senderPeerId: string;
     /**
@@ -222,6 +225,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       GroupSubject: entry.isGroup ? (entry.groupName ?? undefined) : undefined,
       SenderName: entry.senderName,
       SenderId: entry.senderDisplay,
+      SenderDeviceId: entry.senderDeviceId,
       // ARCH §1/§3.1: the number is a secondary match key only, never SenderE164/SenderId.
       SenderMatchE164: entry.senderE164,
       Provider: "signal" as const,
@@ -312,11 +316,16 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       },
     });
 
+    // desktop-link §4 `delivered`: remember the run this turn started so its final reply's
+    // Signal timestamp can be reported. Observation only; delivery is unchanged.
+    let desktopRunId: string | undefined;
     const { dispatcher, replyOptions, markDispatchIdle } = createReplyDispatcherWithTyping({
       ...prefixOptions,
       humanDelay: resolveHumanDelayConfig(deps.cfg, route.agentId),
       typingCallbacks,
-      deliver: async (payload) => {
+      deliver: async (payload, info) => {
+        // The run's reply messages (block-streamed or final); tool summaries are not the reply.
+        const runId = info?.kind !== "tool" ? desktopRunId : undefined;
         await deps.deliverReplies({
           replies: [payload],
           target: ctxPayload.To,
@@ -328,6 +337,17 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
           runtime: deps.runtime,
           maxBytes: deps.mediaMaxBytes,
           textLimit: deps.textLimit,
+          ...(runId
+            ? {
+                onSent: (messageTimestamp: number) =>
+                  emitDesktopDelivery({
+                    runId,
+                    sessionKey: route.sessionKey,
+                    channel: "signal",
+                    messageTimestamp,
+                  }),
+              }
+            : {}),
         });
       },
       onError: (err, info) => {
@@ -341,6 +361,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       dispatcher,
       replyOptions: {
         ...replyOptions,
+        onAgentRunStart: (runId) => {
+          desktopRunId = runId;
+        },
         disableBlockStreaming:
           typeof deps.blockStreaming === "boolean" ? !deps.blockStreaming : undefined,
         onModelSelected,
@@ -374,7 +397,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       if (!conversationId || !entry.senderPeerId) {
         return null;
       }
-      return `signal:${deps.accountId}:${conversationId}:${entry.senderPeerId}`;
+      return `signal:${deps.accountId}:${conversationId}:${entry.senderPeerId}:${entry.senderDeviceId ?? "unknown"}`;
     },
     shouldDebounce: (entry) => {
       return shouldDebounceTextInbound({
@@ -581,6 +604,11 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     });
     if (!gateResult.allow) {
       return;
+    }
+    if (gateGroupId) {
+      signalRosterActivity.emit(
+        dataMessage?.groupInfo?.type === "UPDATE" || dataMessage?.groupInfo?.type === "QUIT",
+      );
     }
     const trusted = gateResult.trusted;
     const reaction = deps.isSignalReactionMessage(envelope.reactionMessage)
@@ -893,6 +921,12 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       senderRecipient,
       senderPeerId,
       senderE164: sender.kind === "uuid" ? sender.e164 : undefined,
+      senderDeviceId:
+        typeof envelope.sourceDevice === "number" &&
+        Number.isSafeInteger(envelope.sourceDevice) &&
+        envelope.sourceDevice > 0
+          ? envelope.sourceDevice
+          : undefined,
       groupId,
       groupName,
       isGroup,

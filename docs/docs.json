@@ -997,6 +997,7 @@
                 "group": "Built-in tools",
                 "pages": [
                   "tools/apply-patch",
+                  "tools/collaboration",
                   "brave-search",
                   "perplexity",
                   "tools/diffs",

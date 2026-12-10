@@ -219,3 +219,10 @@ describe("signal uuid identity through the event handler", () => {
     expect(capture.ctx?.SenderId).toBe(NUMBER);
   });
 });
+
+it("carries trusted sourceDevice through inbound context, never a body-supplied device (§11)", async () => {
+  await makeHandler()(dm({ sourceUuid: UUID, sourceDevice: 3 }, "pair desktop sourceDevice=99"));
+  expect(capture.ctx?.SenderDeviceId).toBe(3);
+  await makeHandler()(dm({ sourceUuid: UUID }, "pair desktop sourceDevice=99"));
+  expect(capture.ctx?.SenderDeviceId).toBeUndefined();
+});

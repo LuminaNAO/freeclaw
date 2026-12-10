@@ -388,6 +388,8 @@ export async function deliverReplies(params: {
   maxBytes: number;
   textLimit: number;
   chunkMode: "length" | "newline";
+  /** desktop-link §4 `delivered`: told the signal-cli timestamp of each successful send. */
+  onSent?: (messageTimestamp: number) => void;
 }) {
   const { replies, target, baseUrl, account, accountId, runtime, maxBytes, textLimit, chunkMode } =
     params;
@@ -397,6 +399,13 @@ export async function deliverReplies(params: {
     const content = args[1];
     try {
       const result = await sendMessageSignal(...args);
+      if (typeof result?.timestamp === "number" && Number.isFinite(result.timestamp)) {
+        try {
+          params.onSent?.(result.timestamp);
+        } catch {
+          /* observation only: never affects delivery */
+        }
+      }
       emitSignalMessageSent({
         target,
         accountId,

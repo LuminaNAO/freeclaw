@@ -8,6 +8,7 @@ import type { CanvasHostServer } from "../canvas-host/server.js";
 import { type ChannelId, listChannelPlugins } from "../channels/plugins/index.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { createDefaultDeps } from "../cli/deps.js";
+import { stopCollaborationWatches } from "../collaboration/manager.js";
 import { isRestartEnabled } from "../config/commands.js";
 import {
   CONFIG_PATH,
@@ -69,6 +70,8 @@ import { createAuthRateLimiter, type AuthRateLimiter } from "./auth-rate-limit.j
 import { startChannelHealthMonitor } from "./channel-health-monitor.js";
 import { startGatewayConfigReloader } from "./config-reload.js";
 import type { ControlUiRootState } from "./control-ui.js";
+import { setActiveDesktopLinkServer } from "./desktop-link/runtime.js";
+import { type DesktopLinkServer, startDesktopLinkServer } from "./desktop-link/server.js";
 import {
   GATEWAY_EVENT_UPDATE_AVAILABLE,
   type GatewayUpdateAvailableEventPayload,
@@ -940,6 +943,26 @@ export async function startGatewayServer(
         logTailscale,
       });
 
+  // desktop-link §1: a separate TLS listener, only when enabled (off by default).
+  let desktopLink: DesktopLinkServer | null = null;
+  if (!minimalTestGateway && cfgAtStart.gateway?.desktopLink?.enabled === true) {
+    try {
+      desktopLink = await startDesktopLinkServer({
+        config: cfgAtStart,
+        getConfig: () => loadConfig(),
+        log: {
+          info: (msg) => log.info(msg),
+          warn: (msg) => log.warn(msg),
+          // State frame trace (type, key, rev, size).
+          debug: (msg) => log.debug(msg),
+        },
+      });
+      setActiveDesktopLinkServer(desktopLink);
+    } catch (err) {
+      log.warn(`desktop link failed to start: ${String(err)}`);
+    }
+  }
+
   let browserControl: Awaited<ReturnType<typeof startBrowserControlServerIfEnabled>> = null;
   if (!minimalTestGateway) {
     ({ browserControl, pluginServices } = await startGatewaySidecars({
@@ -1113,6 +1136,12 @@ export async function startGatewayServer(
       browserAuthRateLimiter.dispose();
       channelHealthMonitor?.stop();
       clearSecretsRuntimeSnapshot();
+      // collaboration-mode §1: no watcher outlives the gateway.
+      stopCollaborationWatches();
+      if (desktopLink) {
+        setActiveDesktopLinkServer(null);
+        await desktopLink.close().catch(() => {});
+      }
       await close(opts);
     },
   };

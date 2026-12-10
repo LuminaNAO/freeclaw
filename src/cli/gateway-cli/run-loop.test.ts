@@ -425,17 +425,17 @@ describe("gateway discover routing helpers", () => {
   it("prefers resolved service host over TXT hints", () => {
     const beacon: GatewayBonjourBeacon = {
       instanceName: "Test",
-      host: "10.0.0.2",
+      host: "192.0.2.10",
       lanHost: "evil.example.com",
       tailnetDns: "evil.example.com",
     };
-    expect(pickBeaconHost(beacon)).toBe("10.0.0.2");
+    expect(pickBeaconHost(beacon)).toBe("192.0.2.10");
   });
 
   it("prefers resolved service port over TXT gatewayPort", () => {
     const beacon: GatewayBonjourBeacon = {
       instanceName: "Test",
-      host: "10.0.0.2",
+      host: "192.0.2.10",
       port: 18789,
       gatewayPort: 12345,
     };

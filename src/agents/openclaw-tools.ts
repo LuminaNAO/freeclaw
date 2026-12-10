@@ -9,11 +9,20 @@ import type { ToolFsPolicy } from "./tool-fs-policy.js";
 import { createAgentsListTool } from "./tools/agents-list-tool.js";
 import { createBrowserTool } from "./tools/browser-tool.js";
 import { createCanvasTool } from "./tools/canvas-tool.js";
+import { createCollaborateTool } from "./tools/collaborate-tool.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { createCronTool } from "./tools/cron-tool.js";
+import {
+  createDesktopCanvasTool,
+  shouldOfferDesktopCanvasTool,
+} from "./tools/desktop-canvas-tool.js";
+import { createDesktopDeskTool, shouldOfferDesktopDeskTool } from "./tools/desktop-desk-tool.js";
+import { createDesktopLogsTool, shouldOfferDesktopLogsTool } from "./tools/desktop-logs-tool.js";
+import { createDesktopPairTool, shouldOfferDesktopPairTool } from "./tools/desktop-pair-tool.js";
 import { createGatewayTool } from "./tools/gateway-tool.js";
 import { createImageTool } from "./tools/image-tool.js";
 import { createMessageTool } from "./tools/message-tool.js";
+import { createNoActionTool } from "./tools/no-action-tool.js";
 import { createNoReplyTool } from "./tools/no-reply-tool.js";
 import { createNodesTool } from "./tools/nodes-tool.js";
 import { createPdfTool } from "./tools/pdf-tool.js";
@@ -70,6 +79,7 @@ export function createOpenClawTools(
     disableMessageTool?: boolean;
     /** Trusted sender id from inbound context (not tool args). */
     requesterSenderId?: string | null;
+    requesterSignalDeviceId?: number;
     /** Whether the requesting sender is an owner. */
     senderIsOwner?: boolean;
     /** Ephemeral session UUID — regenerated on /new and /reset. */
@@ -87,6 +97,11 @@ export function createOpenClawTools(
      * no-reply-tool §5: set only when the run is offered the `no_reply` tool; invoked when the model calls it.
      */
     onNoReply?: (reason: string | undefined) => void;
+    /**
+     * collaboration-mode §1: `no_action` is offered whenever this is set (every agent run); invoked
+     * when the model calls it. Ends the run like `no_reply`.
+     */
+    onNoAction?: () => void;
   } & SpawnedToolContext,
 ): AnyAgentTool[] {
   const workspaceDir = resolveWorkspaceRoot(options?.workspaceDir);
@@ -144,6 +159,47 @@ export function createOpenClawTools(
         requesterSenderId: options?.requesterSenderId ?? undefined,
         workspaceDir,
       });
+  // desktop-link §2: `desktop_pair` is offered in a Signal DM only, when the link is enabled.
+  const desktopPairOptions = {
+    config: options?.config,
+    agentSessionKey: options?.agentSessionKey,
+    agentChannel: options?.agentChannel,
+    agentAccountId: options?.agentAccountId,
+    agentGroupId: options?.agentGroupId,
+    requesterSenderId: options?.requesterSenderId,
+    requesterSignalDeviceId: options?.requesterSignalDeviceId,
+  };
+  const desktopPairTool = shouldOfferDesktopPairTool(desktopPairOptions)
+    ? createDesktopPairTool(desktopPairOptions)
+    : null;
+  // desktop-link §6: `desktop_canvas` is offered in Signal DM and group sessions when the link
+  // is enabled; it refuses at run time unless a FreeClaw Desktop is connected for the chat.
+  const desktopCanvasOptions = {
+    config: options?.config,
+    agentSessionKey: options?.agentSessionKey,
+    workspaceDir,
+    // Sandboxed: the sandbox root is the only readable root (no host media directory).
+    sandboxRoot: options?.sandboxRoot,
+  };
+  const desktopCanvasTool = shouldOfferDesktopCanvasTool(desktopCanvasOptions)
+    ? createDesktopCanvasTool(desktopCanvasOptions)
+    : null;
+  // desktop-link §7: `desktop_desk` is offered where `desktop_canvas` is, and refuses the same way.
+  const desktopDeskOptions = {
+    config: options?.config,
+    agentSessionKey: options?.agentSessionKey,
+  };
+  const desktopDeskTool = shouldOfferDesktopDeskTool(desktopDeskOptions)
+    ? createDesktopDeskTool(desktopDeskOptions)
+    : null;
+  // desktop-link §13: `desktop_logs` is offered where `desktop_canvas` is, and refuses the same way.
+  const desktopLogsOptions = {
+    config: options?.config,
+    agentSessionKey: options?.agentSessionKey,
+  };
+  const desktopLogsTool = shouldOfferDesktopLogsTool(desktopLogsOptions)
+    ? createDesktopLogsTool(desktopLogsOptions)
+    : null;
   const tools: AnyAgentTool[] = [
     createBrowserTool({
       sandboxBridgeUrl: options?.sandboxBrowserBridgeUrl,
@@ -202,6 +258,18 @@ export function createOpenClawTools(
       onYield: options?.onYield,
     }),
     ...(options?.onNoReply ? [createNoReplyTool({ onNoReply: options.onNoReply })] : []),
+    ...(options?.onNoAction ? [createNoActionTool({ onNoAction: options.onNoAction })] : []),
+    // collaboration-mode §1: `collaborate` in any channel session (needs a session to watch for).
+    ...(options?.agentSessionKey?.trim()
+      ? [
+          createCollaborateTool({
+            agentSessionKey: options.agentSessionKey,
+            runId: options.runId,
+            // A file source is confined like the other file tools: the sandbox root when sandboxed.
+            workspaceDir: options.sandboxRoot ?? workspaceDir,
+          }),
+        ]
+      : []),
     createSessionsSpawnTool({
       agentSessionKey: options?.agentSessionKey,
       agentChannel: options?.agentChannel,
@@ -224,6 +292,10 @@ export function createOpenClawTools(
       sandboxed: options?.sandboxed,
       senderIsOwner: options?.senderIsOwner,
     }),
+    ...(desktopPairTool ? [desktopPairTool] : []),
+    ...(desktopCanvasTool ? [desktopCanvasTool] : []),
+    ...(desktopDeskTool ? [desktopDeskTool] : []),
+    ...(desktopLogsTool ? [desktopLogsTool] : []),
     ...(webSearchTool ? [webSearchTool] : []),
     ...(webFetchTool ? [webFetchTool] : []),
     ...(imageTool ? [imageTool] : []),

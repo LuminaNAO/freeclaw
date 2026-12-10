@@ -104,6 +104,24 @@ export const FIELD_HELP: Record<string, string> = {
     "Explicit gateway-level tool denylist to block risky tools even if lower-level policies allow them. Use deny rules for emergency response and defense-in-depth hardening.",
   "gateway.channelHealthCheckMinutes":
     "Interval in minutes for automatic channel health probing and status updates. Use lower intervals for faster detection, or higher intervals to reduce periodic probe noise.",
+  "gateway.desktopLink":
+    "FreeClaw Desktop link: a separate TLS-only WebSocket listener (/desktop) that streams a paired human's own chats to their desktop app. Default: off; when off nothing listens.",
+  "gateway.desktopLink.enabled":
+    "Enables the desktop link listener. Default: false. Keep off unless a paired FreeClaw Desktop needs it.",
+  "gateway.desktopLink.bind":
+    "Explicit IP address for the desktop listener, for example the WireGuard address. 0.0.0.0 and :: are refused; use a private interface address.",
+  "gateway.desktopLink.port":
+    "TCP port for the desktop listener. Use a port separate from the main gateway port, which stays on loopback.",
+  "gateway.desktopLink.tls":
+    "TLS key pair for the desktop listener (required). A self-signed pair is fine; its SHA-256 fingerprint is pinned in the pairing block.",
+  "gateway.desktopLink.tls.certFile":
+    "PEM certificate path for the desktop listener. Keep it stable: a new certificate changes the pinned fingerprint and devices must pair again.",
+  "gateway.desktopLink.tls.keyFile":
+    "PEM private key path for the desktop listener. Keep this file permission-restricted (0600).",
+  "gateway.desktopLink.deskHosts":
+    "Extra IP addresses an agent desk link (desktop_desk) may point at, besides the desktop link bind address. Addresses only; 0.0.0.0 and :: are refused.",
+  "gateway.desktopLink.deskPorts":
+    "The agentdesk port block [low, high] (VNC + web pairs). A desk link must use the web port of a pair (low + 2k + 1). Default: [40830, 40839].",
   "gateway.tailscale":
     "Tailscale integration settings for Serve/Funnel exposure and lifecycle handling on gateway start/exit. Keep off unless your deployment intentionally relies on Tailscale ingress.",
   "gateway.tailscale.mode":
@@ -1499,6 +1517,8 @@ export const FIELD_HELP: Record<string, string> = {
     "Absolute unix socket path for the signal-cli daemon. Defaults to $XDG_RUNTIME_DIR/openclaw-signal/<accountId>.sock (or <stateDir>/signal-sockets). Set with autoStart=false to attach to an external socket daemon.",
   "channels.signal.socketGroup":
     "Optional group (name or gid) granted access to the Signal socket (directory 0710, socket 0660). The gateway user must be a member. Leave unset for owner-only access.",
+  "channels.signal.linkPreviews":
+    "Send a link preview card with outgoing Signal messages that contain an http(s) URL (default: true). The gateway fetches the first URL's page head itself (5 s, 2 MB, no cookies, public addresses only); any failure sends the message without a card.",
   "channels.signal.account":
     "Signal account identifier (phone/number handle) used to bind this channel config to a specific Signal identity. Keep this aligned with your linked device/session state.",
   "channels.imessage.configWrites":

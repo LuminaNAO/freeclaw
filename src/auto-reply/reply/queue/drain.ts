@@ -1,5 +1,6 @@
 import { finishStackFiles, isGatewayDraining, stackFilesOf } from "../../../infra/session-stack.js";
 import { defaultRuntime } from "../../../runtime.js";
+import { queueDepthChanges } from "../../../sessions/status-events.js";
 import { resolveGlobalMap } from "../../../shared/global-singleton.js";
 import {
   buildCollectPrompt,
@@ -117,6 +118,9 @@ export function scheduleFollowupDrain(
             items: queue.items,
             run: runFollowup,
           });
+          if (collectDrainResult === "drained") {
+            queueDepthChanges.emit(key);
+          }
           if (collectDrainResult === "empty") {
             break;
           }
@@ -148,6 +152,7 @@ export function scheduleFollowupDrain(
             }),
           );
           queue.items.splice(0, items.length);
+          queueDepthChanges.emit(key);
           if (summary) {
             clearQueueSummaryState(queue);
           }
@@ -177,6 +182,7 @@ export function scheduleFollowupDrain(
           ) {
             break;
           }
+          queueDepthChanges.emit(key);
           clearQueueSummaryState(queue);
           continue;
         }
@@ -184,6 +190,7 @@ export function scheduleFollowupDrain(
         if (!(await drainNextQueueItem(queue.items, runFollowup))) {
           break;
         }
+        queueDepthChanges.emit(key);
       }
     } catch (err) {
       queue.lastEnqueuedAt = Date.now();

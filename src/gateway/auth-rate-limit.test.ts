@@ -51,9 +51,9 @@ describe("auth rate limiter", () => {
 
   it("blocks the IP once maxAttempts is reached", () => {
     createLimiter({ lockoutMs: 10_000 });
-    limiter.recordFailure("10.0.0.2");
-    limiter.recordFailure("10.0.0.2");
-    const result = limiter.check("10.0.0.2");
+    limiter.recordFailure("192.0.2.10");
+    limiter.recordFailure("192.0.2.10");
+    const result = limiter.check("192.0.2.10");
     expect(result.allowed).toBe(false);
     expect(result.remaining).toBe(0);
     expect(result.retryAfterMs).toBeGreaterThan(0);
@@ -177,25 +177,25 @@ describe("auth rate limiter", () => {
 
   it("clears tracking state when reset is called", () => {
     createLimiter();
-    limiter.recordFailure("10.0.0.20");
-    limiter.recordFailure("10.0.0.20");
-    expect(limiter.check("10.0.0.20").allowed).toBe(false);
+    limiter.recordFailure("192.0.2.100");
+    limiter.recordFailure("192.0.2.100");
+    expect(limiter.check("192.0.2.100").allowed).toBe(false);
 
-    limiter.reset("10.0.0.20");
-    expect(limiter.check("10.0.0.20").allowed).toBe(true);
-    expect(limiter.check("10.0.0.20").remaining).toBe(2);
+    limiter.reset("192.0.2.100");
+    expect(limiter.check("192.0.2.100").allowed).toBe(true);
+    expect(limiter.check("192.0.2.100").remaining).toBe(2);
   });
 
   it("reset only clears the requested scope for an IP", () => {
     limiter = createAuthRateLimiter({ maxAttempts: 1, windowMs: 60_000, lockoutMs: 60_000 });
-    limiter.recordFailure("10.0.0.21", AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET);
-    limiter.recordFailure("10.0.0.21", AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN);
-    expect(limiter.check("10.0.0.21", AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET).allowed).toBe(false);
-    expect(limiter.check("10.0.0.21", AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN).allowed).toBe(false);
+    limiter.recordFailure("192.0.2.101", AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET);
+    limiter.recordFailure("192.0.2.101", AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN);
+    expect(limiter.check("192.0.2.101", AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET).allowed).toBe(false);
+    expect(limiter.check("192.0.2.101", AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN).allowed).toBe(false);
 
-    limiter.reset("10.0.0.21", AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET);
-    expect(limiter.check("10.0.0.21", AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET).allowed).toBe(true);
-    expect(limiter.check("10.0.0.21", AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN).allowed).toBe(false);
+    limiter.reset("192.0.2.101", AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET);
+    expect(limiter.check("192.0.2.101", AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET).allowed).toBe(true);
+    expect(limiter.check("192.0.2.101", AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN).allowed).toBe(false);
   });
 
   // ---------- prune ----------

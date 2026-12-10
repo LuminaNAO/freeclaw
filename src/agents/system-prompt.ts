@@ -333,6 +333,18 @@ export function buildAgentSystemPrompt(params: {
     session_status:
       "Show a /status-equivalent status card (usage + time + Reasoning/Verbose/Elevated); use for model-use questions (📊 session_status); optional per-session model override",
     image: "Analyze an image with the configured image model",
+    no_action:
+      "Nothing needs doing right now: ends the turn with no message (call it alone, e.g. when a [collaboration] change needs no response)",
+    collaborate:
+      "Collaboration mode: watch a desk or workspace file the person is working on with you; you are woken with their changes (on/off/status)",
+    desktop_pair:
+      "Pair the sender's FreeClaw Desktop (Signal DM only); the tool sends the pairing message itself, so just say the desktop is pairing",
+    desktop_canvas:
+      "Show a file, markdown or a table on this chat's FreeClaw Desktop canvas (only when a desktop is connected)",
+    desktop_desk:
+      "Show (after `agentdesk open`, with its https web viewer link; the certificate fingerprint is found for you) or close (after `agentdesk close`) your agent desk on this chat's FreeClaw Desktop",
+    desktop_logs:
+      "Pull this chat's FreeClaw Desktop client log (optional since/until/tail/session/level) into a media file to diagnose the app",
   };
 
   const toolOrder = [

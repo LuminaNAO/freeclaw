@@ -76,7 +76,7 @@ describe("cli program (nodes basics)", () => {
             {
               nodeId: "n2",
               displayName: "Two",
-              remoteIp: "10.0.0.2",
+              remoteIp: "192.0.2.10",
               lastConnectedAtMs: now - 1_000,
             },
           ],

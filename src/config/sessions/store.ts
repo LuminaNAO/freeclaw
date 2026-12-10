@@ -8,6 +8,8 @@ import {
 } from "../../gateway/session-utils.fs.js";
 import { writeTextAtomic } from "../../infra/json-files.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { sessionIndexWrites } from "../../sessions/status-events.js";
+import { resolveProcessScopedMap } from "../../shared/process-scoped-map.js";
 import {
   deliveryContextFromSession,
   mergeDeliveryContext,
@@ -337,12 +339,21 @@ function updateSessionStoreWriteCaches(params: {
   });
 }
 
+/**
+ * Keys a writer had in view when it built `store` (loaded under the lock).
+ * Removing any of them is an explicit delete; entries on disk outside this
+ * set were never seen by the writer and must not be dropped wholesale.
+ */
+type SessionStoreBaseKeys = ReadonlySet<string> | undefined;
+
 async function saveSessionStoreUnlocked(
   storePath: string,
   store: Record<string, SessionEntry>,
   opts?: SaveSessionStoreOptions,
+  baseKeys?: SessionStoreBaseKeys,
 ): Promise<void> {
   normalizeSessionStore(store);
+  const keysBeforeMaintenance = new Set(Object.keys(store));
 
   if (!opts?.skipMaintenance) {
     // Resolve maintenance config once (avoids repeated loadConfig() calls).
@@ -456,8 +467,17 @@ async function saveSessionStoreUnlocked(
 
   await fs.promises.mkdir(path.dirname(storePath), { recursive: true });
   const json = JSON.stringify(store, null, 2);
-  if (getSerializedSessionStore(storePath) === json) {
+  // Skip an unchanged write only while the file is really there: a cache that
+  // outlived the file (rename, external delete) must never stand in for it.
+  if (getSerializedSessionStore(storePath) === json && getFileStatSnapshot(storePath)) {
     updateSessionStoreWriteCaches({ storePath, store, serialized: json });
+    return;
+  }
+  const explicit = new Set<string>(baseKeys ?? []);
+  for (const key of keysBeforeMaintenance) {
+    explicit.add(key);
+  }
+  if (refuseDrasticShrink({ storePath, store, json, explicitlySeen: explicit })) {
     return;
   }
 
@@ -526,8 +546,9 @@ export async function updateSessionStore<T>(
   return await withSessionStoreLock(storePath, async () => {
     // Always re-read inside the lock to avoid clobbering concurrent writers.
     const store = loadSessionStore(storePath, { skipCache: true });
+    const baseKeys = new Set(Object.keys(store));
     const result = await mutator(store);
-    await saveSessionStoreUnlocked(storePath, store, opts);
+    await saveSessionStoreUnlocked(storePath, store, opts, baseKeys);
     return result;
   });
 }
@@ -551,7 +572,81 @@ type SessionStoreLockQueue = {
   pending: SessionStoreLockTask[];
 };
 
-const LOCK_QUEUES = new Map<string, SessionStoreLockQueue>();
+// One queue per index file for the whole process: two bundle copies of this
+// module, or two spellings of the same path, must still serialize.
+const LOCK_QUEUES = resolveProcessScopedMap<SessionStoreLockQueue>(
+  Symbol.for("openclaw.sessionStoreLockQueues"),
+);
+
+/** Same file, same key: absolute path with the directory's symlinks resolved. */
+export function canonicalSessionStorePath(storePath: string): string {
+  const abs = path.resolve(storePath);
+  try {
+    return path.join(fs.realpathSync.native(path.dirname(abs)), path.basename(abs));
+  } catch {
+    return abs;
+  }
+}
+
+/** Never let a refused save pass silently, and never log keys or contents. */
+function refuseDrasticShrink(params: {
+  storePath: string;
+  store: Record<string, SessionEntry>;
+  json: string;
+  explicitlySeen: ReadonlySet<string>;
+}): boolean {
+  const verdict = checkSessionStoreShrink(params);
+  if (!verdict.refuse) {
+    return false;
+  }
+  log.error(
+    `REFUSED session index save: it would replace ${verdict.diskCount} entries with ` +
+      `${verdict.nextCount}, dropping ${verdict.unexplained} the writer never saw ` +
+      `(not an explicit delete). The index on disk is kept: ${params.storePath}`,
+  );
+  return true;
+}
+
+export function checkSessionStoreShrink(params: {
+  storePath: string;
+  store: Record<string, SessionEntry>;
+  json: string;
+  explicitlySeen: ReadonlySet<string>;
+}): { refuse: boolean; diskCount: number; nextCount: number; unexplained: number } {
+  const nextCount = Object.keys(params.store).length;
+  const keep = { refuse: false, diskCount: 0, nextCount, unexplained: 0 };
+  const stat = getFileStatSnapshot(params.storePath);
+  if (!stat || stat.sizeBytes <= 2) {
+    return keep;
+  }
+  // Cheap gate: only parse the index on disk when the save shrinks it a lot.
+  if (nextCount > 0 && Buffer.byteLength(params.json) * 2 >= stat.sizeBytes) {
+    return keep;
+  }
+  let disk: unknown;
+  try {
+    disk = JSON.parse(fs.readFileSync(params.storePath, "utf-8"));
+  } catch {
+    return keep;
+  }
+  if (!isSessionStoreRecord(disk)) {
+    return keep;
+  }
+  const diskKeys = Object.keys(disk);
+  let unexplained = 0;
+  for (const key of diskKeys) {
+    if (!(key in params.store) && !params.explicitlySeen.has(key)) {
+      unexplained += 1;
+    }
+  }
+  const drastic = nextCount === 0 || nextCount * 2 < diskKeys.length;
+  return {
+    refuse: unexplained > 0 && drastic,
+    diskCount: diskKeys.length,
+    nextCount,
+    unexplained,
+  };
+}
 
 function getErrorCode(error: unknown): string | null {
   if (!error || typeof error !== "object" || !("code" in error)) {
@@ -601,6 +696,7 @@ async function writeSessionStoreAtomic(params: {
   serialized: string;
 }): Promise<void> {
   await writeTextAtomic(params.storePath, params.serialized, { mode: 0o600 });
+  sessionIndexWrites.emit(params);
   updateSessionStoreWriteCaches({
     storePath: params.storePath,
     store: params.store,
@@ -614,13 +710,17 @@ async function persistResolvedSessionEntry(params: {
   resolved: ReturnType<typeof resolveSessionStoreEntry>;
   next: SessionEntry;
 }): Promise<SessionEntry> {
+  const baseKeys = new Set(Object.keys(params.store));
   params.store[params.resolved.normalizedKey] = params.next;
   for (const legacyKey of params.resolved.legacyKeys) {
     delete params.store[legacyKey];
   }
-  await saveSessionStoreUnlocked(params.storePath, params.store, {
-    activeSessionKey: params.resolved.normalizedKey,
-  });
+  await saveSessionStoreUnlocked(
+    params.storePath,
+    params.store,
+    { activeSessionKey: params.resolved.normalizedKey },
+    baseKeys,
+  );
   return params.next;
 }
 
@@ -666,6 +766,8 @@ async function drainSessionStoreLockQueue(storePath: string): Promise<void> {
           sessionFile: storePath,
           timeoutMs: remainingTimeoutMs,
           staleMs: task.staleMs,
+          // Exclusion, not re-entry: another queue for the same file waits.
+          allowReentrant: false,
         });
         result = await task.fn();
       } catch (err) {
@@ -708,7 +810,8 @@ async function withSessionStoreLock<T>(
   void opts.pollIntervalMs;
 
   const hasTimeout = timeoutMs > 0 && Number.isFinite(timeoutMs);
-  const queue = getOrCreateLockQueue(storePath);
+  const queueKey = canonicalSessionStorePath(storePath);
+  const queue = getOrCreateLockQueue(queueKey);
 
   const promise = new Promise<T>((resolve, reject) => {
     const task: SessionStoreLockTask = {
@@ -720,7 +823,7 @@ async function withSessionStoreLock<T>(
     };
 
     queue.pending.push(task);
-    void drainSessionStoreLockQueue(storePath);
+    void drainSessionStoreLockQueue(queueKey);
   });
 
   return await promise;

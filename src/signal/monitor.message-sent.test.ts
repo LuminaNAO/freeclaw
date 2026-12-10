@@ -196,3 +196,33 @@ describe("Signal reply path fires message_sent (model-badge ARCH §2c.14)", () =
     });
   });
 });
+
+describe("deliverReplies reports the Signal send timestamps (desktop-link §4 delivered)", () => {
+  it("onSent gets one timestamp per successful send, in order; delivery is unchanged", async () => {
+    let ts = 1_764_000_000_000;
+    sendMock.mockImplementation(async () => {
+      ts += 1;
+      return { messageId: String(ts), timestamp: ts };
+    });
+    const seen: number[] = [];
+    await expect(
+      deliverReplies({
+        replies: [{ text: "a".repeat(30) }, { text: "b" }],
+        target: TARGET,
+        baseUrl: "http://127.0.0.1:1",
+        accountId: "default",
+        sessionKey: SESSION,
+        runtime: { log: () => {}, error: () => {}, exit: () => {} } as never,
+        maxBytes: 1024,
+        textLimit: 20,
+        chunkMode: "length",
+        onSent: (t) => {
+          seen.push(t);
+          throw new Error("observer exploded");
+        },
+      }),
+    ).resolves.toBeUndefined();
+    expect(sendMock).toHaveBeenCalledTimes(3);
+    expect(seen).toEqual([1_764_000_000_001, 1_764_000_000_002, 1_764_000_000_003]);
+  });
+});
