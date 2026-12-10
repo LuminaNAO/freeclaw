@@ -159,6 +159,7 @@ export function isExplicitBoundAddress(address: AddressInfo | string | null): bo
 }
 
 type ConnState =
+  | { phase: "closed" | "authenticating" }
   | { phase: "new" }
   | { phase: "challenged"; deviceId: string; nonce: string }
   | { phase: "ready"; sub: DesktopSubscriber; sessionToken: string };
@@ -466,6 +467,7 @@ export async function startDesktopLinkServer(
     const refuse = (socket: WebSocket, code: string, message: string, closeCode = 4400) => {
       closeReason = code;
       connectionLog(`${state.phase === "ready" ? "message" : "auth"} refused reason=${code}`);
+      cleanup();
       fail(socket, code, message, closeCode);
     };
     let state: ConnState = { phase: "new" };
@@ -483,6 +485,7 @@ export async function startDesktopLinkServer(
         forgetScope(state.sub);
         sessionTokens.delete(tokenKey(state.sessionToken));
       }
+      state = { phase: "closed" };
     };
     ws.on("close", (code) => {
       connectionLog(`disconnect reason=${closeReason ?? `close-${code}`}`);
@@ -493,7 +496,13 @@ export async function startDesktopLinkServer(
       cleanup();
     });
 
+    const live = () => state.phase !== "closed" && ws.readyState === ws.OPEN;
     const becomeReady = (device: { deviceId: string; signalId: string }) => {
+      for (const previous of hub.subscribers()) {
+        if (previous.deviceId === device.deviceId) {
+          previous.close(4409, "connection replaced");
+        }
+      }
       logDevice = device.deviceId.slice(0, 12);
       connectionLog("connect identified; auth ok");
       const sub: DesktopSubscriber = {
@@ -502,6 +511,7 @@ export async function startDesktopLinkServer(
         subscription: null,
         send: (msg) => send(ws, msg),
         close: (code, reason) => {
+          cleanup();
           closeReason = reason;
           ws.close(code, reason);
         },
@@ -556,6 +566,9 @@ export async function startDesktopLinkServer(
         return;
       }
       await rosters.refreshIfStale();
+      if (!live()) {
+        return;
+      }
       if (
         !sessionKey ||
         !parseDesktopSessionTarget(sessionKey) ||
@@ -591,12 +604,16 @@ export async function startDesktopLinkServer(
           logDevice = desktopDeviceIdFromKey(deviceKey).slice(0, 12);
         }
         connectionLog("connect identified");
+        state = { phase: "authenticating" };
         const res = await store.claimPairToken({
           token: msg.token,
           deviceKey: msg.deviceKey,
           deviceName: msg.deviceName,
           signalDeviceId: msg.signalDeviceId,
         });
+        if (!live()) {
+          return;
+        }
         if (!res.ok) {
           refuse(ws, res.reason, "pairing refused", 4401);
           return;
@@ -628,7 +645,11 @@ export async function startDesktopLinkServer(
       }
       if (state.phase === "challenged" && type === "prove") {
         const { deviceId, nonce } = state;
+        state = { phase: "authenticating" };
         const device = await store.getDevice(deviceId);
+        if (!live()) {
+          return;
+        }
         if (
           !device ||
           !verifyDesktopSignature(device.deviceKey, desktopChallengePayload(nonce), msg.signature)
@@ -652,6 +673,9 @@ export async function startDesktopLinkServer(
         // A new subscribe replaces the last one: no roster-change resend of the old one.
         forgetScope(sub);
         await rosters.refreshIfStale();
+        if (!live()) {
+          return;
+        }
         const announce = (
           mode: DesktopSubscribedMessage["mode"],
           sessions: string[],
@@ -701,6 +725,9 @@ export async function startDesktopLinkServer(
         const refuse = (code: string, message: string) =>
           send(ws, { type: "upload-refused", sessionKey: rawKey || null, code, message });
         await rosters.refreshIfStale();
+        if (!live()) {
+          return;
+        }
         if (!rawKey || !parseDesktopSessionTarget(rawKey) || !hub.isAllowed(sub, rawKey)) {
           refuse("out-of-scope", "that chat is not one this device may see");
           return;
@@ -748,6 +775,9 @@ export async function startDesktopLinkServer(
     };
 
     ws.on("message", (data, isBinary) => {
+      if (!live()) {
+        return;
+      }
       if (isBinary) {
         refuse(ws, "binary", "plain JSON text messages only");
         return;
