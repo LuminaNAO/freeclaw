@@ -1,11 +1,14 @@
 import { Type } from "@sinclair/typebox";
-import { loadConfig } from "../../config/config.js";
+import { loadConfig, type OpenClawConfig } from "../../config/config.js";
+import { loadSessionStore, resolveStorePath } from "../../config/sessions.js";
 import { normalizeCronJobCreate, normalizeCronJobPatch } from "../../cron/normalize.js";
 import type { CronDelivery, CronMessageChannel } from "../../cron/types.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
+import { resolveSignalGroupTargetFromSessionKey } from "../../signal/group-target.js";
 import { isRecord, truncateUtf16Safe } from "../../utils.js";
+import { deliveryContextFromSession } from "../../utils/delivery-context.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { optionalStringEnum, stringEnum } from "../schema/typebox.js";
 import { type AnyAgentTool, jsonResult, readStringParam } from "./common.js";
@@ -57,6 +60,8 @@ type GatewayToolCaller = typeof callGatewayTool;
 
 type CronToolDeps = {
   callGatewayTool?: GatewayToolCaller;
+  /** Tests: stands in for the Signal daemon's listGroups. */
+  listSignalGroups?: () => Promise<unknown>;
 };
 
 type ChatMessage = {
@@ -154,7 +159,9 @@ function stripThreadSuffixFromSessionKey(sessionKey: string): string {
   return parent ? parent : sessionKey;
 }
 
-function inferDeliveryFromSessionKey(agentSessionKey?: string): CronDelivery | null {
+type KeyInferredDelivery = CronDelivery & { caseFoldedGroupId?: string };
+
+function inferDeliveryFromSessionKey(agentSessionKey?: string): KeyInferredDelivery | null {
   const rawSessionKey = agentSessionKey?.trim();
   if (!rawSessionKey) {
     return null;
@@ -204,7 +211,64 @@ function inferDeliveryFromSessionKey(agentSessionKey?: string): CronDelivery | n
   if (channel) {
     delivery.channel = channel;
   }
+  if (channel === "signal" && parts[markerIndex] === "group") {
+    // Session keys are lowercased; Signal group ids are case-sensitive. Mark the id so the
+    // caller resolves it instead of delivering to the folded id.
+    return { ...delivery, caseFoldedGroupId: peerId };
+  }
   return delivery;
+}
+
+/**
+ * Turn a Signal group id read from the session key into a deliverable `group:<id>` target:
+ * the session's recorded delivery target when it names that group, else the daemon's group
+ * matched ignoring case. Refuses (throws) rather than guess.
+ */
+async function resolveInferredSignalGroupDelivery(params: {
+  cfg: OpenClawConfig;
+  agentSessionKey: string;
+  delivery: KeyInferredDelivery;
+  listGroupsFn?: () => Promise<unknown>;
+}): Promise<CronDelivery> {
+  const { caseFoldedGroupId, ...delivery } = params.delivery;
+  if (!caseFoldedGroupId) {
+    return delivery;
+  }
+  let deliveryTo: string | undefined;
+  let accountId: string | undefined;
+  try {
+    const agentId = resolveSessionAgentId({
+      sessionKey: params.agentSessionKey,
+      config: params.cfg,
+    });
+    const store = loadSessionStore(resolveStorePath(params.cfg.session?.store, { agentId }));
+    const key = stripThreadSuffixFromSessionKey(params.agentSessionKey.trim());
+    const entry = store[key] ?? store[key.toLowerCase()];
+    const context = deliveryContextFromSession(entry);
+    if (context?.channel === "signal") {
+      deliveryTo = context.to;
+      accountId = context.accountId;
+    }
+  } catch {
+    // No session store: fall back to the daemon's group list.
+  }
+  const resolved = await resolveSignalGroupTargetFromSessionKey({
+    cfg: params.cfg,
+    keyGroupId: caseFoldedGroupId,
+    accountId,
+    deliveryTo,
+    listGroupsFn: params.listGroupsFn,
+  });
+  if (!resolved.ok) {
+    throw new Error(
+      `cannot infer the Signal group for this session (${resolved.error}); set delivery.to to the group explicitly`,
+    );
+  }
+  return {
+    ...delivery,
+    to: resolved.to,
+    ...(accountId && !delivery.accountId ? { accountId } : {}),
+  };
 }
 
 export function createCronTool(opts?: CronToolOptions, deps?: CronToolDeps): AnyAgentTool {
@@ -397,7 +461,16 @@ Use jobId as the canonical identifier; id is accepted for compatibility. Use con
               (mode === "" || mode === "announce") &&
               !hasTarget;
             if (shouldInfer) {
-              const inferred = inferDeliveryFromSessionKey(opts.agentSessionKey);
+              const keyInferred = inferDeliveryFromSessionKey(opts.agentSessionKey);
+              const inferred =
+                keyInferred && opts.agentSessionKey
+                  ? await resolveInferredSignalGroupDelivery({
+                      cfg: loadConfig(),
+                      agentSessionKey: opts.agentSessionKey,
+                      delivery: keyInferred,
+                      listGroupsFn: deps?.listSignalGroups,
+                    })
+                  : keyInferred;
               if (inferred) {
                 (job as { delivery?: unknown }).delivery = {
                   ...delivery,
