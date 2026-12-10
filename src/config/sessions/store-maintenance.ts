@@ -129,15 +129,20 @@ function resolveHighWaterBytes(
  */
 export function resolveMaintenanceConfig(): ResolvedSessionMaintenanceConfig {
   let maintenance: SessionMaintenanceConfig | undefined;
+  let defaultMode: SessionMaintenanceMode = DEFAULT_SESSION_MAINTENANCE_MODE;
   try {
-    maintenance = loadConfig().session?.maintenance;
+    const cfg = loadConfig();
+    maintenance = cfg.session?.maintenance;
+    if (cfg.gateway?.desktopLink?.enabled) {
+      defaultMode = "enforce";
+    }
   } catch {
     // Config may not be available (e.g. in tests). Use defaults.
   }
   const pruneAfterMs = resolvePruneAfterMs(maintenance);
   const maxDiskBytes = resolveMaxDiskBytes(maintenance);
   return {
-    mode: maintenance?.mode ?? DEFAULT_SESSION_MAINTENANCE_MODE,
+    mode: maintenance?.mode ?? defaultMode,
     pruneAfterMs,
     maxEntries: maintenance?.maxEntries ?? DEFAULT_SESSION_MAX_ENTRIES,
     rotateBytes: resolveRotateBytes(maintenance),
