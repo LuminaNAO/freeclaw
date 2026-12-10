@@ -20,7 +20,6 @@ const pluginSdkSubpaths = [
   "whatsapp",
   "line",
   "msteams",
-  "acpx",
   "bluebubbles",
   "copilot-proxy",
   "device-pair",

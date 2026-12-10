@@ -52,7 +52,6 @@ const pluginSdkEntrypoints = [
   "whatsapp",
   "line",
   "msteams",
-  "acpx",
   "bluebubbles",
   "copilot-proxy",
   "device-pair",
