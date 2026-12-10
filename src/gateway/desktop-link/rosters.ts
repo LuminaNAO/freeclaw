@@ -49,6 +49,8 @@ type RosterData = {
   index: Map<string, Set<string>>;
   /** signalId -> groups shared with the agent's own account (§10), in listing order. */
   shared: Map<string, DesktopSharedGroup[]>;
+  /** Every listed group the account is a member of (lowercased ids). */
+  known: Set<string>;
 };
 
 function splitList(list: unknown): {
@@ -91,6 +93,7 @@ function splitList(list: unknown): {
 function buildRosterData(groupLists: unknown[]): RosterData {
   const index = new Map<string, Set<string>>();
   const shared = new Map<string, DesktopSharedGroup[]>();
+  const known = new Set<string>();
   const sharedSeen = new Map<string, Set<string>>();
   for (const raw of groupLists) {
     const list = splitList(raw);
@@ -103,6 +106,7 @@ function buildRosterData(groupLists: unknown[]): RosterData {
       }
       const rawId = group.id.trim();
       const groupId = rawId.toLowerCase();
+      known.add(groupId);
       const members = Array.isArray(group.members) ? (group.members as RawMember[]) : [];
       const ids = new Set<string>();
       for (const member of members) {
@@ -133,7 +137,7 @@ function buildRosterData(groupLists: unknown[]): RosterData {
       }
     }
   }
-  return { index, shared };
+  return { index, shared, known };
 }
 
 /** signalId -> lowercased group ids. Groups the account is no longer a member of are skipped. */
@@ -153,6 +157,11 @@ export type DesktopRosterCache = GroupRosterLookup & {
    * fresh roster is available (fail closed, like `groupsFor`).
    */
   sharedGroupsFor: (signalId: string) => readonly DesktopSharedGroup[] | null;
+  /**
+   * Whether a fresh roster lists this group at all. False for a group created or joined after
+   * the last load, and for every group while the roster is stale: a refresh can only help then.
+   */
+  knowsGroup: (groupId: string) => boolean;
 };
 
 /**
@@ -209,6 +218,12 @@ export function createDesktopRosterCache(params: {
         return null;
       }
       return data.shared.get(signalId) ?? [];
+    },
+    knowsGroup(groupId: string) {
+      if (!data || now() - loadedAtMs >= windowMs) {
+        return false;
+      }
+      return data.known.has(groupId.trim().toLowerCase());
     },
     refresh,
     async refreshIfStale() {

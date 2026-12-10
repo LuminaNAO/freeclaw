@@ -939,7 +939,12 @@ export async function startGatewayServer(
       desktopLink = await startDesktopLinkServer({
         config: cfgAtStart,
         getConfig: () => loadConfig(),
-        log: { info: (msg) => log.info(msg), warn: (msg) => log.warn(msg) },
+        log: {
+          info: (msg) => log.info(msg),
+          warn: (msg) => log.warn(msg),
+          // State frame trace (type, key, rev, size).
+          debug: (msg) => log.debug(msg),
+        },
       });
       setActiveDesktopLinkServer(desktopLink);
     } catch (err) {

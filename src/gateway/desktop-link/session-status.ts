@@ -7,7 +7,7 @@ import { resolveFreshSessionTotalTokens } from "../../config/sessions/types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { resolveSessionContextWindowSummary } from "../../sessions/context-limit-summary.js";
 import { resolveSessionModelRef } from "../session-utils.js";
-import type { DesktopStatus } from "./protocol.js";
+import type { DesktopStoredStatus } from "./protocol.js";
 
 /**
  * collaboration-mode §2: the configured alias whose target equals `provider/model` (first match in
@@ -36,12 +36,12 @@ export function resolveDesktopModelAlias(
   return null;
 }
 
-/** §4 `status` for one session, read from the session store (read-only). */
+/** §4 `status` for one session, read from the session store (read-only; no working state). */
 export function readDesktopSessionStatus(
   sessionKey: string,
   cfg: OpenClawConfig,
   entry?: SessionEntry,
-): DesktopStatus {
+): DesktopStoredStatus {
   try {
     const ref = resolveSessionModelRef(cfg, entry, undefined);
     const thinking =

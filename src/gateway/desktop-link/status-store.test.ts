@@ -62,7 +62,7 @@ it("foreign index and transcript commits notify only the changed session; status
         scope: keys.map((sessionKey) => ({
           sessionKey,
           kind: "group",
-          status: status(sessionKey),
+          status: { ...status(sessionKey), runInProgress: false },
         })),
       },
       true,

@@ -8,6 +8,7 @@ import type {
   DesktopServerMessage,
   DesktopSubscribedMessage,
   DesktopStatus,
+  DesktopStoredStatus,
   DesktopToolMessage,
 } from "./protocol.js";
 import { redactDesktopValue } from "./redact.js";
@@ -37,11 +38,20 @@ type RunState = {
 
 export type DesktopLinkHubDeps = {
   rosters: GroupRosterLookup;
-  readStatus: (sessionKey: string) => DesktopStatus;
+  /** The stored status; the hub adds the working state. */
+  readStatus: (sessionKey: string) => DesktopStoredStatus;
   /** Redaction patterns (logging.redactPatterns); default patterns when undefined. */
   redactPatterns?: () => string[] | undefined;
   now?: () => number;
   statusMinMs?: number;
+  /** Debug trace of every state frame sent (type, key, rev, size); never the payload. */
+  debug?: (line: string) => void;
+  /**
+   * A status change for a chat no subscribed device may see right now while devices are
+   * subscribed (a group the cached roster does not list, or a stale roster). The server may
+   * refresh the roster and call `statusChanged` again.
+   */
+  audienceMiss?: (sessionKey: string) => void;
 };
 
 const MAX_TRACKED_RUNS = 2048;
@@ -54,6 +64,9 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
   const now = deps.now ?? (() => Date.now());
   const subscribers = new Set<DesktopSubscriber>();
   const runs = new Map<string, RunState>();
+  // Working state: the runs in progress per session (normalized key). Tracked with nobody
+  // connected too, so a device that subscribes mid-run sees the chat as working.
+  const working = new Map<string, Set<string>>();
   const excludedRuns = new Set<string>();
   const frames = new Map<DesktopSubscriber, ReturnType<typeof createStateFrames>>();
   const slots = new Map<string, { at: number; timer?: NodeJS.Timeout }>();
@@ -63,7 +76,7 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
     string,
     { beforeUsed: number | null; beforeCount: number; used: number; count: number }
   >();
-  const readStatus = (sessionKey: string): DesktopStatus => {
+  const readStoredStatus = (sessionKey: string): DesktopStoredStatus => {
     const status = deps.readStatus(sessionKey);
     const key = normalizeKey(sessionKey);
     const compacted = compactedStatus.get(key);
@@ -78,6 +91,30 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
       return status;
     }
     return { ...status, contextUsed: compacted.used, compactions: compacted.count };
+  };
+  const readStatus = (sessionKey: string): DesktopStatus => ({
+    ...readStoredStatus(sessionKey),
+    runInProgress: (working.get(normalizeKey(sessionKey))?.size ?? 0) > 0,
+  });
+  /** Returns true when the session's working state changed. */
+  const markWorking = (runId: string, sessionKey: string, on: boolean): boolean => {
+    const key = normalizeKey(sessionKey);
+    const runsOfKey = working.get(key);
+    if (on) {
+      if (runsOfKey?.has(runId)) {
+        return false;
+      }
+      const next = runsOfKey ?? new Set<string>();
+      next.add(runId);
+      working.set(key, next);
+      return !runsOfKey?.size;
+    }
+    if (!runsOfKey?.size) {
+      return false;
+    }
+    // A run of this chat ended: any older run still marked open was cut off (as the app does).
+    working.delete(key);
+    return true;
   };
   // Raw tool values handed over right before their (sanitized) agent event; consumed by it.
   const pendingRaw = new Map<string, unknown>();
@@ -150,6 +187,13 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
   const sendStatus = (sessionKey: string) => {
     const key = normalizeKey(sessionKey);
     if (!hasAudience(key)) {
+      if (subscribers.size > 0) {
+        try {
+          deps.audienceMiss?.(key);
+        } catch {
+          /* a roster hint never breaks status delivery */
+        }
+      }
       return;
     }
     const slot = slots.get(key) ?? { at: -Infinity };
@@ -205,7 +249,11 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
     if (runs.size >= MAX_TRACKED_RUNS) {
       const oldest = runs.keys().next().value;
       if (oldest !== undefined) {
+        const evicted = runs.get(oldest);
         runs.delete(oldest);
+        if (evicted) {
+          working.get(normalizeKey(evicted.sessionKey))?.delete(oldest);
+        }
       }
     }
     const state: RunState = { sessionKey, toolStarts: new Map() };
@@ -273,6 +321,8 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
     if (evt.stream === "lifecycle") {
       const phase = data.phase;
       if (phase === "start" || phase === "end" || phase === "error") {
+        // Working state first, so the status read below already carries it.
+        const changed = markWorking(evt.runId, sessionKey, phase === "start");
         if (hasAudience(sessionKey)) {
           const status = readStatus(sessionKey);
           fanOut(sessionKey, {
@@ -283,6 +333,8 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
             model: status.model,
             thinking: status.thinking,
           });
+        }
+        if (changed || hasAudience(sessionKey)) {
           sendStatus(sessionKey);
         }
         if (phase !== "start") {
@@ -290,6 +342,14 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
         }
       }
       return;
+    }
+    // Streamed text and tool calls re-assert the working state (a device that connected
+    // mid-run, or a start that was missed).
+    if (
+      (evt.stream === "assistant" || evt.stream === "tool") &&
+      markWorking(evt.runId, sessionKey, true)
+    ) {
+      sendStatus(sessionKey);
     }
     if (evt.stream === "assistant") {
       if (typeof data.text !== "string" || !hasAudience(sessionKey)) {
@@ -430,8 +490,32 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
     },
     add(sub: DesktopSubscriber) {
       subscribers.add(sub);
-      frames.set(sub, createStateFrames(sub.send));
+      const device = sub.deviceId.slice(0, 12);
+      frames.set(
+        sub,
+        createStateFrames((frame) => {
+          if (deps.debug) {
+            const key = "sessionKey" in frame && frame.sessionKey ? frame.sessionKey : "-";
+            const rev = "rev" in frame ? frame.rev : "-";
+            const size = Buffer.byteLength(JSON.stringify(frame), "utf8");
+            deps.debug(
+              `desktop link: sent type=${frame.type} key=${key} rev=${rev} size=${size} device=${device}`,
+            );
+          }
+          sub.send(frame);
+        }),
+      );
       return () => remove(sub);
+    },
+    /** The newest live connection of a device (one per device; a new one replaces the old). */
+    subscriberFor(deviceId: string): DesktopSubscriber | undefined {
+      let found: DesktopSubscriber | undefined;
+      for (const sub of subscribers) {
+        if (sub.deviceId === deviceId) {
+          found = sub;
+        }
+      }
+      return found;
     },
     remove,
     subscribers: () => [...subscribers],
@@ -473,6 +557,8 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
     statusChanged: sendStatus,
     /** Test/inspection: runs currently tracked. */
     trackedRuns: () => runs.size,
+    /** Whether a run of `sessionKey` is in progress (the status `runInProgress`). */
+    isWorking: (sessionKey: string) => (working.get(normalizeKey(sessionKey))?.size ?? 0) > 0,
   };
 }
 

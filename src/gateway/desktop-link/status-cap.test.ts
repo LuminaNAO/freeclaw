@@ -19,6 +19,7 @@ it("8 sessions x 20 switches: newest wins, at most once per second, no idle read
         compactions: 0,
         queueDepth: 0,
         collaboration: { on: false, source: null, since: null },
+        runInProgress: false,
       }),
     );
     const hub = createDesktopLinkHub({

@@ -34,7 +34,7 @@ import {
   desktopChallengePayload,
   DESKTOP_PROTOCOL_VERSION,
   type DesktopScopeEntry,
-  type DesktopStatus,
+  type DesktopStoredStatus,
   type DesktopServerMessage,
   type DesktopSubscribedMessage,
 } from "./protocol.js";
@@ -103,6 +103,11 @@ export type DesktopLinkServer = {
    * (`checkDeskUrl`). Returns the number of devices reached.
    */
   publishDesk: (params: PublishDeskParams) => Promise<{ devices: number }>;
+  /**
+   * The devices that may see `sessionKey` (the §3 scope of any connected, subscribed device),
+   * after refreshing a stale roster or one that does not list the chat's group yet.
+   */
+  audienceFor: (sessionKey: string) => Promise<string[]>;
   close: () => Promise<void>;
 };
 
@@ -131,8 +136,8 @@ export type StartDesktopLinkParams = {
   /** Injectable roster source (tests); defaults to signal-cli listGroups on enabled accounts. */
   listGroups?: () => Promise<unknown[]>;
   rosterWindowMs?: number;
-  readStatus?: (key: string) => DesktopStatus;
-  log?: { info: (msg: string) => void; warn: (msg: string) => void };
+  readStatus?: (key: string) => DesktopStoredStatus;
+  log?: { info: (msg: string) => void; warn: (msg: string) => void; debug?: (msg: string) => void };
   now?: () => number;
   /** Injectable blob store (tests); defaults to `<state>/desktop/blobs`. */
   blobs?: DesktopBlobStore;
@@ -219,9 +224,13 @@ export async function startDesktopLinkServer(
   const sessionExists =
     params.sessionExists ?? ((key: string) => statusStore?.exists(key) ?? false);
   const scopeResendMinMs = params.scopeResendMinMs ?? SCOPE_RESEND_MIN_MS;
+  // Set below, once the scope state exists.
+  let audienceMiss: (key: string) => void = () => {};
   const hub = createDesktopLinkHub({
     rosters,
     readStatus,
+    debug: log?.debug,
+    audienceMiss: (key) => audienceMiss(key),
     statusMinMs: params.config.gateway?.desktopLink?.statusMinMs,
     redactPatterns: () => getConfig().logging?.redactPatterns,
     now: params.now,
@@ -331,6 +340,69 @@ export async function startDesktopLinkServer(
     }
   };
   onRosterRefresh = checkAllScopes;
+
+  /**
+   * A chat that is (now) in a device's scope but missing from what that device was last told:
+   * announce it at once, not after the minute's roster-resend cap, so the status that follows
+   * lands on a chat the app already lists (§12 rev rules: the scope delta, then the status).
+   */
+  const announceChat = (key: string) => {
+    for (const state of scopeStates.values()) {
+      if (!hub.isAllowed(state.sub, key)) {
+        continue;
+      }
+      const scope = scopeFor(state.sub.signalId, false);
+      if (
+        !scope.some((entry) => entry.sessionKey === key) ||
+        desktopScopeFingerprint(scope) === state.fingerprint
+      ) {
+        continue;
+      }
+      if (state.timer) {
+        clearTimeout(state.timer);
+        state.timer = null;
+      }
+      sendSubscribed(state, scopeFor(state.sub.signalId), "new-chat");
+    }
+  };
+
+  /**
+   * §3 rosters are cached and fail closed. A group created or joined after the last load, or any
+   * group once the cache is stale, has no audience; one refresh (per group, at most every 10 s,
+   * deduplicated by the cache) settles whether a connected device may see it.
+   */
+  const rosterMissAt = new Map<string, number>();
+  const ROSTER_MISS_REFRESH_MS = 10_000;
+  const refreshForChat = async (key: string): Promise<boolean> => {
+    const target = parseDesktopSessionTarget(key);
+    if (target?.kind !== "group" || rosters.knowsGroup(target.groupId)) {
+      return false;
+    }
+    const last = rosterMissAt.get(target.groupId) ?? -Infinity;
+    if (now() - last < ROSTER_MISS_REFRESH_MS) {
+      return false;
+    }
+    if (rosterMissAt.size >= 1024) {
+      rosterMissAt.clear();
+    }
+    rosterMissAt.set(target.groupId, now());
+    await rosters.refresh();
+    return true;
+  };
+  audienceMiss = (key) => {
+    void refreshForChat(key).then((refreshed) => {
+      if (refreshed && accepting) {
+        announceChat(key);
+        hub.statusChanged(key);
+      }
+    });
+  };
+  /** Before an agent tool looks for the audience of a chat (canvas, desk, logs). */
+  const ensureAudienceFresh = async (key: string) => {
+    await rosters.refreshIfStale();
+    await refreshForChat(key);
+  };
+
   // §6: a connection's session token, valid while that connection is open and authenticated.
   // Keyed by sha256 of the token so a lookup never compares secrets directly.
   const sessionTokens = new Map<string, { deviceId: string }>();
@@ -534,7 +606,8 @@ export async function startDesktopLinkServer(
       clearTimeout(authTimer);
       hub.add(sub);
       // §6 uploads: only an authenticated device may send frames larger than 64 kB (up to one
-      // max upload). ws has no per-socket option, so raise this socket's receiver limit.
+      // max upload; a §13 log chunk of 256 KiB fits well inside the default). ws has no
+      // per-socket option, so raise this socket's receiver limit.
       setReceiverMaxPayload(ws, uploadFrameLimit);
       void rosters.refreshIfStale();
       return { sub, sessionToken };
@@ -892,7 +965,7 @@ export async function startDesktopLinkServer(
       if (!parseDesktopSessionTarget(sessionKey)) {
         return { devices: 0 };
       }
-      await rosters.refreshIfStale();
+      await ensureAudienceFresh(sessionKey);
       const deviceIds = hub.audienceDevices(sessionKey, { entireScope: true });
       if (deviceIds.length === 0) {
         return { devices: 0 };
@@ -920,7 +993,7 @@ export async function startDesktopLinkServer(
       if (!parseDesktopSessionTarget(sessionKey)) {
         return { devices: 0 };
       }
-      await rosters.refreshIfStale();
+      await ensureAudienceFresh(sessionKey);
       const deviceIds = hub.audienceDevices(sessionKey);
       if (deviceIds.length === 0) {
         return { devices: 0 };
@@ -939,6 +1012,14 @@ export async function startDesktopLinkServer(
           deviceIds,
         ),
       };
+    },
+    async audienceFor(rawKey: string) {
+      const sessionKey = rawKey.trim().toLowerCase();
+      if (!parseDesktopSessionTarget(sessionKey)) {
+        return [];
+      }
+      await ensureAudienceFresh(sessionKey);
+      return hub.audienceDevices(sessionKey, { entireScope: true });
     },
     async close() {
       accepting = false;

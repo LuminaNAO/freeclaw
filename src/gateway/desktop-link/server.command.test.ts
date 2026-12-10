@@ -86,6 +86,7 @@ function statusFor(sessionKey: string): DesktopStatus {
     compactions: 0,
     queueDepth: 0,
     collaboration: { on: false, source: null, since: null },
+    runInProgress: false,
   };
 }
 

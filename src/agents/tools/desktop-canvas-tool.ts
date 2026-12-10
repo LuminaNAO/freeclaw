@@ -176,8 +176,9 @@ export function createDesktopCanvasTool(opts: DesktopCanvasToolOptions): AnyAgen
       if (!server) {
         return false;
       }
-      await server.rosters.refreshIfStale();
-      return server.hub.audienceDevices(sessionKey, { entireScope: true }).length > 0;
+      // Every chat in a connected device's scope, including a group the roster cache does
+      // not list yet (its session started after the device connected).
+      return (await server.audienceFor(sessionKey)).length > 0;
     });
 
   return {

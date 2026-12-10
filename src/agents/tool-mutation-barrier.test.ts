@@ -40,6 +40,7 @@ beforeEach(() => {
   published = [];
   setActiveDesktopLinkServer({
     hub: { audienceDevices: () => ["device-1"] },
+    audienceFor: async () => ["device-1"],
     publishCanvas: async (p: PublishCanvasParams) => {
       published.push(p);
       return { devices: 1 };

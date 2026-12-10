@@ -66,7 +66,15 @@ export type DesktopStatus = {
   queueDepth: number;
   /** collaboration-mode §1: the session's collaboration watch (the app shows a chip when on). */
   collaboration: DesktopCollaborationStatus;
+  /**
+   * Working state (same name and meaning as the §8 command status): true from a run's start
+   * until its end or error, re-asserted by its streamed text and tool calls.
+   */
+  runInProgress: boolean;
 };
+
+/** What the session store knows; the hub adds the working state (`runInProgress`). */
+export type DesktopStoredStatus = Omit<DesktopStatus, "runInProgress">;
 
 export type DesktopCollaborationStatus = {
   on: boolean;

@@ -153,6 +153,7 @@ function statusFor(sessionKey: string): DesktopStatus {
     compactions: 0,
     queueDepth,
     collaboration: readCollaborationStatus(sessionKey),
+    runInProgress: false,
   };
 }
 
@@ -607,12 +608,15 @@ describe("desktop link listener (desktop-link §5)", () => {
       ["Hello", "Hello"],
       ["Hello world", " world"],
     ]);
+    // The run start is the first status change: working, with the queue depth set before it.
     expect(c.ofType("status")[0]).toEqual({
       type: "status",
       sessionKey: A_DM,
       rev: 2,
       queueDepth: 1,
+      runInProgress: true,
     });
+    await c.waitFor((m) => m.type === "status" && m.runInProgress === false);
     const tools = c.ofType("tool");
     expect(tools.map((m) => m.phase)).toEqual(["start", "update", "result"]);
     const [start_, update, result] = tools;
@@ -632,18 +636,21 @@ describe("desktop link listener (desktop-link §5)", () => {
     expect((start_.args as { command: string }).command).toBe("cat .env");
   });
 
-  it("unchanged lifecycle events do not duplicate the initial status", async () => {
+  it("a run sends only its working state; nothing else of the initial status repeats", async () => {
     await start();
     const { c } = await pairDevice(A);
     await subscribe(c, [A_DM]);
     expect(c.ofType("subscribed")[0]).toMatchObject({ rev: 1, full: true });
     emitRun("run-s", A_DM);
     await c.waitFor((m) => m.type === "run" && m.phase === "end");
-    const before = c.ofType("status").length;
-    expect(before).toBe(0);
+    await c.waitFor((m) => m.type === "status" && m.runInProgress === false);
     await settle();
-    // Nothing changed: no extra status.
-    expect(c.ofType("status")).toHaveLength(before);
+    // Working, then idle: two sparse deltas that carry nothing but the working state.
+    expect(c.ofType("status").map(({ rev: _rev, ...rest }) => rest)).toEqual([
+      { type: "status", sessionKey: A_DM, runInProgress: true },
+      { type: "status", sessionKey: A_DM, runInProgress: false },
+    ]);
+    const before = c.ofType("status").length;
     queueDepth = 2;
     server!.hub.statusChanged(A_DM);
     const changed = await c.waitFor((m) => m.type === "status" && m.queueDepth === 2);
