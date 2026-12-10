@@ -10,7 +10,12 @@ import {
 } from "../agents/model-catalog.js";
 import { createSessionStatusTool } from "../agents/tools/session-status-tool.js";
 import { createModelSelectionState } from "../auto-reply/reply/model-selection.js";
-import type { ConfigFileSnapshot, OpenClawConfig } from "../config/config.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+  type ConfigFileSnapshot,
+  type OpenClawConfig,
+} from "../config/config.js";
 import { clearSessionStoreCacheForTest, loadSessionStore } from "../config/sessions/store.js";
 import { startGatewayConfigReloader } from "./config-reload.js";
 
@@ -25,6 +30,7 @@ vi.mock("../infra/provider-usage.js", () => ({
 
 const dirs: string[] = [];
 afterEach(() => {
+  clearRuntimeConfigSnapshot();
   resetModelCatalogCacheForTest();
   clearSessionStoreCacheForTest();
   vi.restoreAllMocks();
@@ -59,13 +65,25 @@ it("a hot-reloaded provider is accepted by session_status and its override survi
   );
   const cfg: OpenClawConfig = {
     gateway: { reload: { mode: "hot", debounceMs: 0 } },
-    agents: { defaults: { workspace: dir, model: { primary: "provider-a/one" } } },
+    agents: {
+      defaults: {
+        workspace: dir,
+        model: { primary: "provider-a/one" },
+        models: { "provider-a/one": {} },
+      },
+    },
     session: { store: storePath },
   };
   await loadModelCatalog({ config: cfg });
   expect(discoveries).toBe(1);
   const next: OpenClawConfig = {
     ...cfg,
+    agents: {
+      defaults: {
+        ...cfg.agents?.defaults,
+        models: { "provider-a/one": {}, "provider-b/two": { alias: "second" } },
+      },
+    },
     models: {
       providers: {
         "provider-b": {
@@ -86,6 +104,9 @@ it("a hot-reloaded provider is accepted by session_status and its override survi
       },
     },
   };
+  setRuntimeConfigSnapshot(cfg);
+  const tool = createSessionStatusTool({ agentSessionKey: sessionKey, config: cfg });
+  let snapshot = next;
   const handlers = new Map<string, () => void>();
   const watcher = {
     on(event: string, handler: () => void) {
@@ -95,11 +116,23 @@ it("a hot-reloaded provider is accepted by session_status and its override survi
     close: vi.fn(async () => {}),
   };
   vi.spyOn(chokidar, "watch").mockReturnValue(watcher as never);
-  const onHotReload = vi.fn(async () => {});
+  const onHotReload = vi.fn(async (_plan: unknown, current: OpenClawConfig) => {
+    if (current === next) {
+      // The old snapshot is still active: this discovery proves explicit invalidation,
+      // independently of the catalog key changing after activation.
+      expect(await loadModelCatalog({ config: cfg })).toContainEqual({
+        provider: "provider-b",
+        id: "two",
+        name: "Two",
+      });
+    }
+    setRuntimeConfigSnapshot(current);
+  });
   const onRestart = vi.fn();
   const reloader = startGatewayConfigReloader({
     initialConfig: cfg,
-    readSnapshot: async () => ({ exists: true, valid: true, config: next }) as ConfigFileSnapshot,
+    readSnapshot: async () =>
+      ({ exists: true, valid: true, config: snapshot }) as ConfigFileSnapshot,
     onHotReload,
     onRestart,
     watchPath: path.join(dir, "config.json"),
@@ -110,41 +143,50 @@ it("a hot-reloaded provider is accepted by session_status and its override survi
     handlers.get("change")!();
     await vi.waitFor(() => expect(onHotReload).toHaveBeenCalledOnce());
     expect(onRestart).not.toHaveBeenCalled();
-    // Even the old config has no cached catalog now: exercises explicit reload invalidation,
-    // rather than only the config-key safeguard in loadModelCatalog.
-    expect(await loadModelCatalog({ config: cfg })).toContainEqual({
-      provider: "provider-b",
-      id: "two",
-      name: "Two",
-    });
     expect(discoveries).toBe(2);
-    const tool = createSessionStatusTool({ agentSessionKey: sessionKey, config: next });
-    await tool.execute("switch", { model: "provider-b/two" });
+    await tool.execute("switch", { model: "second" });
     const store = loadSessionStore(storePath, { skipCache: true });
     expect(store[sessionKey]).toMatchObject({
       providerOverride: "provider-b",
       modelOverride: "two",
     });
-    const state = await createModelSelectionState({
-      cfg: next,
-      agentCfg: next.agents?.defaults,
-      agentId: "main",
-      sessionEntry: store[sessionKey],
-      sessionStore: store,
-      sessionKey,
-      storePath,
-      defaultProvider: "provider-a",
-      defaultModel: "one",
-      provider: "provider-a",
-      model: "one",
-      hasModelDirective: false,
-    });
-    expect(state).toMatchObject({
+    const select = (turnConfig: OpenClawConfig) =>
+      createModelSelectionState({
+        cfg: turnConfig,
+        agentCfg: turnConfig.agents?.defaults,
+        agentId: "main",
+        sessionEntry: store[sessionKey],
+        sessionStore: store,
+        sessionKey,
+        storePath,
+        defaultProvider: "provider-a",
+        defaultModel: "one",
+        provider: "provider-a",
+        model: "one",
+        hasModelDirective: false,
+      });
+    expect(await select(cfg)).toMatchObject({
       provider: "provider-b",
       model: "two",
       resetModelOverride: false,
     });
-    expect(store[sessionKey].modelOverride).toBe("two");
+    expect(loadSessionStore(storePath, { skipCache: true })[sessionKey].modelOverride).toBe("two");
+
+    // Discovery still lists the model and the caller still holds the pre-removal config.
+    snapshot = cfg;
+    handlers.get("change")!();
+    await vi.waitFor(() => expect(onHotReload).toHaveBeenCalledTimes(2));
+    await expect(tool.execute("removed", { model: "provider-b/two" })).rejects.toThrow(
+      "is not allowed",
+    );
+    expect(await select(next)).toMatchObject({
+      provider: "provider-a",
+      model: "one",
+      resetModelOverride: true,
+    });
+    const saved = loadSessionStore(storePath, { skipCache: true })[sessionKey];
+    expect(saved.modelOverride).toBeUndefined();
+    expect(saved.providerOverride).toBeUndefined();
   } finally {
     await reloader.stop();
   }
