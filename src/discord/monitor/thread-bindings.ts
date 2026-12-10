@@ -32,15 +32,16 @@ export {
   autoBindSpawnedDiscordSubagent,
   listThreadBindingsBySessionKey,
   listThreadBindingsForAccount,
-  reconcileAcpThreadBindingsOnStartup,
+  removeLegacyThreadBindingsOnStartup,
   setThreadBindingIdleTimeoutBySessionKey,
   setThreadBindingMaxAgeBySessionKey,
   unbindThreadBindingsBySessionKey,
 } from "./thread-bindings.lifecycle.js";
 
-export type { AcpThreadBindingReconciliationResult } from "./thread-bindings.lifecycle.js";
+export type { LegacyThreadBindingReconciliationResult } from "./thread-bindings.lifecycle.js";
 
 export {
+  // oxlint-disable-next-line no-underscore-dangle
   __testing,
   createNoopThreadBindingManager,
   createThreadBindingManager,

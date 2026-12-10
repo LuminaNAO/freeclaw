@@ -1,4 +1,3 @@
-import { resolveConfiguredAcpRoute } from "../acp/persistent-bindings.route.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { logVerbose } from "../globals.js";
 import { getSessionBindingService } from "../infra/outbound/session-binding-service.js";
@@ -26,8 +25,6 @@ export function resolveTelegramConversationRoute(params: {
   topicAgentId?: string | null;
 }): {
   route: ReturnType<typeof resolveAgentRoute>;
-  configuredBinding: ReturnType<typeof resolveConfiguredAcpRoute>["configuredBinding"];
-  configuredBindingSessionKey: string;
 } {
   const peerId = params.isGroup
     ? buildTelegramGroupPeerId(params.chatId, params.resolvedThreadId)
@@ -87,18 +84,6 @@ export function resolveTelegramConversationRoute(params: {
     );
   }
 
-  const configuredRoute = resolveConfiguredAcpRoute({
-    cfg: params.cfg,
-    route,
-    channel: "telegram",
-    accountId: params.accountId,
-    conversationId: peerId,
-    parentConversationId: params.isGroup ? String(params.chatId) : undefined,
-  });
-  let configuredBinding = configuredRoute.configuredBinding;
-  let configuredBindingSessionKey = configuredRoute.boundSessionKey ?? "";
-  route = configuredRoute.route;
-
   const threadBindingConversationId =
     params.replyThreadId != null
       ? `${params.chatId}:topic:${params.replyThreadId}`
@@ -123,8 +108,6 @@ export function resolveTelegramConversationRoute(params: {
         }),
         matchedBy: "binding.channel",
       };
-      configuredBinding = null;
-      configuredBindingSessionKey = "";
       getSessionBindingService().touch(threadBinding.bindingId);
       logVerbose(
         `telegram: routed via bound conversation ${threadBindingConversationId} -> ${boundSessionKey}`,
@@ -132,9 +115,5 @@ export function resolveTelegramConversationRoute(params: {
     }
   }
 
-  return {
-    route,
-    configuredBinding,
-    configuredBindingSessionKey,
-  };
+  return { route };
 }

@@ -53,7 +53,6 @@ export function resolveDiscordBoundConversationRoute(params: {
   conversationId: string;
   parentConversationId?: string | null;
   boundSessionKey?: string | null;
-  configuredRoute?: { route: ResolvedAgentRoute } | null;
   matchedBy?: ResolvedAgentRoute["matchedBy"];
 }): ResolvedAgentRoute {
   const route = resolveDiscordConversationRoute({
@@ -72,7 +71,6 @@ export function resolveDiscordBoundConversationRoute(params: {
   return resolveDiscordEffectiveRoute({
     route,
     boundSessionKey: params.boundSessionKey,
-    configuredRoute: params.configuredRoute,
     matchedBy: params.matchedBy,
   });
 }
@@ -80,12 +78,11 @@ export function resolveDiscordBoundConversationRoute(params: {
 export function resolveDiscordEffectiveRoute(params: {
   route: ResolvedAgentRoute;
   boundSessionKey?: string | null;
-  configuredRoute?: { route: ResolvedAgentRoute } | null;
   matchedBy?: ResolvedAgentRoute["matchedBy"];
 }): ResolvedAgentRoute {
   const boundSessionKey = params.boundSessionKey?.trim();
   if (!boundSessionKey) {
-    return params.configuredRoute?.route ?? params.route;
+    return params.route;
   }
   return {
     ...params.route,

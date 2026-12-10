@@ -1,9 +1,9 @@
 export const SUBAGENT_TARGET_KIND_SUBAGENT = "subagent" as const;
-export const SUBAGENT_TARGET_KIND_ACP = "acp" as const;
+export const SUBAGENT_TARGET_KIND_SESSION = "session" as const;
 
 export type SubagentLifecycleTargetKind =
   | typeof SUBAGENT_TARGET_KIND_SUBAGENT
-  | typeof SUBAGENT_TARGET_KIND_ACP;
+  | typeof SUBAGENT_TARGET_KIND_SESSION;
 
 export const SUBAGENT_ENDED_REASON_COMPLETE = "subagent-complete" as const;
 export const SUBAGENT_ENDED_REASON_ERROR = "subagent-error" as const;

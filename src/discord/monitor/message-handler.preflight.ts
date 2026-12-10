@@ -1,8 +1,4 @@
 import { ChannelType, MessageType, type User } from "@buape/carbon";
-import {
-  ensureConfiguredAcpRouteReady,
-  resolveConfiguredAcpRoute,
-} from "../../acp/persistent-bindings.route.js";
 import { hasControlCommand } from "../../auto-reply/command-detection.js";
 import { shouldHandleTextCommands } from "../../auto-reply/commands-registry.js";
 import {
@@ -361,21 +357,6 @@ export async function preflightDiscordMessage(
       conversationId: messageChannelId,
       parentConversationId: earlyThreadParentId,
     }) ?? undefined;
-  const configuredRoute =
-    threadBinding == null
-      ? resolveConfiguredAcpRoute({
-          cfg: freshCfg,
-          route,
-          channel: "discord",
-          accountId: params.accountId,
-          conversationId: messageChannelId,
-          parentConversationId: earlyThreadParentId,
-        })
-      : null;
-  const configuredBinding = configuredRoute?.configuredBinding ?? null;
-  if (!threadBinding && configuredBinding) {
-    threadBinding = configuredBinding.record;
-  }
   if (
     shouldIgnoreBoundThreadWebhookMessage({
       accountId: params.accountId,
@@ -391,7 +372,6 @@ export async function preflightDiscordMessage(
   const effectiveRoute = resolveDiscordEffectiveRoute({
     route,
     boundSessionKey,
-    configuredRoute,
     matchedBy: "binding.channel",
   });
   const boundAgentId = boundSessionKey ? effectiveRoute.agentId : undefined;
@@ -783,19 +763,6 @@ export async function preflightDiscordMessage(
     logVerbose(`discord: drop message ${message.id} (empty content)`);
     return null;
   }
-  if (configuredBinding) {
-    const ensured = await ensureConfiguredAcpRouteReady({
-      cfg: freshCfg,
-      configuredBinding,
-    });
-    if (!ensured.ok) {
-      logVerbose(
-        `discord: configured ACP binding unavailable for channel ${configuredBinding.spec.conversationId}: ${ensured.error}`,
-      );
-      return null;
-    }
-  }
-
   logDebug(
     `[discord-preflight] success: route=${effectiveRoute.agentId} sessionKey=${effectiveRoute.sessionKey}`,
   );

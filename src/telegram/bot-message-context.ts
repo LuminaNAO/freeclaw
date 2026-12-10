@@ -1,4 +1,3 @@
-import { ensureConfiguredAcpRouteReady } from "../acp/persistent-bindings.route.js";
 import { resolveAckReaction } from "../agents/identity.js";
 import { shouldAckReaction as shouldAckReactionGate } from "../channels/ack-reactions.js";
 import { logInboundDrop } from "../channels/logging.js";
@@ -81,7 +80,7 @@ export const buildTelegramMessageContext = async ({
       : dmPolicy;
   // Fresh config for bindings lookup; other routing inputs are payload-derived.
   const freshCfg = loadConfig();
-  let { route, configuredBinding, configuredBindingSessionKey } = resolveTelegramConversationRoute({
+  let { route } = resolveTelegramConversationRoute({
     cfg: freshCfg,
     accountId: account.accountId,
     chatId,
@@ -198,32 +197,6 @@ export const buildTelegramMessageContext = async ({
   ) {
     return null;
   }
-  const ensureConfiguredBindingReady = async (): Promise<boolean> => {
-    if (!configuredBinding) {
-      return true;
-    }
-    const ensured = await ensureConfiguredAcpRouteReady({
-      cfg: freshCfg,
-      configuredBinding,
-    });
-    if (ensured.ok) {
-      logVerbose(
-        `telegram: using configured ACP binding for ${configuredBinding.spec.conversationId} -> ${configuredBindingSessionKey}`,
-      );
-      return true;
-    }
-    logVerbose(
-      `telegram: configured ACP binding unavailable for ${configuredBinding.spec.conversationId}: ${ensured.error}`,
-    );
-    logInboundDrop({
-      log: logVerbose,
-      channel: "telegram",
-      reason: "configured ACP binding unavailable",
-      target: configuredBinding.spec.conversationId,
-    });
-    return false;
-  };
-
   const baseSessionKey = isNamedAccountFallback
     ? buildAgentSessionKey({
         agentId: route.agentId,
@@ -298,10 +271,6 @@ export const buildTelegramMessageContext = async ({
     logger,
   });
   if (!bodyResult) {
-    return null;
-  }
-
-  if (!(await ensureConfiguredBindingReady())) {
     return null;
   }
 

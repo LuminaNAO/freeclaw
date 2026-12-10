@@ -103,10 +103,11 @@ export function normalizeTargetKind(
   raw: unknown,
   targetSessionKey: string,
 ): ThreadBindingTargetKind {
-  if (raw === "subagent" || raw === "acp") {
+  // Records written before the external coding-agent runtime was removed may say "acp".
+  if (raw === "subagent" || raw === "session") {
     return raw;
   }
-  return targetSessionKey.includes(":subagent:") ? "subagent" : "acp";
+  return targetSessionKey.includes(":subagent:") ? "subagent" : "session";
 }
 
 export function normalizeThreadId(raw: unknown): string | undefined {

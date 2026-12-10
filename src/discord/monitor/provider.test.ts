@@ -1,6 +1,5 @@
 import { EventEmitter } from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { AcpRuntimeError } from "../../acp/runtime/errors.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { RuntimeEnv } from "../../runtime.js";
 
@@ -35,9 +34,8 @@ const {
   createDiscordMessageHandlerMock,
   createNoopThreadBindingManagerMock,
   createThreadBindingManagerMock,
-  reconcileAcpThreadBindingsOnStartupMock,
+  removeLegacyThreadBindingsOnStartupMock,
   createdBindingManagers,
-  getAcpSessionStatusMock,
   getPluginCommandSpecsMock,
   listNativeCommandSpecsForConfigMock,
   listSkillCommandsForAgentsMock,
@@ -80,17 +78,12 @@ const {
       createdBindingManagers.push(manager);
       return manager;
     }),
-    reconcileAcpThreadBindingsOnStartupMock: vi.fn(() => ({
+    removeLegacyThreadBindingsOnStartupMock: vi.fn(() => ({
       checked: 0,
       removed: 0,
       staleSessionKeys: [],
     })),
     createdBindingManagers,
-    getAcpSessionStatusMock: vi.fn(
-      async (_params: { cfg: OpenClawConfig; sessionKey: string; signal?: AbortSignal }) => ({
-        state: "idle",
-      }),
-    ),
     getPluginCommandSpecsMock: vi.fn<() => PluginCommandSpecMock[]>(() => []),
     listNativeCommandSpecsForConfigMock: vi.fn<() => NativeCommandSpecMock[]>(() => [
       { name: "cmd", description: "built-in", acceptsArgs: false },
@@ -125,6 +118,7 @@ function mockResolvedDiscordAccountConfig(overrides: Record<string, unknown>) {
   }));
 }
 
+// oxlint-disable-next-line typescript/no-unnecessary-type-parameters
 function getFirstDiscordMessageHandlerParams<T extends object>() {
   expect(createDiscordMessageHandlerMock).toHaveBeenCalledTimes(1);
   const firstCall = createDiscordMessageHandlerMock.mock.calls.at(0) as [T] | undefined;
@@ -182,12 +176,6 @@ vi.mock("@buape/carbon/voice", () => ({
 
 vi.mock("../../auto-reply/chunk.js", () => ({
   resolveTextChunkLimit: () => 2000,
-}));
-
-vi.mock("../../acp/control-plane/manager.js", () => ({
-  getAcpSessionManager: () => ({
-    getSessionStatus: getAcpSessionStatusMock,
-  }),
 }));
 
 vi.mock("../../auto-reply/commands-registry.js", () => ({
@@ -334,25 +322,10 @@ vi.mock("./rest-fetch.js", () => ({
 vi.mock("./thread-bindings.js", () => ({
   createNoopThreadBindingManager: createNoopThreadBindingManagerMock,
   createThreadBindingManager: createThreadBindingManagerMock,
-  reconcileAcpThreadBindingsOnStartup: reconcileAcpThreadBindingsOnStartupMock,
+  removeLegacyThreadBindingsOnStartup: removeLegacyThreadBindingsOnStartupMock,
 }));
 
 describe("monitorDiscordProvider", () => {
-  type ReconcileHealthProbeParams = {
-    cfg: OpenClawConfig;
-    accountId: string;
-    sessionKey: string;
-    binding: unknown;
-    session: unknown;
-  };
-
-  type ReconcileStartupParams = {
-    cfg: OpenClawConfig;
-    healthProbe?: (
-      params: ReconcileHealthProbeParams,
-    ) => Promise<{ status: string; reason?: string }>;
-  };
-
   const baseRuntime = (): RuntimeEnv => {
     return {
       log: vi.fn(),
@@ -380,16 +353,6 @@ describe("monitorDiscordProvider", () => {
     return opts.eventQueue;
   };
 
-  const getHealthProbe = () => {
-    expect(reconcileAcpThreadBindingsOnStartupMock).toHaveBeenCalledTimes(1);
-    const firstCall = reconcileAcpThreadBindingsOnStartupMock.mock.calls.at(0) as
-      | [ReconcileStartupParams]
-      | undefined;
-    const reconcileParams = firstCall?.[0];
-    expect(typeof reconcileParams?.healthProbe).toBe("function");
-    return reconcileParams?.healthProbe as NonNullable<ReconcileStartupParams["healthProbe"]>;
-  };
-
   beforeEach(() => {
     clientHandleDeployRequestMock.mockClear().mockResolvedValue(undefined);
     clientConstructorOptionsMock.mockClear();
@@ -413,12 +376,11 @@ describe("monitorDiscordProvider", () => {
     createDiscordNativeCommandMock.mockClear().mockReturnValue({ name: "mock-command" });
     createNoopThreadBindingManagerMock.mockClear();
     createThreadBindingManagerMock.mockClear();
-    reconcileAcpThreadBindingsOnStartupMock.mockClear().mockReturnValue({
+    removeLegacyThreadBindingsOnStartupMock.mockClear().mockReturnValue({
       checked: 0,
       removed: 0,
       staleSessionKeys: [],
     });
-    getAcpSessionStatusMock.mockClear().mockResolvedValue({ state: "idle" });
     createdBindingManagers.length = 0;
     getPluginCommandSpecsMock.mockClear().mockReturnValue([]);
     listNativeCommandSpecsForConfigMock
@@ -467,7 +429,7 @@ describe("monitorDiscordProvider", () => {
     expect(monitorLifecycleMock).toHaveBeenCalledTimes(1);
     expect(createdBindingManagers).toHaveLength(1);
     expect(createdBindingManagers[0]?.stop).toHaveBeenCalledTimes(1);
-    expect(reconcileAcpThreadBindingsOnStartupMock).toHaveBeenCalledTimes(1);
+    expect(removeLegacyThreadBindingsOnStartupMock).toHaveBeenCalledTimes(1);
   });
 
   it("does not load the Discord voice runtime when voice is disabled", async () => {
@@ -500,167 +462,6 @@ describe("monitorDiscordProvider", () => {
     });
 
     expect(voiceRuntimeModuleLoadedMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("treats ACP error status as uncertain during startup thread-binding probes", async () => {
-    const { monitorDiscordProvider } = await import("./provider.js");
-    getAcpSessionStatusMock.mockResolvedValue({ state: "error" });
-
-    await monitorDiscordProvider({
-      config: baseConfig(),
-      runtime: baseRuntime(),
-    });
-
-    const probeResult = await getHealthProbe()({
-      cfg: baseConfig(),
-      accountId: "default",
-      sessionKey: "agent:codex:acp:error",
-      binding: {} as never,
-      session: {
-        acp: {
-          state: "error",
-          lastActivityAt: Date.now(),
-        },
-      } as never,
-    });
-
-    expect(probeResult).toEqual({
-      status: "uncertain",
-      reason: "status-error-state",
-    });
-  });
-
-  it("classifies typed ACP session init failures as stale", async () => {
-    const { monitorDiscordProvider } = await import("./provider.js");
-    getAcpSessionStatusMock.mockRejectedValue(
-      new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "missing ACP metadata"),
-    );
-
-    await monitorDiscordProvider({
-      config: baseConfig(),
-      runtime: baseRuntime(),
-    });
-
-    const probeResult = await getHealthProbe()({
-      cfg: baseConfig(),
-      accountId: "default",
-      sessionKey: "agent:codex:acp:stale",
-      binding: {} as never,
-      session: {
-        acp: {
-          state: "idle",
-          lastActivityAt: Date.now(),
-        },
-      } as never,
-    });
-
-    expect(probeResult).toEqual({
-      status: "stale",
-      reason: "session-init-failed",
-    });
-  });
-
-  it("classifies typed non-init ACP errors as uncertain when not stale-running", async () => {
-    const { monitorDiscordProvider } = await import("./provider.js");
-    getAcpSessionStatusMock.mockRejectedValue(
-      new AcpRuntimeError("ACP_BACKEND_UNAVAILABLE", "runtime unavailable"),
-    );
-
-    await monitorDiscordProvider({
-      config: baseConfig(),
-      runtime: baseRuntime(),
-    });
-
-    const probeResult = await getHealthProbe()({
-      cfg: baseConfig(),
-      accountId: "default",
-      sessionKey: "agent:codex:acp:uncertain",
-      binding: {} as never,
-      session: {
-        acp: {
-          state: "idle",
-          lastActivityAt: Date.now(),
-        },
-      } as never,
-    });
-
-    expect(probeResult).toEqual({
-      status: "uncertain",
-      reason: "status-error",
-    });
-  });
-
-  it("aborts timed-out ACP status probes during startup thread-binding health checks", async () => {
-    vi.useFakeTimers();
-    try {
-      const { monitorDiscordProvider } = await import("./provider.js");
-      getAcpSessionStatusMock.mockImplementation(
-        ({ signal }: { signal?: AbortSignal }) =>
-          new Promise((_resolve, reject) => {
-            signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
-          }),
-      );
-
-      await monitorDiscordProvider({
-        config: baseConfig(),
-        runtime: baseRuntime(),
-      });
-
-      const probePromise = getHealthProbe()({
-        cfg: baseConfig(),
-        accountId: "default",
-        sessionKey: "agent:codex:acp:timeout",
-        binding: {} as never,
-        session: {
-          acp: {
-            state: "idle",
-            lastActivityAt: Date.now(),
-          },
-        } as never,
-      });
-
-      await vi.advanceTimersByTimeAsync(8_100);
-      await expect(probePromise).resolves.toEqual({
-        status: "uncertain",
-        reason: "status-timeout",
-      });
-
-      const firstCall = getAcpSessionStatusMock.mock.calls[0]?.[0] as
-        | { signal?: AbortSignal }
-        | undefined;
-      expect(firstCall?.signal).toBeDefined();
-      expect(firstCall?.signal?.aborted).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("falls back to legacy missing-session message classification", async () => {
-    const { monitorDiscordProvider } = await import("./provider.js");
-    getAcpSessionStatusMock.mockRejectedValue(new Error("ACP session metadata missing"));
-
-    await monitorDiscordProvider({
-      config: baseConfig(),
-      runtime: baseRuntime(),
-    });
-
-    const probeResult = await getHealthProbe()({
-      cfg: baseConfig(),
-      accountId: "default",
-      sessionKey: "agent:codex:acp:legacy",
-      binding: {} as never,
-      session: {
-        acp: {
-          state: "idle",
-          lastActivityAt: Date.now(),
-        },
-      } as never,
-    });
-
-    expect(probeResult).toEqual({
-      status: "stale",
-      reason: "session-missing",
-    });
   });
 
   it("captures gateway errors emitted before lifecycle wait starts", async () => {
