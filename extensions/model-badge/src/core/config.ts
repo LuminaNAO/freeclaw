@@ -18,7 +18,15 @@ export type BadgeRule = {
 };
 // ARCH §2c.8: `base` overrides per target whether its own artwork is adopted (default
 // adopt) or a base is always generated.
-export type TargetOverride = { motif?: string; palette?: string; base?: "adopt" | "generate" };
+export type TargetOverride = {
+  motif?: string;
+  palette?: string;
+  base?: "adopt" | "generate";
+  // Item 4: "auto" opts this target in to automatic publication (a model switch repaints
+  // it). Unset/"request": only an explicit request (repaint, regenerate, restore, picture
+  // yes) publishes, and a target with no picture may be repaired.
+  publish?: "auto" | "request";
+};
 
 export type SecretRefLike = { source: string; provider: string; id: string };
 
@@ -401,10 +409,14 @@ export function normalizeConfig(raw: unknown, ctx: { gatewayStateDir: string }):
     if (o.base !== undefined && o.base !== "adopt" && o.base !== "generate") {
       errors.push(`targets.${k}.base must be "adopt" or "generate"`);
     }
+    if (o.publish !== undefined && o.publish !== "auto" && o.publish !== "request") {
+      errors.push(`targets.${k}.publish must be "auto" or "request"`);
+    }
     targets[k.toLowerCase()] = {
       motif: isMotif(o.motif) ? o.motif : undefined,
       palette: typeof o.palette === "string" ? o.palette.toLowerCase() : undefined,
       base: o.base === "adopt" || o.base === "generate" ? o.base : undefined,
+      ...(o.publish === "auto" || o.publish === "request" ? { publish: o.publish } : {}),
     };
   }
 

@@ -136,9 +136,19 @@ async function run(seed: number, backend: "signal" | "fakechat") {
   }
 
   const failures: string[] = [];
+  let withheldUnknown = 0;
   for (const k of e.knownTargets()) {
     const s = e.targetSummary(k)!;
     if (e.status().parked[k] || "error" in s.desired) {
+      continue;
+    }
+    // Item 1: a target whose model has no mark keeps the picture it shows; that is the
+    // converged state for it, and it must still show one of ours.
+    if (e.status().notices.withheld[k]?.why === "unknown-model") {
+      withheldUnknown++;
+      if (!s.applied || s.desired.mark !== "unknown") {
+        failures.push(`${k}: withheld as unknown but ${JSON.stringify(s)}`);
+      }
       continue;
     }
     if (!s.converged) {
@@ -167,7 +177,25 @@ async function run(seed: number, backend: "signal" | "fakechat") {
   await e2.stop();
 
   const outside = writes.filter((p) => !p.startsWith(`${w.paths.rootDir}/`));
-  return { violations, failures, extra, restartSends, outside, missingRequired, unreferenced };
+  // Item 1, on every write: the unknown mark never went to a target already showing a
+  // picture (checked from what was sent, per target, in order).
+  const shown = new Set<string>();
+  for (const s of w.sends()) {
+    if (w.letterOf(s) === "?" && shown.has(s.target)) {
+      violations.push(`'?' painted over a picture: ${s.target}`);
+    }
+    shown.add(s.target);
+  }
+  return {
+    violations,
+    failures,
+    extra,
+    restartSends,
+    outside,
+    missingRequired,
+    unreferenced,
+    withheldUnknown,
+  };
 }
 
 for (const backend of ["signal", "fakechat"] as const) {

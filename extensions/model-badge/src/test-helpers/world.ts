@@ -325,6 +325,8 @@ export type WorldOpts = {
   store?: Record<string, unknown>;
   // ARCH §2c.14: what group memory knows of each group's purpose, by target id.
   purposes?: Record<string, string>;
+  // Item 4: the engine's default publication mode (see makeEngine).
+  publish?: "auto" | "request";
 };
 
 export async function createWorld(opts: WorldOpts = {}) {
@@ -479,6 +481,10 @@ export async function createWorld(opts: WorldOpts = {}) {
         instanceId: extra.instanceId ?? `inst-${w.engines.length + 1}`,
         lease: extra.lease,
         validationErrors: norm.ok ? [] : norm.errors,
+        // The suites written before the publication policy test the reconciler through the
+        // opt-in path (every target `publish: "auto"`); publication.test.ts runs the
+        // shipped default ("request") by passing `publish: "request"`.
+        defaultPublish: opts.publish ?? "auto",
       });
       w.engines.push(engine);
       return engine;

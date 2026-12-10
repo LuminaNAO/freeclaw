@@ -42,6 +42,12 @@ import {
   type BadgeProvider,
   type TargetRef,
 } from "./provider.js";
+import {
+  publicationDecision,
+  WITHHELD_TEXT,
+  type PublishDecision,
+  type PublishMode,
+} from "./publication.js";
 import { isStamped, type Renderer } from "./render.js";
 import { overrideSnapshot, type SessionEntryLike } from "./resolve.js";
 import {
@@ -95,6 +101,10 @@ export type EngineDeps = {
   random?: () => number;
   hostname?: string;
   validationErrors?: string[];
+  // Item 4: the publication mode of a target with no `targets.<id>.publish`. Production
+  // never sets it ("request"); the reconciler suites written before the policy set "auto"
+  // to exercise the queue machinery through the opt-in path.
+  defaultPublish?: PublishMode;
 };
 
 // `base` records what the target shows, so image-first selection (§2c.4) can keep it
@@ -214,6 +224,13 @@ export function createEngine(deps: EngineDeps) {
     notices: {
       unavailableModels: {} as Record<string, { firstSeen: number; targets: string[] }>,
       unmatchedModels: {} as Record<string, { letter: string; color: string; firstSeen: number }>,
+      // Item 2: where the available set came from, and any live-config/snapshot drift.
+      availability: {} as Record<string, unknown>,
+      // Item 1/4: targets whose desired state is recorded but not published, and why.
+      withheld: {} as Record<
+        string,
+        { why: string; message: string; since: number; desired: string; model: string }
+      >,
     },
     health: {} as Record<string, unknown>,
     cache: { fingerprint: null, required: 0, present: 0, failed: {}, builtAt: null } as Record<
@@ -254,6 +271,11 @@ export function createEngine(deps: EngineDeps) {
   let rebuildPromise: Promise<void> | null = null;
   let rebuildAgain = false;
   let writeChain: Promise<void> = Promise.resolve();
+  // Item 4: explicit human requests (repaint, regenerate, restore, picture yes) waiting to
+  // be published, per target. Consumed when the target is applied or found converged.
+  const requests = new Set<string>();
+  // A repaint resends a target even when its recorded hash matches.
+  const forced = new Set<string>();
   const errorAttempts = new Map<string, { n: number; nextAt: number }>();
   const ioStreak = new Map<string, { n: number; othersOk: boolean }>();
   const logged = new Map<string, unknown>();
@@ -352,9 +374,17 @@ export function createEngine(deps: EngineDeps) {
     ioStreak.clear();
     try {
       const s = JSON.parse(await fs.readText(statusPath)) as Record<string, unknown>;
-      for (const k of ["parked", "inflight", "notices", "ids"] as const) {
+      for (const k of ["parked", "inflight", "ids"] as const) {
         if (s?.[k] && typeof s[k] === "object") {
           (status as Record<string, unknown>)[k] = s[k];
+        }
+      }
+      // A status file from before a notice existed keeps that notice's empty default.
+      if (s?.notices && typeof s.notices === "object") {
+        for (const [k, v] of Object.entries(s.notices as Record<string, unknown>)) {
+          if (k in status.notices && v && typeof v === "object") {
+            (status.notices as Record<string, unknown>)[k] = v;
+          }
         }
       }
       provider.seedIds?.(status.ids);
@@ -503,7 +533,33 @@ export function createEngine(deps: EngineDeps) {
       "defaultModel",
       view.defaultModel ? null : "no default model configured (agents.defaults.model)",
     );
+    noteAvailability(view);
     return true;
+  }
+
+  // Item 2: a disagreement between the live config and the models.json snapshot is a
+  // defect to report, never a reason to paint. Shown in status and logged once per change.
+  function noteAvailability(v: View) {
+    const a = v.availability;
+    const drift =
+      a.snapshotLags.length || a.snapshotStale.length
+        ? {
+            ...(a.snapshotLags.length ? { missingFromSnapshot: a.snapshotLags } : {}),
+            ...(a.snapshotStale.length ? { removedFromConfig: a.snapshotStale } : {}),
+          }
+        : null;
+    status.notices.availability = {
+      live: a.live.length,
+      available: a.available.size,
+      ...(a.sessions.length ? { fromSessions: a.sessions } : {}),
+      ...(drift ? { snapshotDrift: drift } : {}),
+    };
+    setHealth(
+      "modelsSnapshot",
+      drift
+        ? "models.json disagrees with the live config (see notices.availability); the live config is used"
+        : null,
+    );
   }
 
   function makeView(i: Inputs): View {
@@ -512,6 +568,7 @@ export function createEngine(deps: EngineDeps) {
         store: i.store,
         modelsJson: i.modelsJson,
         gatewayConfig: i.gatewayConfig,
+        agentId: i.pluginConfig.agentId,
         badges: i.pluginConfig.badges,
         rules: i.rules,
         overrides: i.pluginConfig.targets,
@@ -639,6 +696,9 @@ export function createEngine(deps: EngineDeps) {
     delete status.parked[k];
     delete status.waiting[k];
     delete status.inflight[k];
+    delete status.notices.withheld[k];
+    requests.delete(k);
+    forced.delete(k);
     targets.delete(k);
     gone.add(k);
     const qi = queue.indexOf(k);
@@ -1262,7 +1322,9 @@ export function createEngine(deps: EngineDeps) {
         n.targets.push(k);
       }
       once(`unavailable:${d.model}`, 1, () =>
-        log.warn(`${tag} model ${d.model} is not available; showing "?"`),
+        log.warn(
+          `${tag} model ${d.model} is not available; a target showing a picture keeps it (see notices.withheld)`,
+        ),
       );
     } else if (d.mark.kind === "auto") {
       status.notices.unmatchedModels[d.model] ??= {
@@ -1274,6 +1336,9 @@ export function createEngine(deps: EngineDeps) {
   }
 
   function park(k: string, hash: string, reason: string, message: string) {
+    // A parked request is over; a later explicit request starts a new one.
+    requests.delete(k);
+    forced.delete(k);
     status.parked[k] = {
       hash,
       reason,
@@ -1290,6 +1355,64 @@ export function createEngine(deps: EngineDeps) {
     once(`park:${k}`, `${reason}:${hash}`, () =>
       log.warn(`${tag} target parked (${reason}): ${redact(message)}`),
     );
+  }
+
+  // Whether a target shows a picture now. Only a target known to have none (first seen
+  // with no avatar and never painted by us) counts as bare; anything unknown counts as
+  // showing one, so the unknown mark is never painted over a picture we cannot see.
+  function showsPicture(k: string, t: TargetInfo): boolean {
+    const rec = applied.targets[k];
+    if (rec?.hash || rec?.base || status.inflight[k]) {
+      return true;
+    }
+    if (t.ref.kind === "profile") {
+      // The profile's picture cannot be read; it is assumed to exist.
+      return true;
+    }
+    const seen = view ? adopted.record(view.imageWant(t.ref).key) : null;
+    return seen?.none !== "no-avatar";
+  }
+
+  function publishMode(t: TargetInfo): PublishMode {
+    return (
+      (inputs?.pluginConfig ?? deps.config).targets[targetIdOfRef(t.ref)]?.publish ??
+      deps.defaultPublish ??
+      "request"
+    );
+  }
+
+  function publishDecision(k: string, t: TargetInfo, d: OkDesired): PublishDecision {
+    return publicationDecision({
+      requested: requests.has(k),
+      mode: publishMode(t),
+      showsPicture: showsPicture(k, t),
+      unknownMark: d.mark.kind === "unknown",
+    });
+  }
+
+  // The desired state is recorded in status; the provider is not written. An explicit
+  // request that is blocked (unknown model over a picture) is consumed, not deferred.
+  function withhold(
+    k: string,
+    d: OkDesired,
+    why: Extract<PublishDecision, { publish: false }>["why"],
+  ) {
+    const prev = status.notices.withheld[k];
+    status.notices.withheld[k] = {
+      why,
+      message: WITHHELD_TEXT[why],
+      since: prev?.why === why ? prev.since : clock.now(),
+      desired: d.mark.label,
+      model: d.model,
+    };
+    delete status.waiting[k];
+    if (why === "unknown-model") {
+      requests.delete(k);
+      forced.delete(k);
+      once(`withheld:${k}`, `${why}:${d.model}`, () =>
+        log.warn(`${tag} a target keeps its picture: model ${d.model} has no mark (unknown)`),
+      );
+    }
   }
 
   async function evaluate(
@@ -1340,10 +1463,19 @@ export function createEngine(deps: EngineDeps) {
       delete status.parked[k];
       errorAttempts.delete(k);
     }
-    if (applied.targets[k]?.hash === d.hash) {
+    if (applied.targets[k]?.hash === d.hash && !forced.has(k)) {
       delete status.waiting[k];
+      delete status.notices.withheld[k];
+      requests.delete(k);
       return { action: "skip", why: "converged" };
     }
+    // Items 1 and 4: whether this desired state may be published at all.
+    const decision = publishDecision(k, t, d);
+    if (!decision.publish) {
+      withhold(k, d, decision.why);
+      return { action: "skip", why: decision.why };
+    }
+    delete status.notices.withheld[k];
     if (t.canEdit === false) {
       park(
         k,
@@ -1521,6 +1653,8 @@ export function createEngine(deps: EngineDeps) {
   }
 
   function recordApplied(k: string, d: OkDesired) {
+    requests.delete(k);
+    forced.delete(k);
     applied.targets[k] = {
       hash: d.hash,
       appliedAt: clock.now(),
@@ -2116,6 +2250,8 @@ export function createEngine(deps: EngineDeps) {
           return { ok: true as const, state: "declined" as const };
         }
         await accept(key, "answer", cleaned.purpose ?? undefined);
+        // `picture yes` is an explicit request: publishes without opt-in (item 4).
+        requests.add(k);
         await releasePictures([k]);
         return { ok: true as const, state: "accepted" as const };
       });
@@ -2171,14 +2307,12 @@ export function createEngine(deps: EngineDeps) {
           return { ok: false as const, message: notDrivenOr(k) };
         }
         delete status.parked[k];
-        // Forget the recorded hash so the target is sent again, but keep what it shows:
-        // image first never trades a shown image for vector on a repaint (§2c.4).
-        const rec = applied.targets[k];
-        if (rec?.base) {
-          applied.targets[k] = { hash: "", appliedAt: 0, base: rec.base };
-        } else {
-          delete applied.targets[k];
-        }
+        // An explicit request: publishes without opt-in (item 4), and is sent again even
+        // when the recorded hash already matches (`forced`). The applied record is kept,
+        // so the asset the target shows stays protected from pruning until a new one is
+        // applied, and image first keeps what it shows (§2c.4).
+        requests.add(k);
+        forced.add(k);
         errorAttempts.delete(k);
         ioStreak.delete(k);
         if (pauseReason === "captcha") {
@@ -2227,6 +2361,8 @@ export function createEngine(deps: EngineDeps) {
           return { ok: false as const, message: "the profile uses profileBaseImage" };
         }
         const key = view.imageWant(t.ref).key;
+        // An explicit request: publishes without opt-in (item 4).
+        requests.add(k);
         // §2c.14: an explicit regenerate on a pending, asked or declined group is a yes.
         if (pictureHeld(t)) {
           await accept(key, "regenerate");
@@ -2250,6 +2386,7 @@ export function createEngine(deps: EngineDeps) {
           };
         }
         if (images.state === "unconfigured") {
+          requests.delete(k);
           return { ok: false as const, message: "image generation is unconfigured" };
         }
         const generation = await images.regenerate(key);
@@ -2278,6 +2415,8 @@ export function createEngine(deps: EngineDeps) {
         if (adopted.active(key)) {
           return { ok: true as const, already: true };
         }
+        // An explicit request: publishes without opt-in (item 4).
+        requests.add(k);
         await adopted.setActive(key, true);
         await fullPass("restore");
         return { ok: true as const };

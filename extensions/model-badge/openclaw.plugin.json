@@ -43,7 +43,7 @@
     },
     "targets": {
       "label": "Target Overrides",
-      "help": "Per target id: { motif: rings|waves|facets|dots, palette: ocean|forest|dusk|ember|slate|plum|sand|mint, base: adopt|generate }. base adopt (default) keeps a group's own avatar as its background; generate always uses a generated base.",
+      "help": "Per target id: { motif: rings|waves|facets|dots, palette: ocean|forest|dusk|ember|slate|plum|sand|mint, base: adopt|generate }. base adopt (default) keeps a group's own avatar as its background; generate always uses a generated base. publish request (default): the avatar changes only on an explicit repaint, regenerate, restore or picture yes (a target with no picture is still repaired); auto: a model switch repaints it too.",
       "advanced": true
     },
     "steering.allowGroupMembers": {
@@ -204,6 +204,11 @@
               "type": "string",
               "enum": ["adopt", "generate"],
               "default": "adopt"
+            },
+            "publish": {
+              "type": "string",
+              "enum": ["request", "auto"],
+              "default": "request"
             }
           }
         }

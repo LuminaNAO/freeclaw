@@ -274,7 +274,7 @@ async function waitFor(pred: () => boolean, ms = 8000) {
 describe.skipIf(!rasteriser)(
   "end to end through buildRuntime (real fs, real rasteriser, freeclaw Signal client)",
   () => {
-    it("generates, paints once with the real-case id, repaints on a rename-style store write, prunes a removed target", async () => {
+    it("generates, paints once with the real-case id, records a rename-style store write and repaints on request, prunes a removed target", async () => {
       const root = await fsp.mkdtemp(path.join(os.tmpdir(), "model-badge-e2e-"));
       const G1 = "FakeGroupAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA=";
       const G2 = "FakeGroupBbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbB=";
@@ -390,6 +390,17 @@ describe.skipIf(!rasteriser)(
           }),
         );
         await fsp.rename(`${storePath}.tmp`, storePath);
+        // Item 4: the swap is recorded as G1's desired state, not published to a group
+        // that already shows a picture...
+        const g1 = `group:${G1.toLowerCase()}`;
+        expect(
+          await waitFor(
+            () => rt.engines[0]!.status().notices.withheld[g1]?.model === "prov/k-model",
+          ),
+        ).toBe(true);
+        expect(sends).toHaveLength(2);
+        // ...until an explicit repaint publishes it.
+        expect((await rt.engines[0]!.repaint(g1)).ok).toBe(true);
         expect(await waitFor(() => sends.length >= 3)).toBe(true);
         expect(sends[2]!.groupId).toBe(G1);
 

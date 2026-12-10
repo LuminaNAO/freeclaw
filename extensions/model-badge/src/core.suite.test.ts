@@ -166,7 +166,7 @@ for (const backend of ["signal", "fakechat"] as const) {
       await e.stop();
     });
 
-    it("C3/§3.2: a removed model → pinned target shows '?'; its assets pruned after the grace", async () => {
+    it("C3/§3.2 + item 1: a removed model → the pinned target keeps its picture (no '?' over it), reported; its applied asset is never pruned", async () => {
       const { w, e } = await started({ timing: { pruneGraceMs: 3_600_000 } });
       w.pin(A, "prov/k-model");
       await w.settle();
@@ -174,17 +174,27 @@ for (const backend of ["signal", "fakechat"] as const) {
       const n = w.sends().length;
       w.setModels({ prov: ["fable-model", "opus-a", "opus-b", "plain-new"] });
       await w.settle();
-      expect(w.sends()).toHaveLength(n + 1);
-      expect(w.letterOf(w.sends().at(-1))).toBe("?");
+      // Opted in (`publish: auto`) or not, the unknown mark never goes over a picture.
+      expect(w.sends()).toHaveLength(n);
+      expect(w.applied()[w.tk(A)]!.hash).toBe(kHash);
       expect(e.status().notices.unavailableModels["prov/k-model"]).toBeTruthy();
-      const kAssetOfB = w.assets().length;
-      await e.rebuild("young");
-      expect(w.fs.exists(`${w.paths.stateDir}/assets/${kHash}.png`)).toBe(true);
-      expect(w.assets()).toHaveLength(kAssetOfB);
+      expect(e.status().notices.withheld[w.tk(A)]).toMatchObject({
+        why: "unknown-model",
+        desired: "unknown",
+        model: "prov/k-model",
+      });
+      // An explicit repaint does not override it either.
+      expect((await e.repaint(w.tk(A))).ok).toBe(true);
+      await w.settle();
+      expect(w.sends()).toHaveLength(n);
+      // The asset the target shows is applied, so it survives every prune.
       await w.clock.advance(3_600_001);
       await e.rebuild("old");
-      expect(w.fs.exists(`${w.paths.stateDir}/assets/${kHash}.png`)).toBe(false);
-      expect(w.assets()).toHaveLength(e.status().cache.required as number);
+      expect(w.fs.exists(`${w.paths.stateDir}/assets/${kHash}.png`)).toBe(true);
+      // The model comes back: the target is published again and the notice clears.
+      w.setModels({ prov: MODELS });
+      await w.settle();
+      expect(e.status().notices.withheld[w.tk(A)]).toBeUndefined();
       await e.stop();
     });
 
