@@ -1550,6 +1550,16 @@ export const MSTeamsConfigSchema = z
       })
       .strict()
       .optional(),
+    delivery: z.enum(["http", "socket"]).optional(),
+    socket: z
+      .object({
+        geos: z
+          .array(z.enum(["amer", "emea", "apac"]))
+          .min(1)
+          .optional(),
+      })
+      .strict()
+      .optional(),
     dmPolicy: DmPolicySchema.optional().default("pairing"),
     allowFrom: z.array(z.string()).optional(),
     defaultTo: z.string().optional(),

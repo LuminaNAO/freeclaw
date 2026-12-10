@@ -1558,6 +1558,12 @@ export const FIELD_HELP: Record<string, string> = {
     "Filesystem path to the iMessage bridge CLI binary used for send/receive operations. Set explicitly when the binary is not on PATH in service runtime environments.",
   "channels.msteams.configWrites":
     "Allow Microsoft Teams to write config in response to channel events/commands (default: true).",
+  "channels.msteams.delivery":
+    'How Teams activities reach the bot: "http" (default) runs the inbound webhook listener; "socket" opens outbound WebSocket connections to Microsoft\'s Agent Communication Service and starts no HTTP listener. Socket mode needs a bot registration created with socket mode on.',
+  "channels.msteams.socket":
+    'Socket mode settings, used only when channels.msteams.delivery is "socket".',
+  "channels.msteams.socket.geos":
+    'ACS geos to keep a socket open in: "amer", "emea", "apac" (default: all three). Each geo runs on its own; one failing never stops the others.',
   "channels.modelByChannel":
     "Map provider -> channel id -> model override (values are provider/model or aliases).",
   ...IRC_FIELD_HELP,

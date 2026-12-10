@@ -20,6 +20,7 @@ import {
 } from "./resolve-allowlist.js";
 import { getMSTeamsRuntime } from "./runtime.js";
 import { createMSTeamsAdapter, loadMSTeamsSdkWithAuth } from "./sdk.js";
+import { runMSTeamsSocketDelivery, type MSTeamsSocketStatusPatch } from "./socket-monitor.js";
 import { resolveMSTeamsCredentials } from "./token.js";
 
 export type MonitorMSTeamsOpts = {
@@ -28,6 +29,8 @@ export type MonitorMSTeamsOpts = {
   abortSignal?: AbortSignal;
   conversationStore?: MSTeamsConversationStore;
   pollStore?: MSTeamsPollStore;
+  /** Socket delivery only: per-geo status updates for the channel status. */
+  onSocketStatus?: (patch: MSTeamsSocketStatusPatch) => void;
 };
 
 export type MonitorMSTeamsResult = {
@@ -241,6 +244,22 @@ export async function monitorMSTeamsProvider(
       : 8 * MB;
   const conversationStore = opts.conversationStore ?? createMSTeamsConversationStoreFs();
   const pollStore = opts.pollStore ?? createMSTeamsPollStoreFs();
+
+  if (msteamsCfg.delivery === "socket") {
+    // Socket mode: outbound connections to ACS only; no express, no port.
+    return await runMSTeamsSocketDelivery({
+      cfg,
+      runtime,
+      creds,
+      textLimit,
+      mediaMaxBytes,
+      conversationStore,
+      pollStore,
+      log,
+      abortSignal: opts.abortSignal,
+      onStatus: opts.onSocketStatus,
+    });
+  }
 
   log.info(`starting provider (port ${port})`);
 
