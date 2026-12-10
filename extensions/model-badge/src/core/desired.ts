@@ -6,7 +6,12 @@ import { canonicalJSON, sha256 } from "./hash.js";
 import { baseParamsForSeed, imageSeedFor, seedFor, type BaseParams } from "./motif.js";
 import { targetKey, type TargetRef } from "./provider.js";
 import { RENDERER_VERSION, type RenderSize } from "./render.js";
-import { availableModels, defaultModelOf, resolveModel, type SessionEntryLike } from "./resolve.js";
+import {
+  defaultModelOf,
+  resolveAvailability,
+  resolveModel,
+  type SessionEntryLike,
+} from "./resolve.js";
 import { baseStyleFor, markStyleFor, type StyleRule } from "./style.js";
 
 // Desired state: a pure function of the inputs (ARCH §2, §3.5). Nothing here reads a
@@ -16,6 +21,8 @@ export type ViewInputs = {
   store: Record<string, SessionEntryLike>;
   modelsJson: unknown;
   gatewayConfig: unknown;
+  // The agent whose `agents.list` entry adds models (default: none).
+  agentId?: string;
   badges: BadgeRule[];
   rules: StyleRule[];
   overrides: Record<string, TargetOverride>;
@@ -63,7 +70,15 @@ export function targetIdOf(ref: TargetRef): string {
 
 export function createView(inputs: ViewInputs, ctx: { providerId: string; size: RenderSize }) {
   const defaultModel = defaultModelOf(inputs.gatewayConfig);
-  const available = availableModels(inputs.modelsJson, defaultModel);
+  // Live config plus session pins; the models.json snapshot is a fast path whose
+  // disagreements are reported (resolve.ts), never painted.
+  const availability = resolveAvailability({
+    gatewayConfig: inputs.gatewayConfig,
+    modelsJson: inputs.modelsJson,
+    store: inputs.store,
+    agentId: inputs.agentId,
+  });
+  const available = availability.available;
   const baseMarkFor = createMarkResolver(inputs.badges, available);
 
   // `key` is the target's stable base seed (vector params, §2.1); the image seed adds the
@@ -215,6 +230,7 @@ export function createView(inputs: ViewInputs, ctx: { providerId: string; size: 
   return {
     defaultModel,
     available,
+    availability,
     imageWant,
     adoptedFor,
     baseLocked,
