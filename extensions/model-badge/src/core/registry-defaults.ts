@@ -21,11 +21,13 @@ export type DefaultBadgeRule = {
 export const DEFAULT_BADGES: readonly DefaultBadgeRule[] = Object.freeze([
   { pattern: "claude-fable", letter: "F", color: "#FFD700" },
   { pattern: "gpt-6.*-sol", letter: "S", color: "#F5E9CF" },
-  { pattern: "gpt-6.*-astra", letter: "A", color: "#F5F5F5" },
+  { pattern: "gpt-5\\.6-sol", letter: "S", color: "#F5E9CF" },
   { pattern: "(?:kimi|\\bk3\\b).*\\b1m\\b", letter: "KH", color: "#2E6BD6" },
   { pattern: "kimi|\\bk3\\b", letter: "KL", color: "#5DADE2" },
-  // Black needs the light outline to read on a dark base.
-  { pattern: "grok-4\\.7", letter: "G", color: "#000000", outline: "#F5F5F5" },
+  // grok-build before the generic grok rule. Black (and the grey) need the light outline
+  // to read on a dark base.
+  { pattern: "grok-build", letter: "GB", color: "#7F8C8D", outline: "#F5F5F5" },
+  { pattern: "grok-4\\.[67]", letter: "G", color: "#000000", outline: "#F5F5F5" },
   { pattern: "claude-opus", letter: "O", color: "#9B59D0" },
   { pattern: "claude-sonnet", letter: "SN", color: "#E67E22" },
   { pattern: "claude-haiku", letter: "H", color: "#1ABC9C" },
@@ -33,5 +35,6 @@ export const DEFAULT_BADGES: readonly DefaultBadgeRule[] = Object.freeze([
   { pattern: "deepseek.*flash", letter: "DF", color: "#8FB3D9" },
   { pattern: "qwen.*max", letter: "QM", color: "#8A0303" },
   { pattern: "qwen", letter: "QL", color: "#E74C3C" },
+  { pattern: "mimo", letter: "M", color: "#2ECC71" },
   { pattern: ".*", letter: "?", color: "#95A5A6" },
 ]);

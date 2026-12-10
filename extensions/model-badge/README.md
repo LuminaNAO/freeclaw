@@ -84,10 +84,11 @@ and the part after the provider key; the first match wins.
 | -------------------------- | ---- | ---------------------------- |
 | `claude-fable`             | F    | `#FFD700` gold               |
 | `gpt-6.*-sol`              | S    | `#F5E9CF` cream              |
-| `gpt-6.*-astra`            | A    | `#F5F5F5` white              |
+| `gpt-5\.6-sol`             | S    | `#F5E9CF` cream              |
 | `(?:kimi\|\bk3\b).*\b1m\b` | KH   | `#2E6BD6` dark blue          |
 | `kimi\|\bk3\b`             | KL   | `#5DADE2` light blue         |
-| `grok-4\.7`                | G    | `#000000`, outline `#F5F5F5` |
+| `grok-build`               | GB   | `#7F8C8D`, outline `#F5F5F5` |
+| `grok-4\.[67]`             | G    | `#000000`, outline `#F5F5F5` |
 | `claude-opus`              | O    | `#9B59D0`                    |
 | `claude-sonnet`            | SN   | `#E67E22`                    |
 | `claude-haiku`             | H    | `#1ABC9C`                    |
@@ -95,6 +96,7 @@ and the part after the provider key; the first match wins.
 | `deepseek.*flash`          | DF   | `#8FB3D9`                    |
 | `qwen.*max`                | QM   | `#8A0303` blood red          |
 | `qwen`                     | QL   | `#E74C3C` red                |
+| `mimo`                     | M    | `#2ECC71` green              |
 | `.*`                       | ?    | `#95A5A6` grey (unknown)     |
 
 To override, set `plugins.entries.model-badge.config.badges` to your own ordered list of

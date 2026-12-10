@@ -25,7 +25,8 @@ const CASES: Array<[string, string, string]> = [
   ["prov/Claude-Fable-2-Preview", "F", "#FFD700"],
   ["prov/gpt-6.1-sol", "S", "#F5E9CF"],
   ["prov/GPT-6-mini-sol", "S", "#F5E9CF"],
-  ["prov/gpt-6.2-astra", "A", "#F5F5F5"],
+  ["prov/gpt-5.6-sol", "S", "#F5E9CF"],
+  ["prov/GPT-5.6-Sol", "S", "#F5E9CF"],
   ["prov/kimi-k3-1m", "KH", "#2E6BD6"],
   ["prov/K3-1M", "KH", "#2E6BD6"],
   ["prov/kimi-k3", "KL", "#5DADE2"],
@@ -33,6 +34,12 @@ const CASES: Array<[string, string, string]> = [
   ["prov/Kimi-Latest", "KL", "#5DADE2"],
   ["prov/grok-4.7", "G", "#000000"],
   ["prov/grok-4.7-fast", "G", "#000000"],
+  ["prov/grok-4.6", "G", "#000000"],
+  ["prov/grok-4.6-fast", "G", "#000000"],
+  ["prov/grok-build", "GB", "#7F8C8D"],
+  ["prov/grok-build-4.7", "GB", "#7F8C8D"],
+  ["prov/mimo-v2-pro", "M", "#2ECC71"],
+  ["prov/MiMo-7B", "M", "#2ECC71"],
   ["prov/claude-opus-4-6", "O", "#9B59D0"],
   ["prov/claude-opus-5-5", "O", "#9B59D0"],
   ["prov/claude-sonnet-5-5", "SN", "#E67E22"],
@@ -70,6 +77,26 @@ describe("shipped default registry (item 3)", () => {
     const opus = resolverFor(["prov/claude-opus-5-5"])("prov/claude-opus-5-5").mark;
     expect(opus.outline).toBeUndefined();
     expect(markLayerSvg(opus, 512)).not.toContain('stroke="#F5F5F5"');
+  });
+
+  it("grok-4.6 and grok-build carry the light outline too", () => {
+    const markFor = resolverFor(["prov/grok-4.6", "prov/grok-build"]);
+    expect(markFor("prov/grok-4.6").mark).toMatchObject({ letter: "G", outline: "#F5F5F5" });
+    expect(markFor("prov/grok-build").mark).toMatchObject({ letter: "GB", outline: "#F5F5F5" });
+  });
+
+  it("astra is no longer in the registry (operator: never used again)", () => {
+    expect(DEFAULT_BADGES.some((r) => /astra/i.test(r.pattern))).toBe(false);
+    const r = resolverFor(["prov/gpt-6.2-astra"])("prov/gpt-6.2-astra");
+    expect(r.kind).toBe("unknown");
+    expect(r.mark.letter).toBe("?");
+  });
+
+  it("grok-build is tried before the generic grok rule", () => {
+    const build = DEFAULT_BADGES.findIndex((r) => r.pattern === "grok-build");
+    const grok = DEFAULT_BADGES.findIndex((r) => r.letter === "G");
+    expect(build).toBeGreaterThanOrEqual(0);
+    expect(build).toBeLessThan(grok);
   });
 
   it("anything the registry does not name resolves to the grey '?' (unknown), not a guessed letter", () => {
