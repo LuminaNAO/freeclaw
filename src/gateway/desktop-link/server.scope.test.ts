@@ -96,7 +96,7 @@ function statusFor(sessionKey: string): DesktopStatus {
   };
 }
 
-async function start(opts?: { scopeResendMinMs?: number }) {
+async function start(opts?: { scopeResendMinMs?: number; useStore?: boolean }) {
   const tls = makeSelfSignedCert(dir);
   const port = await getDeterministicFreePortBlock({ offsets: [0] });
   config = {
@@ -108,8 +108,9 @@ async function start(opts?: { scopeResendMinMs?: number }) {
     store: createDesktopLinkStore({ dir: path.join(dir, "desktop") }),
     // As the default source tags it: the account that listed the groups and its own ids.
     listGroups: async () => [{ accountId: "default", selfIds: [AGENT], groups: rosterGroups }],
-    readStatus: statusFor,
-    sessionExists: (key) => existing.has(key),
+    ...(opts?.useStore
+      ? {}
+      : { readStatus: statusFor, sessionExists: (key: string) => existing.has(key) }),
     sessionStorePath: path.join(dir, "sessions.json"),
     log: { info: (line) => logLines.push(line), warn: (line) => logLines.push(line) },
     now: () => nowMs,
@@ -261,6 +262,27 @@ describe("desktop link subscribed.scope (desktop-link §10)", () => {
 });
 
 describe("desktop live scope regressions (§11)", () => {
+  it("an atomic foreign write pushes exactly one sparse status to the subscribed device", async () => {
+    const file = path.join(dir, "sessions.json");
+    const entry = { sessionId: "existing", updatedAt: 1, thinkingLevel: "low" };
+    fs.writeFileSync(file, JSON.stringify({ [A_DM]: entry }));
+    await start({ useStore: true });
+    const { c } = await device(A);
+    fs.writeFileSync(
+      file + ".tmp",
+      JSON.stringify({ [A_DM]: { ...entry, thinkingLevel: "high" } }),
+    );
+    fs.renameSync(file + ".tmp", file);
+    expect(await c.waitFor((m) => m.type === "status")).toEqual({
+      type: "status",
+      sessionKey: A_DM,
+      thinking: "high",
+      rev: 2,
+    });
+    await settle();
+    expect(c.messages.filter((m) => m.type === "status")).toHaveLength(1);
+  });
+
   it("pushes context-only changes after compaction for all-mine before any run event", async () => {
     await start();
     const { c, subscribed } = await device(A);
