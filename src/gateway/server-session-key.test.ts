@@ -46,12 +46,12 @@ describe("resolveSessionKeyForRun", () => {
     hoisted.loadCombinedSessionStoreForGatewayMock.mockReturnValue({
       storePath: "(multiple)",
       store: {
-        "agent:retired:acp:run-1": { sessionId: "run-1", updatedAt: 123 },
+        "agent:retired:worker:run-1": { sessionId: "run-1", updatedAt: 123 },
       },
     });
 
-    expect(resolveSessionKeyForRun("run-1")).toBe("acp:run-1");
-    expect(resolveSessionKeyForRun("run-1")).toBe("acp:run-1");
+    expect(resolveSessionKeyForRun("run-1")).toBe("worker:run-1");
+    expect(resolveSessionKeyForRun("run-1")).toBe("worker:run-1");
     expect(hoisted.loadCombinedSessionStoreForGatewayMock).toHaveBeenCalledTimes(1);
     expect(hoisted.loadCombinedSessionStoreForGatewayMock).toHaveBeenCalledWith(cfg);
   });
@@ -82,11 +82,11 @@ describe("resolveSessionKeyForRun", () => {
       storePath: "(multiple)",
       store: {
         "agent:main:other": { sessionId: "run-dup", updatedAt: 999 },
-        "agent:retired:acp:run-dup": { sessionId: "run-dup", updatedAt: 100 },
+        "agent:retired:worker:run-dup": { sessionId: "run-dup", updatedAt: 100 },
       },
     });
 
-    expect(resolveSessionKeyForRun("run-dup")).toBe("acp:run-dup");
+    expect(resolveSessionKeyForRun("run-dup")).toBe("worker:run-dup");
   });
 
   it("refuses ambiguous duplicate session ids without a clear best match", () => {

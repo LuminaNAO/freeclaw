@@ -230,7 +230,7 @@ describe("session_status tool", () => {
         sessionId: "run-dup",
         updatedAt: 999,
       },
-      "agent:main:acp:run-dup": {
+      "agent:main:worker:run-dup": {
         sessionId: "run-dup",
         updatedAt: 100,
       },
@@ -241,7 +241,7 @@ describe("session_status tool", () => {
     const result = await tool.execute("call-dup", { sessionKey: "run-dup" });
     const details = result.details as { ok?: boolean; sessionKey?: string };
     expect(details.ok).toBe(true);
-    expect(details.sessionKey).toBe("agent:main:acp:run-dup");
+    expect(details.sessionKey).toBe("agent:main:worker:run-dup");
   });
 
   it("uses non-standard session keys without sessionId resolution", async () => {

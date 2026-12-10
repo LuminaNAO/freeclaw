@@ -83,7 +83,7 @@ export function isSubagentSessionKey(sessionKey: string | undefined | null): boo
     return true;
   }
   const parsed = parseAgentSessionKey(raw);
-  return Boolean((parsed?.rest ?? "").toLowerCase().startsWith("subagent:"));
+  return (parsed?.rest ?? "").toLowerCase().startsWith("subagent:");
 }
 
 export function getSubagentDepth(sessionKey: string | undefined | null): number {
@@ -92,19 +92,6 @@ export function getSubagentDepth(sessionKey: string | undefined | null): number 
     return 0;
   }
   return raw.split(":subagent:").length - 1;
-}
-
-export function isAcpSessionKey(sessionKey: string | undefined | null): boolean {
-  const raw = (sessionKey ?? "").trim();
-  if (!raw) {
-    return false;
-  }
-  const normalized = raw.toLowerCase();
-  if (normalized.startsWith("acp:")) {
-    return true;
-  }
-  const parsed = parseAgentSessionKey(raw);
-  return Boolean((parsed?.rest ?? "").toLowerCase().startsWith("acp:"));
 }
 
 const THREAD_SESSION_MARKERS = [":thread:", ":topic:"];

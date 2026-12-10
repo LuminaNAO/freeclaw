@@ -20,7 +20,6 @@ import {
 import type { OpenClawConfig } from "../config/config.js";
 import type { SessionEntry } from "../config/sessions.js";
 import {
-  isAcpSessionKey,
   isSubagentSessionKey,
   normalizeAgentId,
   parseAgentSessionKey,
@@ -66,7 +65,7 @@ function normalizeExecAsk(raw: string): "off" | "on-miss" | "always" | undefined
 }
 
 function supportsSpawnLineage(storeKey: string): boolean {
-  return isSubagentSessionKey(storeKey) || isAcpSessionKey(storeKey);
+  return isSubagentSessionKey(storeKey);
 }
 
 function normalizeSubagentRole(raw: string): "orchestrator" | "leaf" | undefined {
@@ -121,7 +120,7 @@ export async function applySessionsPatchToStore(params: {
         return invalid("invalid spawnedBy: empty");
       }
       if (!supportsSpawnLineage(storeKey)) {
-        return invalid("spawnedBy is only supported for subagent:* or acp:* sessions");
+        return invalid("spawnedBy is only supported for subagent:* sessions");
       }
       if (existing?.spawnedBy && existing.spawnedBy !== trimmed) {
         return invalid("spawnedBy cannot be changed once set");
@@ -138,7 +137,7 @@ export async function applySessionsPatchToStore(params: {
       }
     } else if (raw !== undefined) {
       if (!supportsSpawnLineage(storeKey)) {
-        return invalid("spawnedWorkspaceDir is only supported for subagent:* or acp:* sessions");
+        return invalid("spawnedWorkspaceDir is only supported for subagent:* sessions");
       }
       const trimmed = raw.trim();
       if (!trimmed) {
@@ -159,7 +158,7 @@ export async function applySessionsPatchToStore(params: {
       }
     } else if (raw !== undefined) {
       if (!supportsSpawnLineage(storeKey)) {
-        return invalid("spawnDepth is only supported for subagent:* or acp:* sessions");
+        return invalid("spawnDepth is only supported for subagent:* sessions");
       }
       const numeric = raw;
       if (!Number.isInteger(numeric) || numeric < 0) {
@@ -181,7 +180,7 @@ export async function applySessionsPatchToStore(params: {
       }
     } else if (raw !== undefined) {
       if (!supportsSpawnLineage(storeKey)) {
-        return invalid("subagentRole is only supported for subagent:* or acp:* sessions");
+        return invalid("subagentRole is only supported for subagent:* sessions");
       }
       const normalized = normalizeSubagentRole(raw);
       if (!normalized) {
@@ -202,7 +201,7 @@ export async function applySessionsPatchToStore(params: {
       }
     } else if (raw !== undefined) {
       if (!supportsSpawnLineage(storeKey)) {
-        return invalid("subagentControlScope is only supported for subagent:* or acp:* sessions");
+        return invalid("subagentControlScope is only supported for subagent:* sessions");
       }
       const normalized = normalizeSubagentControlScope(raw);
       if (!normalized) {
@@ -225,7 +224,7 @@ export async function applySessionsPatchToStore(params: {
         return invalid(parsed.error);
       }
       // Spawned sessions are named after their task; the same task is spawned
-      // many times, so subagent/acp labels are descriptive, not unique.
+      // many times, so subagent labels are descriptive, not unique.
       if (!supportsSpawnLineage(storeKey)) {
         for (const [key, entry] of Object.entries(store)) {
           if (key === storeKey) {

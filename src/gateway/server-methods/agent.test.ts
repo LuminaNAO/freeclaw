@@ -270,24 +270,16 @@ async function invokeAgentIdentityGet(
 }
 
 describe("gateway agent handler", () => {
-  it("preserves ACP metadata from the current stored session entry", async () => {
-    const existingAcpMeta = {
-      backend: "acpx",
-      agent: "codex",
-      runtimeSessionName: "runtime-1",
-      mode: "persistent",
-      state: "idle",
-      lastActivityAt: Date.now(),
-    };
+  it("preserves fields of the current stored session entry it does not manage", async () => {
+    // Session stores written by older versions can carry fields this version no longer reads.
+    const legacyField = { backend: "legacy", state: "idle" };
 
-    mockMainSessionEntry({
-      acp: existingAcpMeta,
-    });
+    mockMainSessionEntry({ legacyField } as never);
 
     let capturedEntry: Record<string, unknown> | undefined;
     mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
       const store: Record<string, unknown> = {
-        "agent:main:main": buildExistingMainStoreEntry({ acp: existingAcpMeta }),
+        "agent:main:main": buildExistingMainStoreEntry({ legacyField } as never),
       };
       const result = await updater(store);
       capturedEntry = store["agent:main:main"] as Record<string, unknown>;
@@ -299,11 +291,11 @@ describe("gateway agent handler", () => {
       meta: { durationMs: 100 },
     });
 
-    await runMainAgent("test", "test-idem-acp-meta");
+    await runMainAgent("test", "test-idem-legacy-field");
 
     expect(mocks.updateSessionStore).toHaveBeenCalled();
     expect(capturedEntry).toBeDefined();
-    expect(capturedEntry?.acp).toEqual(existingAcpMeta);
+    expect(capturedEntry?.legacyField).toEqual(legacyField);
   });
 
   it("injects a timestamp into the message passed to agentCommand", async () => {
