@@ -129,20 +129,15 @@ function resolveHighWaterBytes(
  */
 export function resolveMaintenanceConfig(): ResolvedSessionMaintenanceConfig {
   let maintenance: SessionMaintenanceConfig | undefined;
-  let defaultMode: SessionMaintenanceMode = DEFAULT_SESSION_MAINTENANCE_MODE;
   try {
-    const cfg = loadConfig();
-    maintenance = cfg.session?.maintenance;
-    if (cfg.gateway?.desktopLink?.enabled) {
-      defaultMode = "enforce";
-    }
+    maintenance = loadConfig().session?.maintenance;
   } catch {
     // Config may not be available (e.g. in tests). Use defaults.
   }
   const pruneAfterMs = resolvePruneAfterMs(maintenance);
   const maxDiskBytes = resolveMaxDiskBytes(maintenance);
   return {
-    mode: maintenance?.mode ?? defaultMode,
+    mode: maintenance?.mode ?? DEFAULT_SESSION_MAINTENANCE_MODE,
     pruneAfterMs,
     maxEntries: maintenance?.maxEntries ?? DEFAULT_SESSION_MAX_ENTRIES,
     rotateBytes: resolveRotateBytes(maintenance),
@@ -272,14 +267,33 @@ async function getSessionFileSize(storePath: string): Promise<number | null> {
   }
 }
 
+/** At most one rotation backup per store per interval (four in one second kept no history). */
+export const SESSION_ROTATE_MIN_INTERVAL_MS = 60 * 60 * 1000;
+
+function newestBackupMs(files: string[], baseName: string): number | null {
+  let newest: number | null = null;
+  for (const f of files) {
+    if (!f.startsWith(`${baseName}.bak.`)) {
+      continue;
+    }
+    const ms = Number(f.slice(baseName.length + 5));
+    if (Number.isFinite(ms) && (newest == null || ms > newest)) {
+      newest = ms;
+    }
+  }
+  return newest;
+}
+
 /**
- * Rotate the sessions file if it exceeds the configured size threshold.
- * Renames the current file to `sessions.json.bak.{timestamp}` and cleans up
- * old rotation backups, keeping only the 3 most recent `.bak.*` files.
+ * Back up the sessions file if it exceeds the configured size threshold.
+ * Copies the current file to `sessions.json.bak.{timestamp}` (the live index
+ * is never renamed away: the caller rewrites it in place atomically) and
+ * cleans up old rotation backups, keeping only the 3 most recent `.bak.*`.
  */
 export async function rotateSessionFile(
   storePath: string,
   overrideBytes?: number,
+  opts: { minIntervalMs?: number } = {},
 ): Promise<boolean> {
   const maxBytes = overrideBytes ?? resolveMaintenanceConfig().rotateBytes;
 
@@ -293,23 +307,34 @@ export async function rotateSessionFile(
     return false;
   }
 
-  // Rotate: rename current file to .bak.{timestamp}
-  const backupPath = `${storePath}.bak.${Date.now()}`;
+  const dir = path.dirname(storePath);
+  const baseName = path.basename(storePath);
+  const now = Date.now();
+  const minIntervalMs = opts.minIntervalMs ?? SESSION_ROTATE_MIN_INTERVAL_MS;
+  if (minIntervalMs > 0) {
+    const files = await fs.promises.readdir(dir).catch(() => [] as string[]);
+    const newest = newestBackupMs(files, baseName);
+    if (newest != null && now - newest < minIntervalMs) {
+      return false;
+    }
+  }
+
+  // Rotate by copy: readers and other writers always find a complete index.
+  // The live file is only ever replaced by an atomic rename of a full write.
+  const backupPath = `${storePath}.bak.${now}`;
   try {
-    await fs.promises.rename(storePath, backupPath);
+    await fs.promises.copyFile(storePath, backupPath, fs.constants.COPYFILE_EXCL);
     log.info("rotated session store file", {
       backupPath: path.basename(backupPath),
       sizeBytes: fileSize,
     });
   } catch {
-    // If rename fails (e.g. file disappeared), skip rotation.
+    // If the copy fails (file disappeared, backup name taken), skip rotation.
     return false;
   }
 
   // Clean up old backups — keep only the 3 most recent .bak.* files.
   try {
-    const dir = path.dirname(storePath);
-    const baseName = path.basename(storePath);
     const files = await fs.promises.readdir(dir);
     const backups = files
       .filter((f) => f.startsWith(`${baseName}.bak.`))
