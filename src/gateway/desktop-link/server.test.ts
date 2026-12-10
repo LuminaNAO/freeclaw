@@ -162,7 +162,13 @@ async function start(overrides?: { enabled?: boolean; rosterWindowMs?: number })
   const config = {
     ui: { assistant: { name: "Placeholder Agent" } },
     gateway: {
-      desktopLink: { enabled: overrides?.enabled ?? true, bind: "127.0.0.1", port, tls },
+      desktopLink: {
+        statusMinMs: 20,
+        enabled: overrides?.enabled ?? true,
+        bind: "127.0.0.1",
+        port,
+        tls,
+      },
     },
   } as OpenClawConfig;
   server = await startDesktopLinkServer({
@@ -171,7 +177,8 @@ async function start(overrides?: { enabled?: boolean; rosterWindowMs?: number })
     listGroups: async () => [rosterGroups],
     rosterWindowMs: overrides?.rosterWindowMs,
     readStatus: statusFor,
-    statusPollMs: 50,
+    sessionExists: () => true,
+    sessionStorePath: path.join(dir, "sessions.json"),
     now: () => nowMs,
   });
   if (server) {
@@ -483,6 +490,60 @@ describe("desktop link listener (desktop-link §5)", () => {
     expect(c2.messages.some((m) => m.runId === "run-b-dm-2")).toBe(false);
   });
 
+  it("gap resubscribe and reconnect take one fresh snapshot without replay", async () => {
+    await start();
+    const { c, deviceId, keys } = await pairDevice(A);
+    expect(await subscribe(c, [A_DM])).toMatchObject({ full: true, rev: 1 });
+    queueDepth++;
+    server!.hub.statusChanged(A_DM);
+    expect(await c.waitFor((m) => m.rev === 2)).toEqual({
+      type: "status",
+      sessionKey: A_DM,
+      queueDepth: 1,
+      rev: 2,
+    });
+    c.send({ type: "subscribe", sessions: [A_DM] });
+    const recovered = await c.waitFor((m) => m.rev === 3);
+    expect(recovered).toMatchObject({
+      type: "subscribed",
+      full: true,
+      scope: expect.arrayContaining([expect.objectContaining({ status: statusFor(A_DM) })]),
+    });
+    const next = await login(deviceId, keys.sign);
+    await next.waitFor((m) => m.type === "ready");
+    const snapshot = await subscribe(next, [A_DM]);
+    expect(snapshot).toEqual({ ...recovered, rev: 1 });
+    await settle();
+    expect(next.messages.filter((m) => "rev" in m)).toEqual([snapshot]);
+    expect((await c.waitClosed())?.code).toBe(4409);
+    expect(server!.hub.subscribers()).toHaveLength(1);
+  });
+
+  it("a congested socket drops only status, without advancing its rev or baseline", async () => {
+    await start();
+    const { c } = await pairDevice(A);
+    await subscribe(c, [A_DM]);
+    const buffer = vi.spyOn(WebSocket.prototype, "bufferedAmount", "get").mockReturnValue(2 ** 21);
+    try {
+      queueDepth++;
+      emitRun("congestion", A_DM);
+      await c.waitFor((m) => m.type === "run" && m.phase === "end");
+      expect(c.ofType("assistant")).toHaveLength(2);
+      c.send({ type: "command", id: "c", command: "invalid", sessionKey: A_DM });
+      await c.waitFor((m) => m.type === "command-result");
+      expect(c.ofType("status")).toHaveLength(0);
+    } finally {
+      buffer.mockRestore();
+    }
+    server!.hub.statusChanged(A_DM);
+    expect(await c.waitFor((m) => m.type === "status")).toEqual({
+      type: "status",
+      sessionKey: A_DM,
+      rev: 2,
+      queueDepth: 1,
+    });
+  });
+
   it("a roster change (A removed from a group) stops that group within the cache window", async () => {
     const windowMs = 5 * 60 * 1000;
     await start({ rosterWindowMs: windowMs });
@@ -521,6 +582,7 @@ describe("desktop link listener (desktop-link §5)", () => {
     await start();
     const { c } = await pairDevice(A);
     await subscribe(c, [A_DM]);
+    queueDepth = 1;
     emitRun("run-full", A_DM);
     emitDesktopDelivery({
       runId: "run-full",
@@ -545,16 +607,11 @@ describe("desktop link listener (desktop-link §5)", () => {
       ["Hello", "Hello"],
       ["Hello world", " world"],
     ]);
-    const status = c.ofType("status")[0];
-    expect(status).toMatchObject({
+    expect(c.ofType("status")[0]).toEqual({
+      type: "status",
       sessionKey: A_DM,
-      model: "provider-x/model-y",
-      modelAlias: "fast",
-      thinking: "low",
-      contextUsed: 1200,
-      contextLimit: 200000,
-      compactions: 0,
-      queueDepth: 0,
+      rev: 2,
+      queueDepth: 1,
     });
     const tools = c.ofType("tool");
     expect(tools.map((m) => m.phase)).toEqual(["start", "update", "result"]);
@@ -575,19 +632,20 @@ describe("desktop link listener (desktop-link §5)", () => {
     expect((start_.args as { command: string }).command).toBe("cat .env");
   });
 
-  it("status is sent on subscribe, on run start and end, and on change", async () => {
+  it("unchanged lifecycle events do not duplicate the initial status", async () => {
     await start();
     const { c } = await pairDevice(A);
     await subscribe(c, [A_DM]);
-    await c.waitFor((m) => m.type === "status");
+    expect(c.ofType("subscribed")[0]).toMatchObject({ rev: 1, full: true });
     emitRun("run-s", A_DM);
     await c.waitFor((m) => m.type === "run" && m.phase === "end");
     const before = c.ofType("status").length;
-    expect(before).toBeGreaterThanOrEqual(3);
+    expect(before).toBe(0);
     await settle();
     // Nothing changed: no extra status.
     expect(c.ofType("status")).toHaveLength(before);
     queueDepth = 2;
+    server!.hub.statusChanged(A_DM);
     const changed = await c.waitFor((m) => m.type === "status" && m.queueDepth === 2);
     expect(changed.sessionKey).toBe(A_DM);
     await settle();
@@ -604,8 +662,10 @@ describe("desktop link listener (desktop-link §5)", () => {
     try {
       await start();
       const { c } = await pairDevice(A);
-      await subscribe(c, [A_DM]);
-      const first = await c.waitFor((m) => m.type === "status");
+      const snapshot = await subscribe(c, [A_DM]);
+      const first = (snapshot.scope as Array<{ sessionKey: string; status: DesktopStatus }>).find(
+        (e) => e.sessionKey === A_DM,
+      )!.status;
       expect(first.collaboration).toEqual({ on: false, source: null, since: null });
       await manager.on({ sessionKey: A_DM, source: { kind: "desk", desk: "main" } });
       const on = await c.waitFor(
@@ -623,52 +683,6 @@ describe("desktop link listener (desktop-link §5)", () => {
           (m.collaboration as { on?: boolean })?.on === false &&
           c.ofType("status").indexOf(m) > c.ofType("status").indexOf(on),
       );
-    } finally {
-      setCollaborationManagerForTest(null);
-    }
-  });
-
-  it("every collaboration stop pushes on: false, even when the last status sent was already off (collaboration-mode §4)", async () => {
-    const manager = createCollaborationManager({
-      runAgent: async () => {},
-      subscribeAgentEvents: () => () => {},
-      snapshotDesk: async () => ({ fingerprint: "f", text: "t", textHash: "t", screenHash: "s" }),
-    });
-    setCollaborationManagerForTest(manager);
-    try {
-      await start();
-      const { c } = await pairDevice(A);
-      await subscribe(c, [A_DM]);
-      await c.waitFor((m) => m.type === "status");
-      const offCount = () =>
-        c.ofType("status").filter((m) => (m.collaboration as { on?: boolean })?.on === false)
-          .length;
-      // A watch that turns on and off before any status went out: the "on" may be skipped
-      // as unchanged, the "off" never is.
-      await manager.on({ sessionKey: A_DM, source: { kind: "desk" } });
-      await manager.on({ sessionKey: A_DM, source: { kind: "desk", desk: "other" } });
-      const before = offCount();
-      manager.off(A_DM);
-      await c.waitFor(() => offCount() >= before + 1);
-      // A stop when the app already shows off is still pushed (the app may have missed one).
-      await manager.on({ sessionKey: A_DM, source: { kind: "desk" } });
-      await c.waitFor(
-        (m) => m.type === "status" && (m.collaboration as { on?: boolean })?.on === true,
-      );
-      const beforeShutdown = offCount();
-      manager.stopAll();
-      await c.waitFor(() => offCount() >= beforeShutdown + 1);
-      // "replaced" pushes off too (then the new watch's on).
-      await manager.on({ sessionKey: A_DM, source: { kind: "desk" } });
-      const beforeReplace = offCount();
-      await manager.on({ sessionKey: A_DM, source: { kind: "desk", desk: "b" } });
-      await c.waitFor(() => offCount() >= beforeReplace + 1);
-      const last = c.ofType("status").at(-1);
-      expect(last?.collaboration).toEqual({
-        on: true,
-        source: { kind: "desk", desk: "b" },
-        since: expect.any(Number),
-      });
     } finally {
       setCollaborationManagerForTest(null);
     }

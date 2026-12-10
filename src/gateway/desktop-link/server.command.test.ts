@@ -101,7 +101,7 @@ async function start(rosterWindowMs?: number) {
     listGroups: async () => [rosterGroups],
     rosterWindowMs,
     readStatus: statusFor,
-    statusPollMs: 60_000,
+    sessionStorePath: path.join(dir, "sessions.json"),
     now: () => nowMs,
     runCommand,
     log: { info: (msg) => logLines.push(msg), warn: (msg) => logLines.push(msg) },

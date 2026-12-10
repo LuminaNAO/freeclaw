@@ -120,7 +120,6 @@ async function start() {
     blobs: createDesktopBlobStore({ dir: path.join(dir, "desktop", "blobs"), now: () => nowMs }),
     listGroups: async () => [[{ id: "groupb", isMember: true, members: [{ uuid: B.slice(5) }] }]],
     readStatus: statusFor,
-    statusPollMs: 60_000,
     maxUploadBytes: MAX_UPLOAD,
     sessionStorePath: storePath,
     now: () => nowMs,
@@ -443,6 +442,10 @@ describe("desktop link canvas (desktop-link §6)", () => {
     a.c.ws.send(JSON.stringify({ type: "upload", data: "A".repeat(400 * 1024) }));
     await settle();
     expect(a.c.closed?.code).toBe(1009);
+    expect(server!.hub.subscribers().some((sub) => sub.deviceId === a.deviceId)).toBe(false);
+    expect(
+      (await getBlob("0".repeat(64), { authorization: `Bearer ${a.sessionToken}` })).status,
+    ).toBe(401);
 
     expect(peekDesktopUploads(A_DM)).toEqual([]);
     expect(peekDesktopUploads(B_DM)).toEqual([]);

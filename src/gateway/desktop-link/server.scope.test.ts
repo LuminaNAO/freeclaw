@@ -110,7 +110,7 @@ async function start(opts?: { scopeResendMinMs?: number }) {
     listGroups: async () => [{ accountId: "default", selfIds: [AGENT], groups: rosterGroups }],
     readStatus: statusFor,
     sessionExists: (key) => existing.has(key),
-    statusPollMs: 20,
+    sessionStorePath: path.join(dir, "sessions.json"),
     log: { info: (line) => logLines.push(line), warn: (line) => logLines.push(line) },
     now: () => nowMs,
     scopeResendMinMs: opts?.scopeResendMinMs,
@@ -213,10 +213,10 @@ describe("desktop link subscribed.scope (desktop-link §10)", () => {
     // A group enters scope.
     rosterGroups = [...rosterGroups, { id: "GroupThree", members: [member(A), member(AGENT)] }];
     await server!.rosters.refresh();
-    const second = await c.waitFor((m) => m.type === "subscribed" && c.subscribed().length === 2);
+    await c.waitFor((m) => m.type === "subscribed" && c.subscribed().length === 2);
     expect(c.subscribed()).toHaveLength(2);
     expect(keysOf(c.subscribed()[1])).toEqual([A_DM, GROUP_ONE, GROUP_TWO, GROUP_THREE]);
-    expect(second.mode).toBe("all-mine");
+    expect(c.subscribed()[1].mode).toBeUndefined();
 
     // A group leaves scope within the minute: held back, not sent yet.
     rosterGroups = rosterGroups.filter((g) => (g as { id: string }).id !== "GroupTwo");
@@ -256,17 +256,19 @@ describe("desktop link subscribed.scope (desktop-link §10)", () => {
     await c.waitFor(() => c.subscribed().length === 3);
     await settle();
     expect(c.subscribed()).toHaveLength(3);
-    expect(c.subscribed()[2]).toMatchObject({ mode: "list", sessions: [A_DM], refused: [] });
+    expect(Object.keys(c.subscribed()[2]).toSorted()).toEqual(["rev", "scope", "type"]);
   });
 });
 
 describe("desktop live scope regressions (§11)", () => {
-  it("polls context-only changes after compaction for all-mine before any run event", async () => {
+  it("pushes context-only changes after compaction for all-mine before any run event", async () => {
     await start();
     const { c, subscribed } = await device(A);
     expect(subscribed.agent).toEqual(expect.any(String));
     expect(c.messages.filter((m) => m.type === "run")).toHaveLength(0);
     contextUsed = 100;
+    server!.hub.statusChanged(GROUP_ONE);
+    server!.hub.statusChanged(A_DM);
     await c.waitFor(
       (m) => m.type === "status" && m.sessionKey === GROUP_ONE && m.contextUsed === 100,
     );
@@ -333,7 +335,7 @@ describe("desktop live scope regressions (§11)", () => {
   });
 });
 
-it("auto-compaction sends its fresh context while the store is stale and polls never restore the stale bar", async () => {
+it("auto-compaction sends its fresh context while the store is stale without restoring the stale bar", async () => {
   await start();
   const { c } = await device(A);
   emitAgentEvent({
@@ -349,6 +351,7 @@ it("auto-compaction sends its fresh context while the store is stale and polls n
   expect(latest()).toMatchObject({ contextUsed: 50, compactions: 1 });
   // Persistence catches up (or subsequent usage changes): the store becomes authoritative.
   contextUsed = 60;
+  server!.hub.statusChanged(GROUP_ONE);
   await c.waitFor((m) => m.type === "status" && m.sessionKey === GROUP_ONE && m.contextUsed === 60);
   expect(latest()?.contextUsed).toBe(60);
 });
