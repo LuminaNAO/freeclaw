@@ -21,10 +21,25 @@ export type AgentRunContext = {
   isCronRun?: boolean;
 };
 
+// Process-scoped: an agent run and a listener (the gateway, the desktop link) loaded from two
+// bundle copies of this module must still see the same events and run contexts.
+type AgentEventState = {
+  seqByRun: Map<string, number>;
+  listeners: Set<(evt: AgentEventPayload) => void>;
+  runContextById: Map<string, AgentRunContext>;
+};
+const AGENT_EVENT_STATE_KEY = Symbol.for("openclaw.agentEvents.state");
+const agentEventState = ((globalThis as unknown as Record<symbol, AgentEventState | undefined>)[
+  AGENT_EVENT_STATE_KEY
+] ??= {
+  seqByRun: new Map<string, number>(),
+  listeners: new Set<(evt: AgentEventPayload) => void>(),
+  runContextById: new Map<string, AgentRunContext>(),
+});
 // Keep per-run counters so streams stay strictly monotonic per runId.
-const seqByRun = new Map<string, number>();
-const listeners = new Set<(evt: AgentEventPayload) => void>();
-const runContextById = new Map<string, AgentRunContext>();
+const seqByRun = agentEventState.seqByRun;
+const listeners = agentEventState.listeners;
+const runContextById = agentEventState.runContextById;
 
 export function registerAgentRunContext(runId: string, context: AgentRunContext) {
   if (!runId) {
