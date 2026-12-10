@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { watch } from "chokidar";
 import { derivePromptTokens, normalizeUsage } from "../../agents/usage.js";
 import { resolveSessionFilePath } from "../../config/sessions/paths.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -105,6 +104,8 @@ function transcriptFields(file: string, entry: SessionEntry): Partial<SessionEnt
  * Neither per-session reads nor transcript writes go through that path. */
 export async function watchDesktopStatusStore(params: {
   paths: string[];
+  /** Route canonical keys to their configured index, including shared store layouts. */
+  pathForAgent?: (id: string) => string;
   changed: (key: string) => void;
   debounceMs?: number;
   warn?: (message: string) => void;
@@ -122,7 +123,12 @@ export async function watchDesktopStatusStore(params: {
     const previous = stores.get(store)!;
     const next = new Map<string, SessionEntry>();
     for (const [raw, entry] of Object.entries(data)) {
-      if (!entry || !parseDesktopSessionTarget(raw)) {
+      const target = parseDesktopSessionTarget(raw);
+      if (
+        !entry ||
+        !target ||
+        (params.pathForAgent && path.resolve(params.pathForAgent(target.agentId)) !== store)
+      ) {
         continue;
       }
       next.set(raw.toLowerCase(), project(entry));
@@ -212,16 +218,32 @@ export async function watchDesktopStatusStore(params: {
   for (const dir of dirs) {
     await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
   }
-  const watcher = watch(dirs, {
-    depth: 0,
-    ignoreInitial: true,
-    usePolling: false,
-    followSymlinks: false,
-    ignored: (file) => !dirs.includes(file) && !stores.has(file) && !file.endsWith(".jsonl"),
-  });
-  watcher.on("all", (_event, file) => queue(file));
-  watcher.on("error", () => params.warn?.("desktop link: session watcher error"));
-  await new Promise<void>((resolve) => watcher.once("ready", resolve));
+  // Watch directories, not files: atomic rename replaces the inode. One subscription per
+  // distinct store directory, shared by every device and every transcript in that store.
+  const watchers: fs.FSWatcher[] = [];
+  try {
+    for (const dir of dirs) {
+      const watcher = fs.watch(dir, { persistent: false }, (_event, name) => {
+        if (name) {
+          queue(path.join(dir, name));
+          return;
+        }
+        // Some platforms omit the filename. Stat candidates and only read changed files.
+        for (const file of [...stores.keys(), ...byFile.keys()]) {
+          if (path.dirname(file) === dir) {
+            queue(file);
+          }
+        }
+      });
+      watcher.on("error", () => params.warn?.("desktop link: session watcher error"));
+      watchers.push(watcher);
+    }
+  } catch (err) {
+    for (const watcher of watchers) {
+      watcher.close();
+    }
+    throw err;
+  }
   for (const file of stores.keys()) {
     safeRefresh(file);
   }
@@ -246,10 +268,12 @@ export async function watchDesktopStatusStore(params: {
       }
     },
     fullIndexReads: () => fullIndexReads,
-    async close() {
+    close() {
       off();
       clearTimeout(timer);
-      await watcher.close();
+      for (const watcher of watchers) {
+        watcher.close();
+      }
     },
   };
 }

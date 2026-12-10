@@ -10,6 +10,7 @@ import {
   isUnspecifiedAddress,
   resolveDesktopLinkConfig,
 } from "../../config/desktop-link.js";
+import { resolveStorePath } from "../../config/sessions/paths.js";
 import { resolveSessionStoreTargets } from "../../config/sessions/targets.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
 import { onDesktopDelivery } from "../../infra/desktop-delivery-events.js";
@@ -233,13 +234,13 @@ export async function startDesktopLinkServer(
   const runCommand = params.runCommand ?? runDesktopCommand;
 
   /** §10: every chat in this human's scope, with status where the session exists. */
-  const scopeFor = (signalId: string): DesktopScopeEntry[] =>
+  const scopeFor = (signalId: string, includeStatus = true): DesktopScopeEntry[] =>
     buildDesktopScope({
       cfg: getConfig(),
       signalId,
       sharedGroups: rosters.sharedGroupsFor(signalId),
       rosters,
-      sessionExists,
+      sessionExists: includeStatus ? sessionExists : () => false,
       readStatus: hub.readStatus,
     });
 
@@ -298,12 +299,12 @@ export async function startDesktopLinkServer(
       clearTimeout(state.timer);
       state.timer = null;
     }
-    let scope = scopeFor(state.sub.signalId);
+    let scope = scopeFor(state.sub.signalId, false);
     if (desktopScopeFingerprint(scope) === state.fingerprint) {
       return;
     }
     if (waitMs <= 0) {
-      sendSubscribed(state, scope);
+      sendSubscribed(state, scopeFor(state.sub.signalId));
       return;
     }
     // Too soon after the last one: send the scope as it is then (if it still differs).
@@ -312,9 +313,9 @@ export async function startDesktopLinkServer(
       if (scopeStates.get(state.sub) !== state) {
         return;
       }
-      scope = scopeFor(state.sub.signalId);
+      scope = scopeFor(state.sub.signalId, false);
       if (desktopScopeFingerprint(scope) !== state.fingerprint) {
-        sendSubscribed(state, scope);
+        sendSubscribed(state, scopeFor(state.sub.signalId));
       }
     }, waitMs);
     state.timer.unref?.();
@@ -842,6 +843,8 @@ export async function startDesktopLinkServer(
       paths: params.sessionStorePath
         ? [params.sessionStorePath]
         : resolveSessionStoreTargets(getConfig(), { allAgents: true }).map((t) => t.storePath),
+      pathForAgent: (id) =>
+        params.sessionStorePath ?? resolveStorePath(getConfig().session?.store, { agentId: id }),
       changed: hub.statusChanged,
       warn: log?.warn,
     });
@@ -941,7 +944,7 @@ export async function startDesktopLinkServer(
       accepting = false;
       offQueue();
       offRoster();
-      await statusStore?.close();
+      statusStore?.close();
       offAgent();
       offDelivery();
       offRawTool();
