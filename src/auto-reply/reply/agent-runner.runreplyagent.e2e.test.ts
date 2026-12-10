@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { PLAIN_FAILURE_TEXT } from "../../agents/plain-failure.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import * as sessions from "../../config/sessions.js";
 import type { TypingMode } from "../../config/types.js";
@@ -1189,13 +1190,8 @@ describe("runReplyAgent typing (heartbeat)", () => {
 
       expect(state.runEmbeddedPiAgentMock).toHaveBeenCalledTimes(1);
       const payload = Array.isArray(res) ? res[0] : res;
-      expect(payload).toMatchObject({
-        text: expect.stringContaining("Context limit exceeded during compaction"),
-      });
-      if (!payload) {
-        throw new Error("expected payload");
-      }
-      expect(payload.text?.toLowerCase()).toContain("reset");
+      // gateway-plain-errors §1: one plain line; the reset and its reason are logged.
+      expect(payload).toMatchObject({ text: PLAIN_FAILURE_TEXT });
       expect(sessionStore.main.sessionId).not.toBe(sessionId);
       expect(sessionStore.main.fallbackNoticeSelectedModel).toBeUndefined();
       expect(sessionStore.main.fallbackNoticeActiveModel).toBeUndefined();
@@ -1243,13 +1239,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
 
       expect(state.runEmbeddedPiAgentMock).toHaveBeenCalledTimes(1);
       const payload = Array.isArray(res) ? res[0] : res;
-      expect(payload).toMatchObject({
-        text: expect.stringContaining("Context limit exceeded"),
-      });
-      if (!payload) {
-        throw new Error("expected payload");
-      }
-      expect(payload.text?.toLowerCase()).toContain("reset");
+      expect(payload).toMatchObject({ text: PLAIN_FAILURE_TEXT });
       expect(sessionStore.main.sessionId).not.toBe(sessionId);
 
       const persisted = JSON.parse(await fs.readFile(storePath, "utf-8"));
@@ -1345,13 +1335,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
     const { run } = createMinimalRun();
     const res = await run();
     const payload = Array.isArray(res) ? res[0] : res;
-    expect(payload).toMatchObject({
-      text: expect.stringContaining("conversation is too large"),
-    });
-    if (!payload) {
-      throw new Error("expected payload");
-    }
-    expect(payload.text).toContain("/new");
+    expect(payload).toMatchObject({ text: PLAIN_FAILURE_TEXT });
   });
 
   it("surfaces overflow fallback when embedded payload text is whitespace-only", async () => {
@@ -1369,13 +1353,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
     const { run } = createMinimalRun();
     const res = await run();
     const payload = Array.isArray(res) ? res[0] : res;
-    expect(payload).toMatchObject({
-      text: expect.stringContaining("conversation is too large"),
-    });
-    if (!payload) {
-      throw new Error("expected payload");
-    }
-    expect(payload.text).toContain("/new");
+    expect(payload).toMatchObject({ text: PLAIN_FAILURE_TEXT });
   });
 
   it("resets the session after role ordering payloads", async () => {
@@ -1411,13 +1389,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
       const res = await run();
 
       const payload = Array.isArray(res) ? res[0] : res;
-      expect(payload).toMatchObject({
-        text: expect.stringContaining("Message ordering conflict"),
-      });
-      if (!payload) {
-        throw new Error("expected payload");
-      }
-      expect(payload.text?.toLowerCase()).toContain("reset");
+      expect(payload).toMatchObject({ text: PLAIN_FAILURE_TEXT });
       expect(sessionStore.main.sessionId).not.toBe(sessionId);
       await expect(fs.access(transcriptPath)).rejects.toBeDefined();
 
@@ -1450,7 +1422,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
       const res = await run();
 
       expect(res).toMatchObject({
-        text: expect.stringContaining("Session history was corrupted"),
+        text: PLAIN_FAILURE_TEXT,
       });
       expect(sessionStore.main).toBeUndefined();
       await expect(fs.access(transcriptPath)).rejects.toThrow();
@@ -1487,7 +1459,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
       const res = await run();
 
       expect(res).toMatchObject({
-        text: expect.stringContaining("Agent failed before reply"),
+        text: PLAIN_FAILURE_TEXT,
       });
       expect(sessionStore.main).toBeDefined();
       await expect(fs.access(transcriptPath)).resolves.toBeUndefined();
@@ -1525,7 +1497,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
         const res = await run();
 
         expect(res).toMatchObject({
-          text: expect.stringContaining("Session history was corrupted"),
+          text: PLAIN_FAILURE_TEXT,
         });
         expect(sessionStore.main).toBeUndefined();
         await expect(fs.access(transcriptPath)).rejects.toThrow();
@@ -1535,7 +1507,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
     });
   });
 
-  it("returns friendly message for role ordering errors thrown as exceptions", async () => {
+  it("returns the plain failure line for role ordering errors thrown as exceptions", async () => {
     state.runEmbeddedPiAgentMock.mockImplementationOnce(async () => {
       throw new Error("400 Incorrect role information");
     });
@@ -1543,15 +1515,10 @@ describe("runReplyAgent typing (heartbeat)", () => {
     const { run } = createMinimalRun({});
     const res = await run();
 
-    expect(res).toMatchObject({
-      text: expect.stringContaining("Message ordering conflict"),
-    });
-    expect(res).toMatchObject({
-      text: expect.not.stringContaining("400"),
-    });
+    expect(res).toMatchObject({ text: PLAIN_FAILURE_TEXT });
   });
 
-  it("rewrites Bun socket errors into friendly text", async () => {
+  it("turns Bun socket errors into the plain failure line", async () => {
     state.runEmbeddedPiAgentMock.mockImplementationOnce(async () => ({
       payloads: [
         {
@@ -1566,9 +1533,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
     const res = await run();
     const payloads = Array.isArray(res) ? res : res ? [res] : [];
     expect(payloads.length).toBe(1);
-    expect(payloads[0]?.text).toContain("LLM connection failed");
-    expect(payloads[0]?.text).toContain("socket connection was closed unexpectedly");
-    expect(payloads[0]?.text).toContain("```");
+    expect(payloads[0]?.text).toBe(PLAIN_FAILURE_TEXT);
   });
 });
 

@@ -659,9 +659,11 @@ function auditSummaryQuality(params: {
  * Falls back to legacy names "Every Session" and "Safety".
  * Limited to 2000 chars to avoid bloating the summary.
  */
-async function readWorkspaceContextForSummary(): Promise<string> {
+async function readWorkspaceContextForSummary(workspaceDir: string): Promise<string> {
   const MAX_SUMMARY_CONTEXT_CHARS = 2000;
-  const workspaceDir = process.cwd();
+  if (!workspaceDir) {
+    return "";
+  }
   const agentsPath = path.join(workspaceDir, "AGENTS.md");
 
   try {
@@ -974,7 +976,7 @@ export default function compactionSafeguardExtension(api: ExtensionAPI): void {
       summary = appendSummarySection(summary, fileOpsSummary);
 
       // Append workspace critical context (Session Startup + Red Lines from AGENTS.md)
-      const workspaceContext = await readWorkspaceContextForSummary();
+      const workspaceContext = await readWorkspaceContextForSummary(ctx.cwd);
       if (workspaceContext) {
         summary = appendSummarySection(summary, workspaceContext);
       }

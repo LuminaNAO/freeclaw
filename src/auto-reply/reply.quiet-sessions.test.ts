@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { PLAIN_FAILURE_TEXT } from "../agents/plain-failure.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 /**
@@ -145,14 +146,14 @@ function mockRunErrorPayload() {
 }
 
 describe("quiet sessions: errorReplies (ARCH §3.1)", () => {
-  it("unset: a failing turn posts the ⚠️ notice as today", async () => {
+  it("unset: a failing turn posts the plain failure line (gateway-plain-errors §1)", async () => {
     await withTempHome(async (home) => {
       const cfg = makeQuietCfg(home);
       await seedSession(cfg, {});
       mockRunFailure();
       const sent = await dispatch(cfg, groupMessage("hello"));
       const texts = sent.map((entry) => entry.payload.text ?? "");
-      expect(texts.some((text) => text.startsWith("⚠️ Agent failed before reply"))).toBe(true);
+      expect(texts).toEqual([PLAIN_FAILURE_TEXT]);
     });
   });
 
@@ -172,13 +173,13 @@ describe("quiet sessions: errorReplies (ARCH §3.1)", () => {
     });
   });
 
-  it("unset: provider error text (isError payload) is posted as today", async () => {
+  it("unset: provider error text (isError payload) is posted as the plain failure line", async () => {
     await withTempHome(async (home) => {
       const cfg = makeQuietCfg(home);
       await seedSession(cfg, {});
       mockRunErrorPayload();
       const sent = await dispatch(cfg, groupMessage("hello"));
-      expect(sent.map((entry) => entry.payload.text)).toContain("LLM error: 529 overloaded_error");
+      expect(sent.map((entry) => entry.payload.text)).toEqual([PLAIN_FAILURE_TEXT]);
     });
   });
 

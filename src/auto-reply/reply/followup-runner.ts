@@ -5,6 +5,7 @@ import { lookupContextTokens } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { runWithModelFallback } from "../../agents/model-fallback.js";
 import { runEmbeddedPiAgent } from "../../agents/pi-embedded.js";
+import { toPlainFailurePayloads } from "../../agents/plain-failure.js";
 import { applySessionContextLimitToTokens } from "../../agents/session-context-limit.js";
 import { assertRunDeadline, createRunDeadline, runDeadlineParams } from "../../agents/timeout.js";
 import type { SessionEntry } from "../../config/sessions.js";
@@ -277,12 +278,16 @@ export function createFollowupRunner(params: {
       }
 
       // Quiet sessions ARCH §3.1: drop provider error text when `errorReplies: false`.
-      const payloadArray = await filterErrorPayloadsForQuietSession({
-        entry: (sessionKey ? sessionStore?.[sessionKey] : undefined) ?? sessionEntry,
-        sessionKey,
-        storePath,
-        payloads: runResult.payloads ?? [],
-      });
+      const payloadArray = toPlainFailurePayloads(
+        await filterErrorPayloadsForQuietSession({
+          entry: (sessionKey ? sessionStore?.[sessionKey] : undefined) ?? sessionEntry,
+          sessionKey,
+          storePath,
+          payloads: runResult.payloads ?? [],
+        }),
+        // gateway-plain-errors §1: one plain line on the channel, full error in the log.
+        { runId, sessionKey, source: "followup run" },
+      );
       if (payloadArray.length === 0) {
         return;
       }

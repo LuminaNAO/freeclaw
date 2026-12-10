@@ -61,6 +61,8 @@ export type EmbeddedPiRunResult = {
     mediaUrls?: string[];
     replyToId?: string;
     isError?: boolean;
+    /** A failed-tool warning in an answered run, not a failed run (gateway-plain-errors §1). */
+    isToolWarning?: boolean;
   }>;
   meta: EmbeddedPiRunMeta;
   // True if a messaging tool (telegram, whatsapp, discord, slack, sessions_send)

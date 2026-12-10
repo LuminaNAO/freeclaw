@@ -90,7 +90,7 @@ export async function resolveCommandsSystemPromptBundle(
     config: params.cfg,
     agentId: sessionAgentId,
     workspaceDir,
-    cwd: process.cwd(),
+    cwd: workspaceDir,
     runtime: {
       host: "unknown",
       os: "unknown",

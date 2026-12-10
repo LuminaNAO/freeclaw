@@ -76,7 +76,7 @@ type PluginCfg = {
   timeoutMs?: number;
 };
 
-export function createLlmTaskTool(api: OpenClawPluginApi) {
+export function createLlmTaskTool(api: OpenClawPluginApi, opts?: { workspaceDir?: string }) {
   return {
     name: "llm-task",
     label: "LLM Task",
@@ -214,7 +214,9 @@ export function createLlmTaskTool(api: OpenClawPluginApi) {
         const result = await runEmbeddedPiAgent({
           sessionId,
           sessionFile,
-          workspaceDir: api.config?.agents?.defaults?.workspace ?? process.cwd(),
+          // The calling run's own workspace (stale-cwd §2), else the configured default.
+          workspaceDir:
+            opts?.workspaceDir?.trim() || api.config?.agents?.defaults?.workspace || tmpDir,
           config: api.config,
           prompt: fullPrompt,
           timeoutMs,

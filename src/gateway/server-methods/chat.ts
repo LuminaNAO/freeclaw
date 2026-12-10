@@ -3,6 +3,7 @@ import path from "node:path";
 import { CURRENT_SESSION_VERSION } from "@mariozechner/pi-coding-agent";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { resolveThinkingDefault } from "../../agents/model-selection.js";
+import { toPlainFailureText } from "../../agents/plain-failure.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
@@ -1391,7 +1392,14 @@ export const chatHandlers: GatewayRequestHandlers = {
           });
         })
         .catch((err) => {
-          const error = errorShape(ErrorCodes.UNAVAILABLE, String(err));
+          // gateway-plain-errors §1: the client (and a cached idempotent retry) gets one plain line;
+          // the full error is logged once, with the run id.
+          const plain = toPlainFailureText(err, {
+            runId: clientRunId,
+            sessionKey: rawSessionKey,
+            source: "chat.send",
+          });
+          const error = errorShape(ErrorCodes.UNAVAILABLE, plain);
           setGatewayDedupeEntry({
             dedupe: context.dedupe,
             key: `chat:${clientRunId}`,
@@ -1401,7 +1409,7 @@ export const chatHandlers: GatewayRequestHandlers = {
               payload: {
                 runId: clientRunId,
                 status: "error" as const,
-                summary: String(err),
+                summary: plain,
               },
               error,
             },
@@ -1410,18 +1418,24 @@ export const chatHandlers: GatewayRequestHandlers = {
             context,
             runId: clientRunId,
             sessionKey: rawSessionKey,
-            errorMessage: String(err),
+            errorMessage: plain,
           });
         })
         .finally(() => {
           context.chatAbortControllers.delete(clientRunId);
         });
     } catch (err) {
-      const error = errorShape(ErrorCodes.UNAVAILABLE, String(err));
+      // gateway-plain-errors §1: plain line to the client and the dedupe cache; full error logged.
+      const plain = toPlainFailureText(err, {
+        runId: clientRunId,
+        sessionKey: rawSessionKey,
+        source: "chat.send",
+      });
+      const error = errorShape(ErrorCodes.UNAVAILABLE, plain);
       const payload = {
         runId: clientRunId,
         status: "error" as const,
-        summary: String(err),
+        summary: plain,
       };
       setGatewayDedupeEntry({
         dedupe: context.dedupe,

@@ -1,3 +1,4 @@
+import { toPlainFailureText } from "../../agents/plain-failure.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import {
   isRenderablePayload,
@@ -48,7 +49,12 @@ export function normalizeReplyPayloadsForDelivery(
     if (shouldSuppressReasoningPayload(payload)) {
       continue;
     }
-    const parsed = parseReplyDirectives(payload.text ?? "");
+    // gateway-plain-errors §1: a failed run reaches the channel as one plain line.
+    const rawText =
+      payload.isError && !payload.isToolWarning && payload.text
+        ? toPlainFailureText(payload.text, { source: "delivery" })
+        : payload.text;
+    const parsed = parseReplyDirectives(rawText ?? "");
     const explicitMediaUrls = payload.mediaUrls ?? parsed.mediaUrls;
     const explicitMediaUrl = payload.mediaUrl ?? parsed.mediaUrl;
     const mergedMedia = mergeMediaUrls(
