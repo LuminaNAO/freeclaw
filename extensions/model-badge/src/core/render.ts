@@ -44,6 +44,12 @@ export function markLayerSvg(mark: Mark, size: number): string {
     `rx="${n((size * MARK_GEOMETRY.bar.h) / 2)}" fill="${mark.color}"/>` +
     `<circle cx="${n(c)}" cy="${n(c)}" r="${n(r)}" fill="${mark.color}" stroke="${RING}" ` +
     `stroke-width="${n(size * MARK_GEOMETRY.disc.stroke)}"/>` +
+    // A light inner ring for very dark marks, inside the dark ring and clear of the area
+    // the mark detector samples (§2c.9).
+    (mark.outline
+      ? `<circle cx="${n(c)}" cy="${n(c)}" r="${n(r * 0.87)}" fill="none" ` +
+        `stroke="${mark.outline}" stroke-width="${n(size * 0.008)}"/>`
+      : "") +
     `<text x="${n(c)}" y="${n(baseline)}" font-family="DejaVu Sans, Verdana, sans-serif" ` +
     `font-weight="bold" font-size="${n(font)}" fill="${mark.text}" text-anchor="middle">` +
     `${xmlEscape(mark.letter)}</text></g>`

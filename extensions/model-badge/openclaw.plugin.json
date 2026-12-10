@@ -39,7 +39,7 @@
     },
     "badges": {
       "label": "Badge Rules",
-      "help": "Ordered rules mapping model ids to marks: { pattern (regex), letter, color (#RRGGBB), textDark? }. Unmatched models get a generated mark."
+      "help": "Ordered rules mapping model ids to marks: { pattern (case-insensitive regex), letter, color (#RRGGBB), textDark?, outline? (#RRGGBB light ring for dark marks) }. First match wins. When unset, the shipped registry applies (see README); setting badges replaces it entirely. A rule with letter \"?\" is the unknown mark: it is never painted over a picture a target already shows."
     },
     "targets": {
       "label": "Target Overrides",
@@ -164,10 +164,29 @@
             },
             "textDark": {
               "type": "boolean"
+            },
+            "outline": {
+              "type": "string"
             }
           },
           "required": ["pattern", "letter", "color"]
-        }
+        },
+        "default": [
+          { "pattern": "claude-fable", "letter": "F", "color": "#FFD700" },
+          { "pattern": "gpt-6.*-sol", "letter": "S", "color": "#F5E9CF" },
+          { "pattern": "gpt-6.*-astra", "letter": "A", "color": "#F5F5F5" },
+          { "pattern": "(?:kimi|\\bk3\\b).*\\b1m\\b", "letter": "KH", "color": "#2E6BD6" },
+          { "pattern": "kimi|\\bk3\\b", "letter": "KL", "color": "#5DADE2" },
+          { "pattern": "grok-4\\.7", "letter": "G", "color": "#000000", "outline": "#F5F5F5" },
+          { "pattern": "claude-opus", "letter": "O", "color": "#9B59D0" },
+          { "pattern": "claude-sonnet", "letter": "SN", "color": "#E67E22" },
+          { "pattern": "claude-haiku", "letter": "H", "color": "#1ABC9C" },
+          { "pattern": "deepseek-v4.*pro", "letter": "DS", "color": "#4A6FA5" },
+          { "pattern": "deepseek.*flash", "letter": "DF", "color": "#8FB3D9" },
+          { "pattern": "qwen.*max", "letter": "QM", "color": "#8A0303" },
+          { "pattern": "qwen", "letter": "QL", "color": "#E74C3C" },
+          { "pattern": ".*", "letter": "?", "color": "#95A5A6" }
+        ]
       },
       "targets": {
         "type": "object",

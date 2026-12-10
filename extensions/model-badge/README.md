@@ -56,7 +56,7 @@ bundled default). Enable it with `openclaw plugins enable model-badge`.
     "groups": { "mode": "all", "ids": [] }, // all | include | exclude: which groups this agent paints
   },
   "operators": ["<sender id>"],
-  "badges": [{ "pattern": "opus", "letter": "O", "color": "#9B59D0" }],
+  "badges": null, // unset = the shipped registry below; a list replaces it entirely
   "targets": { "<target id>": { "motif": "waves", "palette": "ocean", "base": "adopt" } }, // base: adopt (default) | generate
   "steering": { "allowGroupMembers": true, "rules": [] }, // false: operator-only
   "ask": { "mode": "ask", "expireMs": 604800000 }, // ask | paint | skip (ARCH §2c.14)
@@ -70,6 +70,35 @@ bundled default). Enable it with `openclaw plugins enable model-badge`.
   // default the flat vector clause, "" = no style clause)
 }
 ```
+
+### Badge registry (shipped default)
+
+With `badges` unset, a fresh install uses the operators' approved registry, shipped as data
+(`src/core/registry-defaults.ts`, mirrored as the schema default in `openclaw.plugin.json`).
+Patterns are case-insensitive regular expressions tried in order against the full model id
+and the part after the provider key; the first match wins.
+
+| Pattern                    | Mark | Colour                       |
+| -------------------------- | ---- | ---------------------------- |
+| `claude-fable`             | F    | `#FFD700` gold               |
+| `gpt-6.*-sol`              | S    | `#F5E9CF` cream              |
+| `gpt-6.*-astra`            | A    | `#F5F5F5` white              |
+| `(?:kimi\|\bk3\b).*\b1m\b` | KH   | `#2E6BD6` dark blue          |
+| `kimi\|\bk3\b`             | KL   | `#5DADE2` light blue         |
+| `grok-4\.7`                | G    | `#000000`, outline `#F5F5F5` |
+| `claude-opus`              | O    | `#9B59D0`                    |
+| `claude-sonnet`            | SN   | `#E67E22`                    |
+| `claude-haiku`             | H    | `#1ABC9C`                    |
+| `deepseek-v4.*pro`         | DS   | `#4A6FA5`                    |
+| `deepseek.*flash`          | DF   | `#8FB3D9`                    |
+| `qwen.*max`                | QM   | `#8A0303` blood red          |
+| `qwen`                     | QL   | `#E74C3C` red                |
+| `.*`                       | ?    | `#95A5A6` grey (unknown)     |
+
+To override, set `plugins.entries.model-badge.config.badges` to your own ordered list of
+`{ "pattern", "letter", "color", "textDark"?, "outline"? }`. The list replaces the
+registry (it is not merged), so copy the rows you want to keep; `[]` means no rules (every
+model gets a generated fallback mark). A rule whose letter is `?` is the unknown mark.
 
 State lives in `<gateway state dir>/plugins/model-badge/`: `style.json` (shared) and one
 directory per provider with `applied.json`, `status.json`, `writer.lease`, `assets/` and
