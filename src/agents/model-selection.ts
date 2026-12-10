@@ -14,6 +14,7 @@ import {
 } from "./agent-scope.js";
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "./defaults.js";
 import type { ModelCatalogEntry } from "./model-catalog.js";
+import { MODEL_NOT_ALLOWED_REASON, type ModelNotAllowed } from "./model-not-allowed.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { normalizeGoogleModelId } from "./models-config.providers.js";
 
@@ -585,6 +586,8 @@ export function resolveAllowedModelRef(params: {
   | { ref: ModelRef; key: string }
   | {
       error: string;
+      /** Set when the allowlist rejected a resolved model (gateway-plain-errors §1). */
+      notAllowed?: ModelNotAllowed;
     } {
   const trimmed = params.raw.trim();
   if (!trimmed) {
@@ -612,7 +615,14 @@ export function resolveAllowedModelRef(params: {
     defaultModel: params.defaultModel,
   });
   if (!status.allowed) {
-    return { error: `model not allowed: ${status.key}` };
+    return {
+      error: `model not allowed: ${status.key}`,
+      notAllowed: {
+        reason: MODEL_NOT_ALLOWED_REASON,
+        provider: resolved.ref.provider,
+        model: resolved.ref.model,
+      },
+    };
   }
 
   return { ref: resolved.ref, key: status.key };
