@@ -480,6 +480,72 @@ describe("resolveSessionDeliveryTarget", () => {
     });
   });
 
+  describe("heartbeat turn in a session other than the heartbeat session", () => {
+    const heartbeat = { target: "telegram", to: "-100900" } as const;
+    const groupEntry = {
+      sessionId: "sess-other-group",
+      updatedAt: 1,
+      chatType: "group" as const,
+      lastChannel: "telegram" as const,
+      lastTo: "-100222",
+      deliveryContext: { channel: "telegram", to: "-100222" },
+    };
+
+    it("routes to the session's own chat instead of heartbeat.to", () => {
+      const resolved = resolveHeartbeatDeliveryTarget({
+        cfg: {},
+        entry: groupEntry,
+        heartbeat,
+        isHeartbeatSession: false,
+      });
+      expect(resolved.channel).toBe("telegram");
+      expect(resolved.to).toBe("-100222");
+    });
+
+    it("keeps heartbeat.to for the heartbeat session itself", () => {
+      const resolved = resolveHeartbeatDeliveryTarget({ cfg: {}, entry: groupEntry, heartbeat });
+      expect(resolved.to).toBe("-100900");
+    });
+
+    it("falls back to heartbeat.to when the session has no deliverable route", () => {
+      const resolved = resolveHeartbeatDeliveryTarget({
+        cfg: {},
+        entry: { sessionId: "s", updatedAt: 1, lastChannel: "webchat", lastTo: "session:x" },
+        heartbeat,
+        isHeartbeatSession: false,
+      });
+      expect(resolved.channel).toBe("telegram");
+      expect(resolved.to).toBe("-100900");
+    });
+
+    it("stays silent with target none", () => {
+      const resolved = resolveHeartbeatDeliveryTarget({
+        cfg: {},
+        entry: groupEntry,
+        heartbeat: { target: "none" },
+        isHeartbeatSession: false,
+      });
+      expect(resolved.channel).toBe("none");
+    });
+
+    it("honours directPolicy block for the session's own DM", () => {
+      const resolved = resolveHeartbeatDeliveryTarget({
+        cfg: {},
+        entry: {
+          sessionId: "s",
+          updatedAt: 1,
+          chatType: "direct",
+          lastChannel: "telegram",
+          lastTo: "5551234",
+        },
+        heartbeat: { ...heartbeat, directPolicy: "block" },
+        isHeartbeatSession: false,
+      });
+      expect(resolved.channel).toBe("none");
+      expect(resolved.reason).toBe("dm-blocked");
+    });
+  });
+
   it("allows heartbeat delivery to Discord DMs by default", () => {
     const cfg: OpenClawConfig = {};
     const resolved = resolveHeartbeatDeliveryTarget({

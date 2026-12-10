@@ -96,7 +96,7 @@ and logged; a message that is only `HEARTBEAT_OK` is dropped.
         accountId: "ops-bot", // optional multi-account channel id
         prompt: "Read HEARTBEAT.md if it exists (workspace context). Follow it strictly. Do not infer or repeat old tasks from prior chats. If nothing needs attention, reply HEARTBEAT_OK.",
         ackMaxChars: 300, // max chars allowed after HEARTBEAT_OK
-        compactAt: 100000, // optional; default min(100k, half the model window); clamped to min(150k, half); "off" disables
+        compactAt: 100000, // optional; default min(100k, half the model window); clamped to min(256k, half); "off" disables
         compactInstructions: "Keep open todos and decisions.", // optional
       },
     },
@@ -230,7 +230,7 @@ Use `accountId` to target a specific account on multi-account channels like Tele
 - `prompt`: overrides the default prompt body (not merged).
 - `ackMaxChars`: max chars allowed after `HEARTBEAT_OK` before delivery.
 - `suppressToolErrorWarnings`: when true, suppresses tool error warning payloads during heartbeat runs.
-- `compactAt`: heartbeat session compaction threshold in tokens. Before each heartbeat turn, if the heartbeat session's context is above it, the session is compacted first (same compaction as `/compact`, memory flush included) on the session's own model (the model a normal message to that session would run on: its stored model override or its parent's, else the channel model override, else the agent default), then the turn runs on the compacted session. Neither `model` (the heartbeat turn model) nor `agents.defaults.compaction.model` is used for this pre-turn compaction. Compaction inside a running turn (overflow) is unchanged and uses that turn's model. Default (unset): `min(100000, half the session model's context window)`; explicit values are clamped to `min(150000, half the window)`. Skipped while a run is active on the session or the gateway is draining (retried at the next heartbeat). A compaction that fails with an error is logged as a warning and retried at the next heartbeat. A compaction that finds nothing to summarize (everything left is the recent tail compaction always keeps) is not a failure: it is logged once at info level with the token count, and the heartbeat makes no new attempt (no memory flush, no compaction) until the session has grown by at least 20 % of the threshold past that count, or a compaction by any other path (`/compact`, in a running turn) has succeeded. Quiet: one log line, nothing sent to chats; `openclaw status` shows the heartbeat session size, threshold and last compaction. Set `"off"` to disable.
+- `compactAt`: heartbeat session compaction threshold in tokens. Before each heartbeat turn, if the heartbeat session's context is above it, the session is compacted first (same compaction as `/compact`, memory flush included) on the session's own model (the model a normal message to that session would run on: its stored model override or its parent's, else the channel model override, else the agent default), then the turn runs on the compacted session. Neither `model` (the heartbeat turn model) nor `agents.defaults.compaction.model` is used for this pre-turn compaction. Compaction inside a running turn (overflow) is unchanged and uses that turn's model. Default (unset): `min(100000, half the session model's context window)`; explicit values are clamped to `min(256000, half the window)`. Skipped while a run is active on the session or the gateway is draining (retried at the next heartbeat). A compaction that fails with an error is logged as a warning and retried at the next heartbeat. A compaction that finds nothing to summarize (everything left is the recent tail compaction always keeps) is not a failure: it is logged once at info level with the token count, and the heartbeat makes no new attempt (no memory flush, no compaction) until the session has grown by at least 20 % of the threshold past that count, or a compaction by any other path (`/compact`, in a running turn) has succeeded. Quiet: one log line, nothing sent to chats; `openclaw status` shows the heartbeat session size, threshold and last compaction. Set `"off"` to disable.
 - `compactInstructions`: optional custom instructions passed to that compaction.
 - `activeHours`: restricts heartbeat runs to a time window. Object with `start` (HH:MM, inclusive; use `00:00` for start-of-day), `end` (HH:MM exclusive; `24:00` allowed for end-of-day), and optional `timezone`.
   - Omitted or `"user"`: uses your `agents.defaults.userTimezone` if set, otherwise falls back to the host system timezone.
@@ -247,6 +247,12 @@ Use `accountId` to target a specific account on multi-account channels like Tele
 - `session` only affects the run context; delivery is controlled by `target` and `to`.
 - To deliver to a specific channel/recipient, set `target` + `to`. With
   `target: "last"`, delivery uses the last external channel for that session.
+- `target`, `to` and `accountId` route the heartbeat session's own beats only. When a
+  wake, cron reminder or exec event runs a heartbeat turn in a different session (for
+  example another group chat), the reply goes to that session's own chat and its stored
+  route is left unchanged. Only a session with no deliverable route of its own (for
+  example a webchat-only session) falls back to `target`/`to`. `target: "none"` still
+  keeps every heartbeat turn silent.
 - Heartbeat deliveries allow direct/DM targets by default. Set `directPolicy: "block"` to suppress direct-target sends while still running the heartbeat turn.
 - If the main queue is busy, the heartbeat is skipped and retried later.
 - If `target` resolves to no external destination, the run still happens but no

@@ -3,12 +3,12 @@
  *
  * W = max context window of the model the heartbeat session uses.
  * - Default threshold: min(100k, 0.5 × W).
- * - Explicit `heartbeat.compactAt` (tokens) is clamped to min(150k, 0.5 × W).
+ * - Explicit `heartbeat.compactAt` (tokens) is clamped to min(256k, 0.5 × W).
  * - `heartbeat.compactAt: "off"` disables heartbeat compaction.
  */
 
 export const HEARTBEAT_COMPACT_DEFAULT_TOKENS = 100_000;
-export const HEARTBEAT_COMPACT_MAX_TOKENS = 150_000;
+export const HEARTBEAT_COMPACT_MAX_TOKENS = 256_000;
 export const HEARTBEAT_COMPACT_MAX_WINDOW_SHARE = 0.5;
 
 export type HeartbeatCompactAt = number | "off" | undefined;

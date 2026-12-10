@@ -282,7 +282,7 @@ export type AgentDefaultsConfig = {
      * Compact the heartbeat session before a heartbeat turn once its context is above this many
      * tokens. Compaction runs on the session's own model, never on heartbeat.model.
      * Default (unset): min(100k, half that model's context window). Explicit values are
-     * clamped to min(150k, half the window). "off" disables heartbeat compaction.
+     * clamped to min(256k, half the window). "off" disables heartbeat compaction.
      */
     compactAt?: number | "off";
     /** Optional custom instructions passed to heartbeat compaction. */

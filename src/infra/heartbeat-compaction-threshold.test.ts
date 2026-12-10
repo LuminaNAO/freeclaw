@@ -16,10 +16,28 @@ describe("resolveHeartbeatCompactionThreshold (ARCH §3)", () => {
     ).toBe(140_000);
   });
 
-  it("clamps an explicit 200k to 150k", () => {
+  it("keeps an explicit 200k on a 1M model", () => {
     expect(
       resolveHeartbeatCompactionThreshold({ contextWindowTokens: 1_000_000, compactAt: 200_000 }),
-    ).toBe(150_000);
+    ).toBe(200_000);
+  });
+
+  it("keeps an explicit 256k on a 1M model", () => {
+    expect(
+      resolveHeartbeatCompactionThreshold({ contextWindowTokens: 1_000_000, compactAt: 256_000 }),
+    ).toBe(256_000);
+  });
+
+  it("clamps an explicit 256k on a 262144 model to half the window", () => {
+    expect(
+      resolveHeartbeatCompactionThreshold({ contextWindowTokens: 262_144, compactAt: 256_000 }),
+    ).toBe(131_072);
+  });
+
+  it("clamps an explicit 300k to 256k", () => {
+    expect(
+      resolveHeartbeatCompactionThreshold({ contextWindowTokens: 1_000_000, compactAt: 300_000 }),
+    ).toBe(256_000);
   });
 
   it("clamps an explicit 140k on a 200k model to 100k", () => {
