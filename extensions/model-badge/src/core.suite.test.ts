@@ -155,15 +155,22 @@ for (const backend of ["signal", "fakechat"] as const) {
       await e.stop();
     });
 
-    it("C2/§3.2: a model added with a new mark → generated for every live target, no repaint", async () => {
+    it("C2/§3.2 + item 5: a model added mid-run renders nothing and repaints nothing; the next startup sweep generates it for every live target", async () => {
       const { w, e } = await started();
       const renders = w.renderCalls();
       const n = w.sends().length;
       w.setModels({ prov: [...MODELS, "zeta-new"] });
       await w.settle();
-      expect(w.renderCalls() - renders).toBe(2);
+      await e.runPass("periodic");
+      await w.settle();
+      expect(w.renderCalls() - renders).toBe(0);
       expect(w.sends()).toHaveLength(n);
       await e.stop();
+      const e2 = await w.startEngine({ instanceId: "restarted" });
+      await w.settle();
+      expect(w.renderCalls() - renders).toBe(2);
+      expect(w.sends()).toHaveLength(n);
+      await e2.stop();
     });
 
     it("C3/§3.2 + item 1: a removed model → the pinned target keeps its picture (no '?' over it), reported; its applied asset is never pruned", async () => {
@@ -210,15 +217,19 @@ for (const backend of ["signal", "fakechat"] as const) {
       await e.stop();
     });
 
-    it("C5/§3.3: target added → its base and marks generated, then painted once", async () => {
+    it("C5/§3.3 + item 5: target added → its desired asset generated, painted once; its other marks wait for the startup sweep", async () => {
       const { w, e } = await started();
       const renders = w.renderCalls();
       w.addTarget(C);
       await w.settle();
       expect(w.targetSends(C)).toHaveLength(1);
       expect(w.letterOf(w.targetSends(C)[0])).toBe("F");
-      expect(w.renderCalls() - renders).toBe(5);
+      expect(w.renderCalls() - renders).toBe(1);
       await e.stop();
+      const e2 = await w.startEngine({ instanceId: "restarted" });
+      await w.settle();
+      expect(w.renderCalls() - renders).toBe(5);
+      await e2.stop();
     });
 
     it("C5b: a target the provider lists but the store has never seen is picked up by the periodic pass", async () => {

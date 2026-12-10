@@ -155,25 +155,25 @@ async function run(seed: number, backend: "signal" | "fakechat") {
       failures.push(`${k}: desired ${s.desired.hash} but showing ${s.applied?.hash ?? "nothing"}`);
     }
   }
-  // Generate/prune: every required asset is on disk, and anything else on disk is still
-  // referenced by applied.json (an asset a target shows is never pruned).
-  const view = e.view()!;
-  const requiredSet = new Set(e.refs().flatMap((ref) => view.requiredFor(ref).map((j) => j.hash)));
-  const appliedSet = new Set(Object.values(e.applied().targets).map((a) => a.hash));
-  const onDisk = new Set(w.assets().map((f) => f.slice(f.lastIndexOf("/") + 1, -4)));
-  const missingRequired = [...requiredSet].filter((h) => !onDisk.has(h));
-  const unreferenced = [...onDisk].filter((h) => !requiredSet.has(h) && !appliedSet.has(h));
-
   const before = w.sends().length;
   await e.runPass("periodic");
   await w.settle(900_000);
   const extra = w.sends().length - before;
 
+  // Item 5: the full generate/prune happens at startup only. After a restart's sweep,
+  // every required asset is on disk, and anything else on disk is still referenced by
+  // applied.json (an asset a target shows is never pruned).
   await e.stop();
   const e2 = await w.startEngine({ instanceId: "after-restart" });
   const beforeRestart = w.sends().length;
   await w.settle(300_000);
   const restartSends = w.sends().length - beforeRestart;
+  const view = e2.view()!;
+  const requiredSet = new Set(e2.refs().flatMap((ref) => view.requiredFor(ref).map((j) => j.hash)));
+  const appliedSet = new Set(Object.values(e2.applied().targets).map((a) => a.hash));
+  const onDisk = new Set(w.assets().map((f) => f.slice(f.lastIndexOf("/") + 1, -4)));
+  const missingRequired = [...requiredSet].filter((h) => !onDisk.has(h));
+  const unreferenced = [...onDisk].filter((h) => !requiredSet.has(h) && !appliedSet.has(h));
   await e2.stop();
 
   const outside = writes.filter((p) => !p.startsWith(`${w.paths.rootDir}/`));

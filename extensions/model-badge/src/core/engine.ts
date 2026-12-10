@@ -270,6 +270,9 @@ export function createEngine(deps: EngineDeps) {
   let currentSend: Promise<void> | null = null;
   let rebuildPromise: Promise<void> | null = null;
   let rebuildAgain = false;
+  let sweepAgain = false;
+  // The available models at the last startup sweep (persisted in status.cache.sweep).
+  let sweptModels: string[] | null = null;
   let writeChain: Promise<void> = Promise.resolve();
   // Item 4: explicit human requests (repaint, regenerate, restore, picture yes) waiting to
   // be published, per target. Consumed when the target is applied or found converged.
@@ -379,6 +382,9 @@ export function createEngine(deps: EngineDeps) {
           (status as Record<string, unknown>)[k] = s[k];
         }
       }
+      // Item 5: the model set of the last startup sweep, to report what was added/removed.
+      const sw = (s?.cache as { sweep?: { list?: unknown } } | undefined)?.sweep?.list;
+      sweptModels = Array.isArray(sw) ? sw.map(String) : null;
       // A status file from before a notice existed keeps that notice's empty default.
       if (s?.notices && typeof s.notices === "object") {
         for (const [k, v] of Object.entries(s.notices as Record<string, unknown>)) {
@@ -752,26 +758,61 @@ export function createEngine(deps: EngineDeps) {
 
   // ---------------- layer 1: generated assets ----------------
 
-  function rebuild(reason: string): Promise<void> {
+  // Item 5: two scopes. "sweep" runs at startup only (process start or lease takeover):
+  // it compares the full required set — every live target × every mark of every
+  // available model, plus "?" (§3.1) — against the cache, generates what newly
+  // available models need and prunes what models that are gone left behind (grace
+  // period respected; applied and in-flight assets are never pruned). It is the only
+  // full sweep. "targets" runs on every other trigger: it builds only the asset each
+  // live target's desired state needs, when missing, and prunes nothing but the assets
+  // of removed targets (§3.3).
+  type BuildScope = "sweep" | "targets";
+
+  function rebuild(reason: string, scope: BuildScope = "targets"): Promise<void> {
     if (rebuildPromise) {
       rebuildAgain = true;
+      if (scope === "sweep") {
+        sweepAgain = true;
+      }
       return rebuildPromise;
     }
     rebuildPromise = (async () => {
+      let s: BuildScope = scope;
       do {
         rebuildAgain = false;
-        await doRebuild(reason);
-      } while (rebuildAgain && running);
+        if (sweepAgain) {
+          s = "sweep";
+          sweepAgain = false;
+        }
+        await doRebuild(reason, s);
+        s = "targets";
+      } while ((rebuildAgain || sweepAgain) && running);
     })().finally(() => {
       rebuildPromise = null;
     });
     return rebuildPromise;
   }
 
-  // Image bases first (§2b.2), within the caps; then every live target × every mark of
-  // every available model, plus "?" (§3.1). Generates what is missing, prunes what is
-  // unused (§3.2, §3.3, §3.5) — never a full wipe.
-  async function doRebuild(reason: string) {
+  // The asset each live target's desired state needs now.
+  function desiredJobs(): Map<string, AssetJob> {
+    const out = new Map<string, AssetJob>();
+    if (!view) {
+      return out;
+    }
+    for (const t of targets.values()) {
+      if (pictureHeldRef(t.ref)) {
+        continue;
+      }
+      const d = view.desired(t.ref, t.sessionKey);
+      if (d.ok) {
+        out.set(d.hash, { hash: d.hash, mark: d.mark.mark, base: d.base });
+      }
+    }
+    return out;
+  }
+
+  // Image bases first (§2b.2), within the caps; then the assets of the scope.
+  async function doRebuild(reason: string, scope: BuildScope) {
     if (!view || !cache || !inputs) {
       return;
     }
@@ -788,10 +829,17 @@ export function createEngine(deps: EngineDeps) {
     const fp = view.fingerprint(refs);
 
     const required = new Map<string, AssetJob>();
-    for (const ref of refs) {
-      for (const job of view.requiredFor(ref)) {
-        required.set(job.hash, job);
+    if (scope === "sweep") {
+      for (const ref of refs) {
+        for (const job of view.requiredFor(ref)) {
+          required.set(job.hash, job);
+        }
       }
+    }
+    // The desired assets are always built (a sweep's set contains them already, except
+    // for a model only a session names that the view does not list).
+    for (const [h, job] of desiredJobs()) {
+      required.set(h, job);
     }
     const toRender = new Map(
       [...required].filter(([h]) => (artAttempts.get(h) ?? 0) < L.maxArtAttempts),
@@ -817,14 +865,11 @@ export function createEngine(deps: EngineDeps) {
       }
     }
 
-    const pruned = await pruneUnused(required.keys());
+    const pruned =
+      scope === "sweep" ? await pruneUnused(required.keys()) : await pruneRemovedTargets();
     await pruneBases(refs);
 
-    if (Object.keys(failed).length === 0) {
-      lastBuiltFingerprint = fp;
-    }
-    status.cache = {
-      fingerprint: fp,
+    const summary = {
       required: required.size,
       present,
       failed,
@@ -835,11 +880,55 @@ export function createEngine(deps: EngineDeps) {
       durationMs: clock.now() - t0,
       reason,
     };
+    if (scope === "sweep") {
+      if (Object.keys(failed).length === 0) {
+        lastBuiltFingerprint = fp;
+      }
+      const models = [...view.available].toSorted();
+      const prev = sweptModels;
+      status.cache = {
+        fingerprint: fp,
+        ...summary,
+        sweep: {
+          models: models.length,
+          list: models,
+          added: prev ? models.filter((m) => !prev.includes(m)) : models,
+          removed: prev ? prev.filter((m) => !models.includes(m)) : [],
+          at: clock.now(),
+        },
+      };
+      sweptModels = models;
+    } else {
+      status.cache.targets = summary;
+    }
     log.info(
-      `${tag} assets (${reason}): ${required.size} required, ${res.rendered} rendered, ` +
+      `${tag} assets (${scope}, ${reason}): ${required.size} required, ${res.rendered} rendered, ` +
         `${Object.keys(failed).length} failed, ${pruned} pruned`,
     );
     await persist();
+  }
+
+  // Outside the startup sweep only a removed target's assets go (at once, §3.3).
+  async function pruneRemovedTargets(): Promise<number> {
+    if (!cache || !view || removedBases.size === 0) {
+      return 0;
+    }
+    const keep = new Set<string>();
+    for (const a of Object.values(applied.targets)) {
+      keep.add(a.hash);
+    }
+    for (const i of Object.values(status.inflight)) {
+      keep.add(i.hash);
+    }
+    const live = new Set([...targets.values()].map((t) => view!.imageWant(t.ref).key));
+    const removed = new Set([...removedBases].filter((b) => !live.has(b)));
+    const { pruned } = await cache.prune({
+      keep,
+      graceMs: Number.POSITIVE_INFINITY,
+      removedBases: removed,
+    });
+    removedBases.clear();
+    return pruned;
   }
 
   // An asset goes once nothing needs it: not required, not applied, not in flight, and
@@ -1851,24 +1940,23 @@ export function createEngine(deps: EngineDeps) {
 
     const refs = liveRefs();
     const fp = view!.fingerprint(refs);
+    const prevFp = prevView?.fingerprint(refs) ?? null;
     const availChanged =
       prevView !== null &&
       [...prevView.available].toSorted().join("\n") !== [...view!.available].toSorted().join("\n");
     const defaultChanged = prevView !== null && prevView.defaultModel !== view!.defaultModel;
 
-    if (fp !== lastBuiltFingerprint) {
+    // Item c: one tick coalesces every trigger it saw (catalogue, inputs, session switch,
+    // new target) into one set of targets to re-evaluate, each evaluated once. The
+    // publication policy then decides whether anything is written; with the shipped
+    // default a background trigger only records the desired state.
+    const dirty = new Set<string>();
+    if (fp !== prevFp || defaultChanged || wasBroken) {
       bump(availChanged ? "models-available-change" : "inputs-change");
-      await rebuild(availChanged ? "available models changed" : "inputs changed");
       for (const k of targets.keys()) {
-        markDirty(k);
-      }
-    } else if (defaultChanged || wasBroken) {
-      bump("inputs-change");
-      for (const k of targets.keys()) {
-        markDirty(k);
+        dirty.add(k);
       }
     }
-
     for (const [k, t] of targets) {
       if (!t.sessionKey) {
         continue;
@@ -1878,11 +1966,19 @@ export function createEngine(deps: EngineDeps) {
       snapshots.set(t.sessionKey, snap);
       if (!prevKeys.has(k)) {
         bump("target-create");
-        markDirty(k);
+        dirty.add(k);
       } else if (prev !== undefined && prev !== snap) {
         bump("session-model-change");
-        markDirty(k);
+        dirty.add(k);
       }
+    }
+    if (dirty.size === 0) {
+      return;
+    }
+    // Item 5: only the assets these desired states need; the full sweep is startup's.
+    await rebuild(availChanged ? "available models changed" : "inputs changed");
+    for (const k of dirty) {
+      markDirty(k);
     }
   }
 
@@ -1936,28 +2032,12 @@ export function createEngine(deps: EngineDeps) {
     await recordStats();
     await adoptNew();
     await sweepPictures();
-    const refs = liveRefs();
     scheduleScenes();
-    const imagesPending =
-      images.pending(
-        refs
-          .filter((r) => !view!.baseLocked(r))
-          .map((r) => view!.imageWant(r))
-          .filter((w) => !scenePending(w.key)),
-      ) > 0;
-    if (reason === "startup" || imagesPending || view!.fingerprint(refs) !== lastBuiltFingerprint) {
-      await rebuild(reason);
-    } else {
-      // No input changed, but repaints since the last rebuild may have left assets that
-      // nothing references any more: prune them on the periodic pass.
-      const pruned = await pruneUnused(
-        refs.flatMap((r) => view!.requiredFor(r).map((j) => j.hash)),
-      );
-      if (pruned > 0) {
-        status.cache.pruned = pruned;
-      }
-      await pruneBases(refs);
-    }
+    // Item 5: startup (process start or lease takeover) is the one full sweep: generate
+    // for newly available models, prune for gone ones. Every other pass (periodic,
+    // operator, regenerate, restore) only builds what the targets' desired states are
+    // missing, so it can repair a missing asset or picture but never mass-renders.
+    await rebuild(reason, reason === "startup" ? "sweep" : "targets");
     await reconcileAll(reason);
   }
 
@@ -2264,7 +2344,8 @@ export function createEngine(deps: EngineDeps) {
 
     // Stepping seams for tests.
     watchTick,
-    rebuild: (reason = "manual") => rebuild(reason),
+    // Test seam: a full sweep by default (what startup runs).
+    rebuild: (reason = "manual", scope: BuildScope = "sweep") => rebuild(reason, scope),
     runPass: async (kind = "periodic") => {
       const l = await tryLease();
       if (l !== "standby") {
