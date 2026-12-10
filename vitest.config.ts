@@ -137,7 +137,6 @@ export default defineConfig({
         "src/macos/**",
 
         // Large integration surfaces; validated via e2e/manual/contract tests.
-        "src/acp/**",
         "src/agents/**",
         "src/channels/**",
         "src/gateway/**",
