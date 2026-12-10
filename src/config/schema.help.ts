@@ -421,7 +421,8 @@ export const FIELD_HELP: Record<string, string> = {
     'Executable + args used to transcribe audio (first token must be a safe binary/path), for example `["whisper-cli", "--model", "small", "{input}"]`. Prefer a pinned command so runtime environments behave consistently.',
   "audio.transcription.timeoutSeconds":
     "Maximum time allowed for the transcription command to finish before it is aborted. Increase this for longer recordings, and keep it tight in latency-sensitive deployments.",
-  bindings: "Top-level binding rules that route conversations to agents.",
+  bindings:
+    "Top-level binding rules that route inbound conversations to agents by channel, account, peer, guild or team. The most specific match wins; unmatched traffic goes to the default agent.",
   "bindings[].type": 'Binding kind. Use "route" (or omit it) for normal routing.',
   "bindings[].agentId":
     "Target agent ID that receives traffic when the corresponding binding match rule is satisfied. Use valid configured agent IDs only so routing does not fail at runtime.",

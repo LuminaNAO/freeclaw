@@ -61,7 +61,10 @@ describe("resolvePluginSkillDirs", () => {
       createSinglePluginRegistry({ pluginRoot, skills: ["./skills"] }),
     );
 
-    const dirs = resolvePluginSkillDirs({ workspaceDir, config: {} as OpenClawConfig });
+    const dirs = resolvePluginSkillDirs({
+      workspaceDir,
+      config: { plugins: { entries: { helper: { enabled: true } } } } as OpenClawConfig,
+    });
 
     expect(dirs).toEqual([path.resolve(pluginRoot, "skills")]);
   });
