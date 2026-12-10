@@ -1352,6 +1352,7 @@ export const chatHandlers: GatewayRequestHandlers = {
             runId: clientRunId,
             sessionKey: rawSessionKey,
             source: "chat.send",
+            agent: { cfg, sessionKey },
           });
           const error = errorShape(ErrorCodes.UNAVAILABLE, plain);
           setGatewayDedupeEntry({
@@ -1384,6 +1385,7 @@ export const chatHandlers: GatewayRequestHandlers = {
         runId: clientRunId,
         sessionKey: rawSessionKey,
         source: "chat.send",
+        agent: { cfg, sessionKey },
       });
       const error = errorShape(ErrorCodes.UNAVAILABLE, plain);
       const payload = {

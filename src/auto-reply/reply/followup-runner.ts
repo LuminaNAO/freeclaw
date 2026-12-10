@@ -286,7 +286,13 @@ export function createFollowupRunner(params: {
           payloads: runResult.payloads ?? [],
         }),
         // gateway-plain-errors §1: one plain line on the channel, full error in the log.
-        { runId, sessionKey, source: "followup run" },
+        {
+          runId,
+          sessionKey,
+          source: "followup run",
+          agent: { cfg: queued.run.config },
+          cause: runResult.meta?.failure,
+        },
       );
       if (payloadArray.length === 0) {
         return;

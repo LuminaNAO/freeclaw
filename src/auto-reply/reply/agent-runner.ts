@@ -456,6 +456,8 @@ export async function runReplyAgent(params: {
       runId,
       sessionKey,
       source: "agent run",
+      agent: { cfg },
+      cause: runResult.meta?.failure,
     });
 
     if (blockReplyPipeline) {

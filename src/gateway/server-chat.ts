@@ -489,6 +489,7 @@ export function createAgentEventHandler({
       seq,
       state: "error" as const,
       // gateway-plain-errors §1: the chat gets one plain line; the full error is logged.
+      // Lifecycle errors arrive as text: no structured cause, so the generic line for every agent.
       errorMessage: toPlainFailureText(error ?? "", {
         runId: sourceRunId,
         sessionKey,

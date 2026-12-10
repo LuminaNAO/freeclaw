@@ -1924,6 +1924,16 @@ export async function runEmbeddedPiAgent(
               agentMeta,
               aborted,
               systemPromptReport: attempt.systemPromptReport,
+              // gateway-plain-errors §1: the structured cause of a provider error, for the plain line.
+              failure:
+                lastAssistant?.stopReason === "error" && assistantFailoverReason
+                  ? {
+                      reason: assistantFailoverReason,
+                      provider: activeErrorContext.provider,
+                      model: activeErrorContext.model,
+                      status: resolveFailoverStatus(assistantFailoverReason),
+                    }
+                  : undefined,
               // Handle client tool calls (OpenResponses hosted tools)
               // Propagate the LLM stop reason so callers (lifecycle events)
               // can distinguish end_turn from max_tokens.

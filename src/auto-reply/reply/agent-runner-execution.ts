@@ -125,6 +125,7 @@ export async function runAgentTurnWithFallback(params: {
         runId,
         sessionKey: params.sessionKey,
         source: "agent run",
+        agent: { cfg: params.followupRun.run.config },
       }),
       isError: true,
     },
