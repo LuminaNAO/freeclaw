@@ -17,6 +17,7 @@ import {
   shouldOfferDesktopCanvasTool,
 } from "./tools/desktop-canvas-tool.js";
 import { createDesktopDeskTool, shouldOfferDesktopDeskTool } from "./tools/desktop-desk-tool.js";
+import { createDesktopLogsTool, shouldOfferDesktopLogsTool } from "./tools/desktop-logs-tool.js";
 import { createDesktopPairTool, shouldOfferDesktopPairTool } from "./tools/desktop-pair-tool.js";
 import { createGatewayTool } from "./tools/gateway-tool.js";
 import { createImageTool } from "./tools/image-tool.js";
@@ -190,6 +191,14 @@ export function createOpenClawTools(
   const desktopDeskTool = shouldOfferDesktopDeskTool(desktopDeskOptions)
     ? createDesktopDeskTool(desktopDeskOptions)
     : null;
+  // desktop-link §13: `desktop_logs` is offered where `desktop_canvas` is, and refuses the same way.
+  const desktopLogsOptions = {
+    config: options?.config,
+    agentSessionKey: options?.agentSessionKey,
+  };
+  const desktopLogsTool = shouldOfferDesktopLogsTool(desktopLogsOptions)
+    ? createDesktopLogsTool(desktopLogsOptions)
+    : null;
   const tools: AnyAgentTool[] = [
     createBrowserTool({
       sandboxBridgeUrl: options?.sandboxBrowserBridgeUrl,
@@ -284,6 +293,7 @@ export function createOpenClawTools(
     ...(desktopPairTool ? [desktopPairTool] : []),
     ...(desktopCanvasTool ? [desktopCanvasTool] : []),
     ...(desktopDeskTool ? [desktopDeskTool] : []),
+    ...(desktopLogsTool ? [desktopLogsTool] : []),
     ...(webSearchTool ? [webSearchTool] : []),
     ...(webFetchTool ? [webFetchTool] : []),
     ...(imageTool ? [imageTool] : []),

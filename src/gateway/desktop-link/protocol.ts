@@ -205,4 +205,20 @@ export type DesktopServerMessage =
       sessionKey: string | null;
       code: string;
       message: string;
-    };
+    }
+  | DesktopLogsFetchMessage;
+
+/** §13: the agent pulls the app's client log (wire shared with the app; do not change). */
+export type DesktopLogsFetchMessage = {
+  type: "logs.fetch";
+  id: string;
+  /** ISO-8601. */
+  since?: string;
+  /** ISO-8601. */
+  until?: string;
+  /** The last N lines. */
+  tail?: number;
+  session?: string;
+  /** Minimum level. */
+  level?: string;
+};

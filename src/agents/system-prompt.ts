@@ -352,6 +352,8 @@ export function buildAgentSystemPrompt(params: {
       "Show a file, markdown or a table on this chat's FreeClaw Desktop canvas (only when a desktop is connected)",
     desktop_desk:
       "Show (after `agentdesk open`, with its https web viewer link; the certificate fingerprint is found for you) or close (after `agentdesk close`) your agent desk on this chat's FreeClaw Desktop",
+    desktop_logs:
+      "Pull this chat's FreeClaw Desktop client log (optional since/until/tail/session/level) into a media file to diagnose the app",
   };
 
   const toolOrder = [

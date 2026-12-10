@@ -30,6 +30,13 @@ import {
 import { normalizeCertSha256 } from "./desk.js";
 import { createDesktopLinkHub, type DesktopLinkHub, type DesktopSubscriber } from "./hub.js";
 import {
+  createDesktopLogPulls,
+  DESKTOP_LOGS_MAX_FRAME_BYTES,
+  DesktopLogsError,
+  type DesktopLogsQuery,
+  type DesktopLogsResult,
+} from "./logs.js";
+import {
   desktopBlobChallengePayload,
   desktopChallengePayload,
   DESKTOP_PROTOCOL_VERSION,
@@ -108,6 +115,14 @@ export type DesktopLinkServer = {
    * after refreshing a stale roster or one that does not list the chat's group yet.
    */
   audienceFor: (sessionKey: string) => Promise<string[]>;
+  /**
+   * §13: pull the client log of the connected desktop that may see `sessionKey` (one pull at a
+   * time per device). Rejects with DesktopLogsError; `no-desktop` when none is connected.
+   */
+  fetchLogs: (params: {
+    sessionKey: string;
+    query: DesktopLogsQuery;
+  }) => Promise<DesktopLogsResult & { deviceId: string }>;
   close: () => Promise<void>;
 };
 
@@ -151,6 +166,9 @@ export type StartDesktopLinkParams = {
   sessionExists?: (sessionKey: string) => boolean;
   /** §10: minimum gap between roster-change `subscribed` resends (default 60 s; tests lower it). */
   scopeResendMinMs?: number;
+  /** §13: log pull inactivity timeout and total bound (tests lower them). */
+  logsTimeoutMs?: number;
+  logsMaxBytes?: number;
 };
 
 /** §1: true only when a listening socket is bound to one explicit address (never a wildcard). */
@@ -403,6 +421,11 @@ export async function startDesktopLinkServer(
     await refreshForChat(key);
   };
 
+  const logPulls = createDesktopLogPulls({
+    timeoutMs: params.logsTimeoutMs,
+    maxTotalBytes: params.logsMaxBytes,
+    log: log?.info,
+  });
   // §6: a connection's session token, valid while that connection is open and authenticated.
   // Keyed by sha256 of the token so a lookup never compares secrets directly.
   const sessionTokens = new Map<string, { deviceId: string }>();
@@ -564,6 +587,7 @@ export async function startDesktopLinkServer(
     const cleanup = () => {
       clearTimeout(authTimer);
       if (state.phase === "ready") {
+        logPulls.drop(state.sub);
         hub.remove(state.sub);
         forgetScope(state.sub);
         sessionTokens.delete(tokenKey(state.sessionToken));
@@ -851,6 +875,15 @@ export async function startDesktopLinkServer(
         await handleCommand(state.sub, msg);
         return;
       }
+      // §13: the reply to a `logs.fetch`. One that belongs to no running pull is ignored.
+      if (state.phase === "ready" && type === "logs.chunk") {
+        logPulls.chunk(state.sub, msg);
+        return;
+      }
+      if (state.phase === "ready" && type === "logs.error") {
+        logPulls.error(state.sub, msg);
+        return;
+      }
       if (type === "ping") {
         ws.send(JSON.stringify({ type: "pong" }));
         return;
@@ -878,10 +911,12 @@ export async function startDesktopLinkServer(
         refuse(ws, "invalid-message", "messages are JSON objects");
         return;
       }
-      // Only an upload may exceed the normal 64 kB message limit.
+      // Only an upload, or a §13 log chunk (256 KiB of data), may exceed the 64 kB limit.
+      const msgType = (msg as { type?: unknown }).type;
+      const bytes = Buffer.byteLength(text, "utf8");
       if (
-        (msg as { type?: unknown }).type !== "upload" &&
-        Buffer.byteLength(text, "utf8") > MAX_MESSAGE_BYTES
+        msgType !== "upload" &&
+        bytes > (msgType === "logs.chunk" ? DESKTOP_LOGS_MAX_FRAME_BYTES : MAX_MESSAGE_BYTES)
       ) {
         refuse(ws, "too-large", "message too large", 1009);
         return;
@@ -1021,8 +1056,36 @@ export async function startDesktopLinkServer(
       await ensureAudienceFresh(sessionKey);
       return hub.audienceDevices(sessionKey, { entireScope: true });
     },
+    async fetchLogs({ sessionKey: rawKey, query }) {
+      const sessionKey = rawKey.trim().toLowerCase();
+      if (!parseDesktopSessionTarget(sessionKey)) {
+        throw new DesktopLogsError(
+          "disconnected",
+          "no FreeClaw Desktop is connected for this chat",
+        );
+      }
+      await ensureAudienceFresh(sessionKey);
+      const deviceIds = hub.audienceDevices(sessionKey, { entireScope: true });
+      // One device per pull; prefer one that is not busy.
+      const deviceId = deviceIds.find((id) => !logPulls.busy(id)) ?? deviceIds[0];
+      const sub = deviceId ? hub.subscriberFor(deviceId) : undefined;
+      if (!deviceId || !sub) {
+        throw new DesktopLogsError(
+          "disconnected",
+          "no FreeClaw Desktop is connected for this chat",
+        );
+      }
+      const result = await logPulls.start({
+        deviceId,
+        owner: sub,
+        send: (msg) => sub.send(msg),
+        query,
+      });
+      return { ...result, deviceId };
+    },
     async close() {
       accepting = false;
+      logPulls.closeAll();
       offQueue();
       offRoster();
       statusStore?.close();

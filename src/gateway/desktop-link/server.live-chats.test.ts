@@ -2,7 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import { createDesktopCanvasTool } from "../../agents/tools/desktop-canvas-tool.js";
+import {
+  createDesktopCanvasTool,
+  shouldOfferDesktopCanvasTool,
+} from "../../agents/tools/desktop-canvas-tool.js";
+import {
+  createDesktopLogsTool,
+  shouldOfferDesktopLogsTool,
+} from "../../agents/tools/desktop-logs-tool.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { recordSessionMetaFromInbound, updateSessionStore } from "../../config/sessions/store.js";
 import { emitAgentEvent, registerAgentRunContext } from "../../infra/agent-events.js";
@@ -18,7 +25,7 @@ import { makeDeviceKeyPair, makeSelfSignedCert, makeTempDir } from "./test-helpe
 /**
  * Round 9 (gateway half): chats whose session starts after the device connected get their scope
  * entry and status at once (§10/§12), the working state is pushed as status deltas, canvas
- * reaches every chat in a connected device's scope.
+ * reaches every chat in a connected device's scope, and the agent pulls the client log (§13).
  * Everything goes through the real listener, the real session store and a fake device.
  */
 
@@ -36,11 +43,19 @@ class FakeDevice {
   readonly ws: WebSocket;
   readonly messages: Msg[] = [];
   closed = false;
+  /** How the fake app answers `logs.fetch` (null: it does not answer). */
+  onLogsFetch: ((msg: Msg) => unknown[] | null) | null = null;
 
   constructor(url: string) {
     this.ws = new WebSocket(url, { rejectUnauthorized: false });
     this.ws.on("message", (data) => {
-      this.messages.push(JSON.parse(rawDataToString(data)) as Msg);
+      const msg = JSON.parse(rawDataToString(data)) as Msg;
+      this.messages.push(msg);
+      if (msg.type === "logs.fetch" && this.onLogsFetch) {
+        for (const reply of this.onLogsFetch(msg) ?? []) {
+          this.ws.send(JSON.stringify(reply));
+        }
+      }
     });
     this.ws.on("close", () => (this.closed = true));
   }
@@ -91,7 +106,7 @@ let infoLines: string[];
 let debugLines: string[];
 let config: OpenClawConfig;
 
-async function start() {
+async function start(opts?: { logsTimeoutMs?: number; logsMaxBytes?: number }) {
   const tls = makeSelfSignedCert(dir);
   const port = await getDeterministicFreePortBlock({ offsets: [0] });
   config = {
@@ -112,6 +127,8 @@ async function start() {
       debug: (line) => debugLines.push(line),
     },
     now: () => nowMs,
+    logsTimeoutMs: opts?.logsTimeoutMs,
+    logsMaxBytes: opts?.logsMaxBytes,
   });
   setActiveDesktopLinkServer(server);
 }
@@ -361,5 +378,176 @@ describe("desktop_canvas audience (the reported case)", () => {
     });
     const result = await tool.execute("canvas", { action: "show", markdown: "private" });
     expect(result.details).toMatchObject({ status: "refused", reason: "no-desktop" });
+  });
+});
+
+describe("desktop_logs: the agent pulls the client log (§13)", () => {
+  const META = {
+    path: "/fake/home/.local/state/freeclaw-desktop/log/client.ndjson",
+    size: 0,
+    lines: 0,
+    version: "0.9.0",
+    posture: "dev",
+    extra: "ignored",
+  };
+
+  function chunked(id: string, data: string, chunkChars: number) {
+    const parts: string[] = [];
+    for (let i = 0; i < data.length; i += chunkChars) {
+      parts.push(data.slice(i, i + chunkChars));
+    }
+    return parts.map((part, seq) => ({
+      type: "logs.chunk",
+      id,
+      seq,
+      last: seq === parts.length - 1,
+      data: part,
+      unknownField: true,
+      ...(seq === parts.length - 1 ? { meta: { ...META, size: data.length } } : {}),
+    }));
+  }
+
+  function logLines(n: number) {
+    let out = "";
+    for (let i = 0; i < n; i++) {
+      out += `${JSON.stringify({ ts: i, level: "info", area: "link", event: "frame", text: `línea ${i} ✓ ${"x".repeat(200)}` })}\n`;
+    }
+    return out;
+  }
+
+  it("is offered where desktop_canvas is", async () => {
+    await start();
+    for (const agentSessionKey of [A_DM, OLD_GROUP, "agent:main:main", "agent:main:cron:x"]) {
+      for (const cfg of [config, {} as OpenClawConfig]) {
+        expect(shouldOfferDesktopLogsTool({ config: cfg, agentSessionKey }), agentSessionKey).toBe(
+          shouldOfferDesktopCanvasTool({ config: cfg, agentSessionKey }),
+        );
+      }
+    }
+    expect(shouldOfferDesktopLogsTool({ config, agentSessionKey: OLD_GROUP })).toBe(true);
+    expect(shouldOfferDesktopLogsTool({ config, agentSessionKey: "agent:main:main" })).toBe(false);
+  });
+
+  it("sends logs.fetch with the filters, reassembles chunks byte-identically and saves the file", async () => {
+    await start();
+    const d = await device();
+    const data = logLines(3000); // ~700 kB: several 256 KiB chunks, multi-byte characters
+    let fetched: Msg | undefined;
+    d.onLogsFetch = (msg) => {
+      fetched = msg;
+      return chunked(String(msg.id), data, 100_000);
+    };
+    const mediaDir = path.join(dir, "media");
+    const tool = createDesktopLogsTool({ config, agentSessionKey: OLD_GROUP, mediaDir });
+    const result = (
+      await tool.execute("logs", {
+        since: "2026-12-10T09:00:00Z",
+        until: "2026-12-10T10:00:00.000+08:00",
+        tail: 5000,
+        session: OLD_GROUP,
+        level: "info",
+      })
+    ).details as Record<string, unknown>;
+    expect(fetched).toEqual({
+      type: "logs.fetch",
+      id: expect.any(String),
+      since: "2026-12-10T09:00:00Z",
+      until: "2026-12-10T10:00:00.000+08:00",
+      tail: 5000,
+      session: OLD_GROUP,
+      level: "info",
+    });
+    expect(result).toMatchObject({
+      status: "ok",
+      size: Buffer.byteLength(data),
+      lines: 3000,
+      chunks: Math.ceil(data.length / 100_000),
+      meta: { path: META.path, size: data.length, version: "0.9.0", posture: "dev" },
+    });
+    expect((result.meta as Record<string, unknown>).extra).toBeUndefined();
+    const saved = result.path as string;
+    expect(saved.startsWith(path.join(mediaDir, "desktop-logs"))).toBe(true);
+    expect(fs.readFileSync(saved).equals(Buffer.from(data, "utf8"))).toBe(true);
+    // The gateway log names the pull, never its content.
+    const logged = [...infoLines, ...debugLines].join("\n");
+    expect(logged).toContain("logs.fetch done");
+    expect(logged).not.toContain("línea");
+  });
+
+  it("passes on logs.error without logging its text", async () => {
+    await start();
+    const d = await device();
+    d.onLogsFetch = (msg) => [
+      { type: "logs.error", id: msg.id, message: "unreadable: token=pair-secret-123" },
+    ];
+    const tool = createDesktopLogsTool({ config, agentSessionKey: A_DM, mediaDir: dir });
+    const result = (await tool.execute("logs", { tail: 10 })).details;
+    expect(result).toMatchObject({ status: "error", reason: "app-error" });
+    expect(infoLines.join("\n")).not.toContain("pair-secret-123");
+  });
+
+  it("refuses a log over the bound, times out, and allows one pull at a time per device", async () => {
+    await start({ logsMaxBytes: 300_000, logsTimeoutMs: 300 });
+    const d = await device();
+    const tool = createDesktopLogsTool({ config, agentSessionKey: A_DM, mediaDir: dir });
+
+    d.onLogsFetch = (msg) => chunked(String(msg.id), logLines(2000), 200_000);
+    expect((await tool.execute("logs", {})).details).toMatchObject({
+      status: "error",
+      reason: "too-large",
+    });
+
+    // The app never answers: the first pull holds the device until it times out.
+    d.onLogsFetch = () => null;
+    const first = tool.execute("logs", {});
+    await d.waitFor(
+      (m) =>
+        m.type === "logs.fetch" && d.messages.filter((x) => x.type === "logs.fetch").length === 2,
+    );
+    expect((await tool.execute("logs", {})).details).toMatchObject({
+      status: "error",
+      reason: "busy",
+    });
+    expect((await first).details).toMatchObject({ status: "error", reason: "timeout" });
+
+    // Free again afterwards.
+    d.onLogsFetch = (msg) => chunked(String(msg.id), "one line\n", 100);
+    expect((await tool.execute("logs", {})).details).toMatchObject({ status: "ok", lines: 1 });
+  });
+
+  it("fails an out-of-order chunk, ignores chunks for unknown ids, and fails on disconnect", async () => {
+    await start();
+    const d = await device();
+    const tool = createDesktopLogsTool({ config, agentSessionKey: A_DM, mediaDir: dir });
+    d.onLogsFetch = (msg) => [
+      { type: "logs.chunk", id: "someone-else", seq: 0, last: true, data: "nope\n" },
+      { type: "logs.chunk", id: msg.id, seq: 1, last: true, data: "skipped seq 0\n" },
+    ];
+    expect((await tool.execute("logs", {})).details).toMatchObject({
+      status: "error",
+      reason: "protocol",
+    });
+    d.onLogsFetch = () => {
+      setTimeout(() => d.ws.terminate(), 20);
+      return null;
+    };
+    expect((await tool.execute("logs", {})).details).toMatchObject({
+      status: "refused",
+      reason: "no-desktop",
+    });
+  });
+
+  it("refuses bad filters before sending, and refuses without a connected desktop", async () => {
+    await start();
+    const tool = createDesktopLogsTool({ config, agentSessionKey: A_DM, mediaDir: dir });
+    expect((await tool.execute("logs", {})).details).toMatchObject({
+      status: "refused",
+      reason: "no-desktop",
+    });
+    const d = await device();
+    await expect(tool.execute("logs", { since: "yesterday" })).rejects.toThrow(/ISO-8601/);
+    await expect(tool.execute("logs", { tail: 0 })).rejects.toThrow(/tail/);
+    await expect(tool.execute("logs", { level: "loud" })).rejects.toThrow(/level/);
+    expect(d.messages.some((m) => m.type === "logs.fetch")).toBe(false);
   });
 });
