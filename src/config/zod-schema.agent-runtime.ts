@@ -732,6 +732,7 @@ export const AgentEntrySchema = z
     humanDelay: HumanDelaySchema.optional(),
     reasoningDefault: z.union([z.literal("on"), z.literal("off"), z.literal("stream")]).optional(),
     silentReply: z.union([z.literal("tool"), z.literal("token")]).optional(),
+    plainErrors: z.boolean().optional(),
     heartbeat: HeartbeatSchema,
     identity: IdentitySchema,
     groupChat: GroupChatSchema,

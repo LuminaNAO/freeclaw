@@ -1030,6 +1030,10 @@ export const FIELD_HELP: Record<string, string> = {
     'How the model stays silent when it has nothing to say: "tool" (default) offers the `no_reply` tool and teaches it in the system prompt (a NO_REPLY text reply is still honoured), "token" keeps the old NO_REPLY text token and offers no tool. Models without tool support always use the token.',
   "agents.list[].silentReply":
     'Per-agent silent-reply mode ("tool", "token"); overrides agents.defaults.silentReply for this agent. Leave unset to inherit.',
+  "agents.defaults.plainErrors":
+    "When a run fails, the channel gets one plain line. true (default): always the generic line (rate limit and timeout keep their own). false: the cause as one short fixed sentence when it is known (provider refusal, model not allowed, rejected credentials), otherwise the generic line. Never paths, stacks, commands or log hints; the full error stays in the gateway log.",
+  "agents.list[].plainErrors":
+    "Per-agent failed-run wording (true = generic plain line, false = short cause sentence); overrides agents.defaults.plainErrors for this agent. Leave unset to inherit.",
   "agents.defaults.humanDelay.mode": 'Delay style for block replies ("off", "natural", "custom").',
   "agents.defaults.humanDelay.minMs": "Minimum delay in ms for custom humanDelay (default: 800).",
   "agents.defaults.humanDelay.maxMs": "Maximum delay in ms for custom humanDelay (default: 2500).",
