@@ -76,7 +76,12 @@ export type DesktopCollaborationStatus = {
   since: number | null;
 };
 
-export type DesktopStatusMessage = { type: "status" } & DesktopStatus;
+export type DesktopStatusMessage = {
+  type: "status";
+  rev: number;
+  full?: true;
+  sessionKey: string;
+} & Partial<DesktopStatus>;
 
 export type DesktopDeliveredMessage = {
   type: "delivered";
@@ -168,7 +173,7 @@ export type DesktopServerMessage =
       v: number;
       sessionToken: string;
     }
-  | DesktopSubscribedMessage
+  | (Partial<DesktopSubscribedMessage> & { type: "subscribed"; rev: number; full?: true })
   | { type: "revoked" }
   | { type: "error"; code: string; message: string }
   | DesktopRunMessage

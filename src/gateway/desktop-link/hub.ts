@@ -6,12 +6,13 @@ import type {
   DesktopCanvasMessage,
   DesktopDeskMessage,
   DesktopServerMessage,
-  DesktopScopeEntry,
+  DesktopSubscribedMessage,
   DesktopStatus,
   DesktopToolMessage,
 } from "./protocol.js";
 import { redactDesktopValue } from "./redact.js";
 import { isDesktopSessionAllowed, type GroupRosterLookup } from "./scope.js";
+import { createStateFrames } from "./state-frames.js";
 
 /**
  * docs/design/desktop-link.md §3 + §4: fans the existing agent events out to authenticated
@@ -25,6 +26,7 @@ export type DesktopSubscriber = {
   /** null until the device subscribes. */
   subscription: { mode: "all-mine" } | { mode: "list"; keys: Set<string> } | null;
   send: (msg: DesktopServerMessage) => void;
+  congested?: () => boolean;
   close: (code: number, reason: string) => void;
 };
 
@@ -39,6 +41,7 @@ export type DesktopLinkHubDeps = {
   /** Redaction patterns (logging.redactPatterns); default patterns when undefined. */
   redactPatterns?: () => string[] | undefined;
   now?: () => number;
+  statusMinMs?: number;
 };
 
 const MAX_TRACKED_RUNS = 2048;
@@ -52,7 +55,8 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
   const subscribers = new Set<DesktopSubscriber>();
   const runs = new Map<string, RunState>();
   const excludedRuns = new Set<string>();
-  const lastStatus = new Map<string, string>();
+  const frames = new Map<DesktopSubscriber, ReturnType<typeof createStateFrames>>();
+  const slots = new Map<string, { at: number; timer?: NodeJS.Timeout }>();
   // Auto compaction precedes end-of-run persistence. Keep its fresh estimate until the
   // store catches up, rather than sending the old context bar again on the next poll.
   const compactedStatus = new Map<
@@ -119,18 +123,61 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
 
   const redact = (value: unknown) => redactDesktopValue(value, deps.redactPatterns?.());
 
-  const sendStatus = (sessionKey: string, opts?: { onlyOnChange?: boolean }) => {
-    if (!hasAudience(sessionKey)) {
+  const flushStatus = (key: string) => {
+    const slot = slots.get(key);
+    if (!slot) {
       return;
     }
-    const status = readStatus(sessionKey);
-    const fingerprint = JSON.stringify(status);
+    slot.timer = undefined;
+    if (!hasAudience(key)) {
+      slots.delete(key);
+      compactedStatus.delete(key);
+      return;
+    }
+    slot.at = now();
+    let status: DesktopStatus | undefined;
+    for (const sub of subscribers) {
+      if (!wants(sub, key) || sub.congested?.()) {
+        continue;
+      }
+      try {
+        frames.get(sub)?.status((status ??= readStatus(key)));
+      } catch {
+        /* isolated socket */
+      }
+    }
+  };
+  const sendStatus = (sessionKey: string) => {
     const key = normalizeKey(sessionKey);
-    if (opts?.onlyOnChange && lastStatus.get(key) === fingerprint) {
+    if (!hasAudience(key)) {
       return;
     }
-    lastStatus.set(key, fingerprint);
-    fanOut(sessionKey, { type: "status", ...status });
+    const slot = slots.get(key) ?? { at: -Infinity };
+    slots.set(key, slot);
+    if (slot.timer) {
+      return;
+    }
+    const wait = slot.at + (deps.statusMinMs ?? 1000) - now();
+    if (wait <= 0) {
+      flushStatus(key);
+    } else {
+      slot.timer = setTimeout(() => flushStatus(key), wait);
+      slot.timer.unref();
+    }
+  };
+  const prune = () => {
+    for (const [key, slot] of slots) {
+      if (!hasAudience(key)) {
+        clearTimeout(slot.timer);
+        slots.delete(key);
+        compactedStatus.delete(key);
+      }
+    }
+  };
+  const remove = (sub: DesktopSubscriber) => {
+    subscribers.delete(sub);
+    frames.delete(sub);
+    prune();
   };
 
   /** Runs that belong to no person (cron/hooks, heartbeats) are never streamed (§3). */
@@ -236,8 +283,7 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
             model: status.model,
             thinking: status.thinking,
           });
-          lastStatus.set(normalizeKey(sessionKey), JSON.stringify(status));
-          fanOut(sessionKey, { type: "status", ...status });
+          sendStatus(sessionKey);
         }
         if (phase !== "start") {
           finishRun(evt.runId);
@@ -321,7 +367,7 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
           count,
         });
       }
-      sendStatus(sessionKey, { onlyOnChange: true });
+      sendStatus(sessionKey);
     }
   };
 
@@ -336,7 +382,7 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
       channel: "signal",
       messageTimestamp: evt.messageTimestamp,
     });
-    sendStatus(evt.sessionKey, { onlyOnChange: true });
+    sendStatus(evt.sessionKey);
   };
 
   return {
@@ -384,11 +430,10 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
     },
     add(sub: DesktopSubscriber) {
       subscribers.add(sub);
-      return () => subscribers.delete(sub);
+      frames.set(sub, createStateFrames(sub.send));
+      return () => remove(sub);
     },
-    remove(sub: DesktopSubscriber) {
-      subscribers.delete(sub);
-    },
+    remove,
     subscribers: () => [...subscribers],
     /** Whether `sub` may see `sessionKey` right now (§3). */
     isAllowed(sub: Pick<DesktopSubscriber, "signalId">, sessionKey: string) {
@@ -398,27 +443,11 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
         rosters: deps.rosters,
       });
     },
-    /** Scope status is an initial status too: all-mine must poll these sessions before a run. */
-    trackScopeStatus(scope: readonly DesktopScopeEntry[]) {
-      for (const entry of scope) {
-        if (!lastStatus.has(normalizeKey(entry.sessionKey))) {
-          lastStatus.set(
-            normalizeKey(entry.sessionKey),
-            entry.status ? JSON.stringify(entry.status) : "",
-          );
-        }
-      }
+    sendSubscribed(sub: DesktopSubscriber, value: DesktopSubscribedMessage, full: boolean) {
+      frames.get(sub)?.subscribed(value, full);
+      prune();
     },
-    /** Send the current status of every session `sub` sees (on subscribe). */
-    sendInitialStatus(sub: DesktopSubscriber, sessionKeys: string[]) {
-      for (const key of sessionKeys) {
-        if (wants(sub, key)) {
-          const status = readStatus(key);
-          lastStatus.set(normalizeKey(key), JSON.stringify(status));
-          sub.send({ type: "status", ...status });
-        }
-      }
-    },
+    readStatus,
     /** §2 revoke: close every live connection of the device. */
     dropDevice(deviceId: string): number {
       let dropped = 0;
@@ -427,7 +456,7 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
         if (sub.deviceId !== deviceId) {
           continue;
         }
-        subscribers.delete(sub);
+        remove(sub);
         dropped += 1;
         try {
           sub.send({ type: "revoked" });
@@ -441,28 +470,7 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
     handleAgentEvent,
     handleDelivery,
     handleRawTool,
-    /**
-     * §4 status "on change": re-read every session a device has seen status for and send it
-     * only when something changed (queue depth, model/thinking switch, compactions, usage).
-     */
-    pollStatusChanges() {
-      for (const key of lastStatus.keys()) {
-        if (!hasAudience(key)) {
-          compactedStatus.delete(key);
-          lastStatus.delete(key);
-          continue;
-        }
-        sendStatus(key, { onlyOnChange: true });
-      }
-    },
-    /**
-     * Send one session's status now (collaboration on/off). collaboration-mode §4: every stop is
-     * pushed even when the last status sent already looked the same, so the app always clears
-     * its chip; a start is sent when it changed.
-     */
-    statusChanged(sessionKey: string, opts?: { force?: boolean }) {
-      sendStatus(sessionKey, { onlyOnChange: opts?.force !== true });
-    },
+    statusChanged: sendStatus,
     /** Test/inspection: runs currently tracked. */
     trackedRuns: () => runs.size,
   };

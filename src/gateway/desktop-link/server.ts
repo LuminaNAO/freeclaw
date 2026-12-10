@@ -71,8 +71,7 @@ import {
 const MAX_MESSAGE_BYTES = 64 * 1024;
 const AUTH_TIMEOUT_MS = 30_000;
 const MAX_SUBSCRIBE_KEYS = 256;
-const ROSTER_REFRESH_MS = 60_000;
-const STATUS_POLL_MS = 2_000;
+const STATUS_HIGH_WATER_BYTES = 1024 * 1024;
 const BLOB_ROUTE_PREFIX = `${DESKTOP_LINK_PATH}/blob/`;
 const BLOB_NONCE_TTL_MS = 60_000;
 const MAX_BLOB_NONCES = 1024;
@@ -132,8 +131,6 @@ export type StartDesktopLinkParams = {
   listGroups?: () => Promise<unknown[]>;
   rosterWindowMs?: number;
   readStatus?: typeof readDesktopSessionStatus;
-  /** How often status is re-read to send changes (default 2 s). */
-  statusPollMs?: number;
   log?: { info: (msg: string) => void; warn: (msg: string) => void };
   now?: () => number;
   /** Injectable blob store (tests); defaults to `<state>/desktop/blobs`. */
@@ -220,6 +217,7 @@ export async function startDesktopLinkServer(
   const hub = createDesktopLinkHub({
     rosters,
     readStatus,
+    statusMinMs: params.config.gateway?.desktopLink?.statusMinMs,
     redactPatterns: () => getConfig().logging?.redactPatterns,
     now: params.now,
   });
@@ -238,7 +236,7 @@ export async function startDesktopLinkServer(
       sharedGroups: rosters.sharedGroupsFor(signalId),
       rosters,
       sessionExists,
-      readStatus,
+      readStatus: hub.readStatus,
     });
 
   /**
@@ -260,17 +258,20 @@ export async function startDesktopLinkServer(
     log?.info(
       `desktop link: ${why === "subscribe" ? "subscribe" : "scope-resend"} device=${state.sub.deviceId.slice(0, 12)} mode=${state.mode} sessions=${JSON.stringify(state.sessions)} scope=${scope.length} why=${why}`,
     );
-    hub.trackScopeStatus(scope);
     state.fingerprint = desktopScopeFingerprint(scope);
     state.sentAt = now();
-    state.sub.send({
-      type: "subscribed",
-      agent: agentName(),
-      mode: state.mode,
-      sessions: state.sessions,
-      refused: state.refused,
-      scope,
-    });
+    hub.sendSubscribed(
+      state.sub,
+      {
+        type: "subscribed",
+        agent: agentName(),
+        mode: state.mode,
+        sessions: state.sessions,
+        refused: state.refused,
+        scope,
+      },
+      why === "subscribe",
+    );
   };
 
   const forgetScope = (sub: DesktopSubscriber) => {
@@ -509,6 +510,7 @@ export async function startDesktopLinkServer(
         deviceId: device.deviceId,
         signalId: device.signalId,
         subscription: null,
+        congested: () => ws.bufferedAmount > STATUS_HIGH_WATER_BYTES,
         send: (msg) => send(ws, msg),
         close: (code, reason) => {
           cleanup();
@@ -715,7 +717,6 @@ export async function startDesktopLinkServer(
         }
         sub.subscription = { mode: "list", keys: new Set(accepted) };
         announce("list", accepted, refused);
-        hub.sendInitialStatus(sub, accepted);
         return;
       }
       if (state.phase === "ready" && type === "upload") {
@@ -813,24 +814,7 @@ export async function startDesktopLinkServer(
   const offDelivery = onDesktopDelivery((evt) => hub.handleDelivery(evt));
   const offRawTool = onRawToolPayload((payload) => hub.handleRawTool(payload));
   // collaboration-mode §1: the status carries the collaboration watch; push it when it changes.
-  // §4: every stop is pushed (force), so the chip never outlives the watch.
-  const offCollaboration = onCollaborationStatusChange((sessionKey, change) =>
-    hub.statusChanged(sessionKey, { force: !change.on }),
-  );
-  // Keep rosters fresh while devices are connected (fail closed when they go stale).
-  const rosterTimer = setInterval(() => {
-    if (hub.subscribers().length > 0) {
-      // §10: a roster that went stale (fail closed) also takes groups out of scope.
-      void rosters.refreshIfStale().then(checkAllScopes);
-    }
-  }, ROSTER_REFRESH_MS);
-  rosterTimer.unref?.();
-  const statusTimer = setInterval(() => {
-    if (hub.subscribers().length > 0) {
-      hub.pollStatusChanges();
-    }
-  }, params.statusPollMs ?? STATUS_POLL_MS);
-  statusTimer.unref?.();
+  const offCollaboration = onCollaborationStatusChange((key) => hub.statusChanged(key));
   const sweepBlobs = () => {
     blobs.sweep().catch((err) => log?.warn(`desktop link: blob sweep failed: ${String(err)}`));
   };
@@ -852,8 +836,6 @@ export async function startDesktopLinkServer(
     offDelivery();
     offRawTool();
     offCollaboration();
-    clearInterval(rosterTimer);
-    clearInterval(statusTimer);
     clearInterval(blobTimer);
     await new Promise<void>((resolve) => httpsServer.close(() => resolve()));
     throw new Error(
@@ -937,8 +919,6 @@ export async function startDesktopLinkServer(
       for (const sub of Array.from(scopeStates.keys())) {
         forgetScope(sub);
       }
-      clearInterval(rosterTimer);
-      clearInterval(statusTimer);
       clearInterval(blobTimer);
       for (const client of wss.clients) {
         client.terminate();

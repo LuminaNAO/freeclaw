@@ -388,6 +388,8 @@ export type GatewayToolsConfig = {
  * a paired human's own chats to FreeClaw Desktop. Off by default.
  */
 export type GatewayDesktopLinkConfig = {
+  /** Minimum interval between status pushes for one session (default 1000 ms). */
+  statusMinMs?: number;
   /** Default: false. When off nothing listens and nothing changes. */
   enabled?: boolean;
   /** Explicit IP address to bind (never 0.0.0.0 / ::), e.g. the WireGuard address. */
