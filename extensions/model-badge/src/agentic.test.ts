@@ -135,6 +135,8 @@ describe("one agent tool covers every /badge subcommand (ARCH §2c.1)", () => {
         "purge",
         // ARCH §2c.14
         "picture",
+        // item 7
+        "inventory",
         "style list",
         "style preview",
         "style add",
@@ -151,6 +153,7 @@ describe("one agent tool covers every /badge subcommand (ARCH §2c.1)", () => {
     const pairs: Array<[string, Record<string, unknown>]> = [
       ["status", { action: "status" }],
       ["audit", { action: "audit" }],
+      ["inventory", { action: "inventory" }],
       ["style list", { action: "style.list" }],
       [`style preview ${JSON.stringify(rule)}`, { action: "style.preview", rules: [rule] }],
       ["regenerate this", { action: "regenerate" }],

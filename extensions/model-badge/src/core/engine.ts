@@ -139,6 +139,31 @@ type Inputs = {
 
 export type Role = "starting" | "writer" | "standby" | "idle" | "stopped";
 
+// Item 7: one row of `/badge inventory`.
+export type InventoryRow = {
+  target: string;
+  // Still a live target (false: only an applied record remains).
+  tracked: boolean;
+  // What the target is assigned to show now, and where that composite lives.
+  assigned: {
+    hash: string;
+    mark: string | null;
+    model: string | null;
+    appliedAt: number;
+    file: string | null;
+    onDisk: boolean;
+  } | null;
+  // The base under the assigned picture: its source, sha and where it lives.
+  base: {
+    source: "vector" | "image" | "file" | "adopted";
+    sha: string | null;
+    file: string | null;
+  } | null;
+  baseOnDisk: boolean;
+  // The group's own artwork captured on first sight (§2c.8), whether in use or not.
+  adopted: { sha: string | null; active: boolean; none: string | null; file: string | null } | null;
+};
+
 export function createEngine(deps: EngineDeps) {
   const { provider, fs, clock, log, paths: P } = deps;
   const parseConfigText = deps.parseConfigText ?? ((t: string) => JSON.parse(t) as unknown);
@@ -2596,6 +2621,124 @@ export function createEngine(deps: EngineDeps) {
         scene: pictureHeld(t) ? null : sceneSummary(t.ref),
         picture: t.ref.kind === "group" ? describePicture(pictures.get(pictureKey(t.ref))) : null,
       };
+    },
+
+    // Item 7, salvage: a read-only inventory of every target — what it is assigned to
+    // show now (the applied picture), its base (source, sha, where the base file lives)
+    // and where the composite lives — so an operator can take a baseline copy before
+    // changing anything. Reads only: no state, no provider call, nothing pruned.
+    async inventory() {
+      const rows: InventoryRow[] = [];
+      const keys = new Set([...targets.keys(), ...Object.keys(applied.targets)]);
+      for (const k of [...keys].toSorted()) {
+        const t = targets.get(k);
+        const ref = t?.ref ?? parseTargetKey(k);
+        const rec = applied.targets[k];
+        const composite = rec?.hash && cache ? cache.pngPath(rec.hash) : null;
+        const b = rec?.base;
+        let base: InventoryRow["base"] = null;
+        if (b?.kind === "vector") {
+          base = { source: "vector", sha: null, file: null };
+        } else if (b?.kind === "raster") {
+          const file =
+            b.source === "adopted"
+              ? (adopted.bySha(b.sha)?.file ?? null)
+              : b.source === "file"
+                ? inputs?.profileFile?.sha === b.sha
+                  ? inputs.profileFile.file
+                  : null
+                : (images.bySha(b.sha)?.file ?? null);
+          base = { source: b.source, sha: b.sha, file };
+        }
+        const adoptedRec = ref && view ? adopted.record(view.imageWant(ref).key) : null;
+        rows.push({
+          target: k,
+          tracked: Boolean(t),
+          assigned: rec?.hash
+            ? {
+                hash: rec.hash,
+                mark: rec.mark ?? null,
+                model: rec.model ?? null,
+                appliedAt: rec.appliedAt,
+                file: composite,
+                onDisk: composite ? Boolean(await fs.stat(composite)) : false,
+              }
+            : null,
+          base,
+          baseOnDisk: base?.file ? Boolean(await fs.stat(base.file)) : false,
+          adopted: adoptedRec
+            ? {
+                sha: adoptedRec.sha ?? null,
+                active: Boolean(adoptedRec.active),
+                none: adoptedRec.none ?? null,
+                file: adoptedRec.sha ? (adopted.bySha(adoptedRec.sha)?.file ?? null) : null,
+              }
+            : null,
+        });
+      }
+      return { provider: provider.id, stateDir: P.stateDir, targets: rows };
+    },
+
+    // Item 7: copies each target's assigned composite (and its base, when on disk) into
+    // `dir`, which the caller chose. The only writes are new files in `dir`; nothing of
+    // the engine's state, cache or the provider is touched. Never overwrites a file.
+    async exportInventory(dir: string) {
+      if (!path.isAbsolute(dir)) {
+        return { ok: false as const, message: "the export directory must be an absolute path" };
+      }
+      const root = path.resolve(dir);
+      const own = path.resolve(P.rootDir);
+      if (root === own || root.startsWith(own + path.sep)) {
+        return {
+          ok: false as const,
+          message: "the export directory must be outside the plugin's state directory",
+        };
+      }
+      const inv = await api.inventory();
+      const out = path.join(root, provider.id);
+      await fs.mkdirp(out);
+      const files: Array<{ target: string; kind: "composite" | "base"; file: string }> = [];
+      const skipped: Array<{ target: string; reason: string }> = [];
+      const put = async (name: string, from: string) => {
+        const to = path.join(out, name);
+        if (await fs.stat(to)) {
+          throw new Error(`${name} already exists in the export directory`);
+        }
+        await fs.writeFile(to, await fs.readFile(from));
+        return to;
+      };
+      try {
+        for (const r of inv.targets) {
+          const name = r.target.replace(/[^a-z0-9._=-]+/gi, "_");
+          if (!r.assigned?.file || !r.assigned.onDisk) {
+            skipped.push({
+              target: r.target,
+              reason: r.assigned ? "assigned picture is not on disk" : "nothing assigned",
+            });
+          } else {
+            files.push({
+              target: r.target,
+              kind: "composite",
+              file: await put(`${name}.png`, r.assigned.file),
+            });
+          }
+          if (r.base?.file && r.baseOnDisk) {
+            const ext = r.base.source === "adopted" ? "img" : "png";
+            files.push({
+              target: r.target,
+              kind: "base",
+              file: await put(`${name}.base.${ext}`, r.base.file),
+            });
+          }
+        }
+        await fs.writeFile(
+          path.join(out, "inventory.json"),
+          JSON.stringify({ exportedAt: clock.now(), ...inv }, null, 1),
+        );
+      } catch (err) {
+        return { ok: false as const, message: String((err as Error)?.message ?? err), files };
+      }
+      return { ok: true as const, dir: out, files, skipped };
     },
 
     // `/badge audit`: a read-only consistency check of both layers.
