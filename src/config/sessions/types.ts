@@ -181,8 +181,6 @@ export type SessionEntry = {
    * compaction; ignored once the session id or compaction count no longer match.
    */
   heartbeatNothingToCompact?: HeartbeatNothingToCompactRecord;
-  cliSessionIds?: Record<string, string>;
-  claudeCliSessionId?: string;
   label?: string;
   displayName?: string;
   channel?: string;

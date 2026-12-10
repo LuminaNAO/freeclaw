@@ -209,4 +209,9 @@ export const LEGACY_CONFIG_RULES: LegacyConfigRule[] = [
     message:
       "top-level heartbeat is not a valid config path; use agents.defaults.heartbeat (cadence/target/model settings) or channels.defaults.heartbeat (showOk/showAlerts/useIndicator).",
   },
+  {
+    path: ["agents", "defaults", "cliBackends"],
+    message:
+      "agents.defaults.cliBackends is no longer supported: external coding agents were removed (auto-migrated on load).",
+  },
 ];

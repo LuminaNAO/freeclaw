@@ -1030,7 +1030,6 @@ export const FIELD_HELP: Record<string, string> = {
     "Optional whole-run wall-clock cap in seconds. Unset (default) or 0 means no cap; stalled runs are caught by agents.defaults.idleTimeoutSeconds instead.",
   "agents.defaults.idleTimeoutSeconds":
     "Stall watchdog: abort a run only after this many seconds with no progress (streamed tokens, tool start/finish/output, or a live tool process). Default: 600. Set 0 to disable.",
-  "agents.defaults.cliBackends": "Optional CLI backends for text-only fallback (claude-cli, etc.).",
   "agents.defaults.compaction":
     "Compaction tuning for when context nears token limits, including history share, reserve headroom, and pre-compaction memory flush behavior. Use this when long-running sessions need stable continuity under tight context windows.",
   "agents.defaults.compaction.mode":

@@ -126,18 +126,6 @@ export function findNormalizedProviderKey(
   return Object.keys(entries).find((key) => normalizeProviderId(key) === providerKey);
 }
 
-export function isCliProvider(provider: string, cfg?: OpenClawConfig): boolean {
-  const normalized = normalizeProviderId(provider);
-  if (normalized === "claude-cli") {
-    return true;
-  }
-  if (normalized === "codex-cli") {
-    return true;
-  }
-  const backends = cfg?.agents?.defaults?.cliBackends ?? {};
-  return Object.keys(backends).some((key) => normalizeProviderId(key) === normalized);
-}
-
 function normalizeAnthropicModelId(model: string): string {
   const trimmed = model.trim();
   if (!trimmed) {
@@ -262,7 +250,7 @@ export function buildConfiguredAllowlistKeys(params: {
 
   const keys = new Set<string>();
   for (const raw of rawAllowlist) {
-    const key = resolveAllowlistModelKey(String(raw ?? ""), params.defaultProvider);
+    const key = resolveAllowlistModelKey(raw, params.defaultProvider);
     if (key) {
       keys.add(key);
     }
@@ -279,11 +267,12 @@ export function buildModelAliasIndex(params: {
 
   const rawModels = params.cfg.agents?.defaults?.models ?? {};
   for (const [keyRaw, entryRaw] of Object.entries(rawModels)) {
-    const parsed = parseModelRef(String(keyRaw ?? ""), params.defaultProvider);
+    const parsed = parseModelRef(keyRaw, params.defaultProvider);
     if (!parsed) {
       continue;
     }
-    const alias = String((entryRaw as { alias?: string } | undefined)?.alias ?? "").trim();
+    const aliasRaw = (entryRaw as { alias?: unknown } | undefined)?.alias;
+    const alias = typeof aliasRaw === "string" ? aliasRaw.trim() : "";
     if (!alias) {
       continue;
     }
@@ -497,7 +486,7 @@ export function buildAllowedModelSet(params: {
   const allowedKeys = new Set<string>();
   const syntheticCatalogEntries = new Map<string, ModelCatalogEntry>();
   for (const raw of rawAllowlist) {
-    const parsed = parseModelRef(String(raw), params.defaultProvider);
+    const parsed = parseModelRef(raw, params.defaultProvider);
     if (!parsed) {
       continue;
     }
@@ -519,7 +508,7 @@ export function buildAllowedModelSet(params: {
     cfg: params.cfg,
     agentId: params.agentId,
   })) {
-    const parsed = parseModelRef(String(fallback), params.defaultProvider);
+    const parsed = parseModelRef(fallback, params.defaultProvider);
     if (parsed) {
       const key = modelKey(parsed.provider, parsed.model);
       allowedKeys.add(key);
@@ -635,8 +624,6 @@ export function resolveThinkingDefault(params: {
   model: string;
   catalog?: ModelCatalogEntry[];
 }): ThinkLevel {
-  const _normalizedProvider = normalizeProviderId(params.provider);
-  const _modelLower = params.model.toLowerCase();
   const configuredModels = params.cfg.agents?.defaults?.models;
   const canonicalKey = modelKey(params.provider, params.model);
   const legacyKey = legacyModelKey(params.provider, params.model);

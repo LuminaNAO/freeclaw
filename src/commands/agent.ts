@@ -17,20 +17,15 @@ import {
 } from "../agents/agent-scope.js";
 import { ensureAuthProfileStore } from "../agents/auth-profiles.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../agents/bootstrap-budget.js";
-import { runCliAgent } from "../agents/cli-runner.js";
-import { getCliSessionId, setCliSessionId } from "../agents/cli-session.js";
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../agents/defaults.js";
-import { FailoverError } from "../agents/failover-error.js";
 import { formatAgentInternalEventsForPrompt } from "../agents/internal-events.js";
 import { loadModelCatalog } from "../agents/model-catalog.js";
 import { runWithModelFallback } from "../agents/model-fallback.js";
 import {
   buildAllowedModelSet,
   buildModelAliasIndex,
-  isCliProvider,
   modelKey,
   normalizeModelRef,
-  normalizeProviderId,
   resolveConfiguredModelRef,
   resolveDefaultModelForAgent,
   resolveModelRefFromString,
@@ -392,110 +387,6 @@ function runAgentAttempt(params: {
   );
   const bootstrapPromptWarningSignature =
     bootstrapPromptWarningSignaturesSeen[bootstrapPromptWarningSignaturesSeen.length - 1];
-  if (isCliProvider(params.providerOverride, params.cfg)) {
-    const cliSessionId = getCliSessionId(params.sessionEntry, params.providerOverride);
-    const runCliWithSession = (nextCliSessionId: string | undefined) =>
-      runCliAgent({
-        sessionId: params.sessionId,
-        sessionKey: params.sessionKey,
-        agentId: params.sessionAgentId,
-        sessionFile: params.sessionFile,
-        workspaceDir: params.workspaceDir,
-        config: params.cfg,
-        prompt: effectivePrompt,
-        provider: params.providerOverride,
-        model: params.modelOverride,
-        thinkLevel: params.resolvedThinkLevel,
-        ...runDeadlineParams(params.runDeadline),
-        abortSignal: params.opts.abortSignal,
-        runId: params.runId,
-        extraSystemPrompt: params.opts.extraSystemPrompt,
-        cliSessionId: nextCliSessionId,
-        bootstrapPromptWarningSignaturesSeen,
-        bootstrapPromptWarningSignature,
-        images: params.isFallbackRetry ? undefined : params.opts.images,
-        streamParams: params.opts.streamParams,
-      });
-    return runCliWithSession(cliSessionId).catch(async (err) => {
-      // Handle CLI session expired error
-      if (
-        err instanceof FailoverError &&
-        err.reason === "session_expired" &&
-        cliSessionId &&
-        params.sessionKey &&
-        params.sessionStore &&
-        params.storePath
-      ) {
-        log.warn(
-          `CLI session expired, clearing from session store: provider=${params.providerOverride} sessionKey=${params.sessionKey}`,
-        );
-
-        // Clear the expired session ID from the session store
-        const entry = params.sessionStore[params.sessionKey];
-        if (entry) {
-          const sessionStore = params.sessionStore;
-          const sessionKey = params.sessionKey;
-          const normalizedProvider = normalizeProviderId(params.providerOverride);
-          // ARCH §2.5: compute the CLI session id removal against the entry
-          // re-read inside the lock, then write only those fields.
-          const persisted = await updateSessionStore(params.storePath, (store) => {
-            const current = store[sessionKey] ?? entry;
-            const patch: Partial<SessionEntry> = { updatedAt: Date.now() };
-            if (current.cliSessionIds) {
-              const newCliSessionIds = { ...current.cliSessionIds };
-              delete newCliSessionIds[normalizedProvider];
-              patch.cliSessionIds = newCliSessionIds;
-            }
-            const merged = mergeSessionEntry(current, patch);
-            if (params.providerOverride === "claude-cli") {
-              delete merged.claudeCliSessionId;
-            }
-            store[sessionKey] = merged;
-            return merged;
-          });
-          sessionStore[sessionKey] = persisted;
-
-          // Update the session entry reference
-          params.sessionEntry = persisted;
-        }
-
-        // Retry with no session ID (will create a new session)
-        return runCliWithSession(undefined).then(async (result) => {
-          // Update session store with new CLI session ID if available
-          if (
-            result.meta.agentMeta?.sessionId &&
-            params.sessionKey &&
-            params.sessionStore &&
-            params.storePath
-          ) {
-            const entry = params.sessionStore[params.sessionKey];
-            if (entry) {
-              const sessionStore = params.sessionStore;
-              const sessionKey = params.sessionKey;
-              const cliSessionId = result.meta.agentMeta.sessionId;
-              // ARCH §2.5: patch the CLI session ids onto the entry re-read in the lock.
-              const persisted = await updateSessionStore(params.storePath, (store) => {
-                const current = store[sessionKey] ?? entry;
-                const cliFields: SessionEntry = {
-                  sessionId: current.sessionId,
-                  updatedAt: Date.now(),
-                  ...(current.cliSessionIds ? { cliSessionIds: current.cliSessionIds } : {}),
-                };
-                setCliSessionId(cliFields, params.providerOverride, cliSessionId);
-                const merged = mergeSessionEntry(current, cliFields);
-                store[sessionKey] = merged;
-                return merged;
-              });
-              sessionStore[sessionKey] = persisted;
-            }
-          }
-          return result;
-        });
-      }
-      throw err;
-    });
-  }
-
   const authProfileId =
     params.providerOverride === params.primaryProvider
       ? params.sessionEntry?.authProfileOverride
@@ -995,11 +886,7 @@ async function agentCommandInternal(
       if (overrideModel) {
         const normalizedOverride = normalizeModelRef(overrideProvider, overrideModel);
         const key = modelKey(normalizedOverride.provider, normalizedOverride.model);
-        if (
-          !isCliProvider(normalizedOverride.provider, cfg) &&
-          !allowAnyModel &&
-          !allowedModelKeys.has(key)
-        ) {
+        if (!allowAnyModel && !allowedModelKeys.has(key)) {
           const before = { ...entry };
           const { updated } = applyModelOverrideToSessionEntry({
             entry,
@@ -1024,11 +911,7 @@ async function agentCommandInternal(
       const candidateProvider = storedProviderOverride || defaultProvider;
       const normalizedStored = normalizeModelRef(candidateProvider, storedModelOverride);
       const key = modelKey(normalizedStored.provider, normalizedStored.model);
-      if (
-        isCliProvider(normalizedStored.provider, cfg) ||
-        allowAnyModel ||
-        allowedModelKeys.has(key)
-      ) {
+      if (allowAnyModel || allowedModelKeys.has(key)) {
         provider = normalizedStored.provider;
         model = normalizedStored.model;
       }
@@ -1045,13 +928,7 @@ async function agentCommandInternal(
       const onceKey = resolvedOnce
         ? modelKey(resolvedOnce.ref.provider, resolvedOnce.ref.model)
         : undefined;
-      if (
-        resolvedOnce &&
-        onceKey &&
-        (isCliProvider(resolvedOnce.ref.provider, cfg) ||
-          allowAnyModel ||
-          allowedModelKeys.has(onceKey))
-      ) {
+      if (resolvedOnce && onceKey && (allowAnyModel || allowedModelKeys.has(onceKey))) {
         provider = resolvedOnce.ref.provider;
         model = resolvedOnce.ref.model;
         modelOnceApplied = true;

@@ -28,15 +28,12 @@ export const resolveAgentConfigMock = createMock();
 export const resolveAgentModelFallbacksOverrideMock = createMock();
 export const resolveAgentSkillsFilterMock = createMock();
 export const getModelRefStatusMock = createMock();
-export const isCliProviderMock = createMock();
 export const resolveAllowedModelRefMock = createMock();
 export const resolveConfiguredModelRefMock = createMock();
 export const resolveHooksGmailModelMock = createMock();
 export const resolveThinkingDefaultMock = createMock();
 export const runWithModelFallbackMock = createMock();
 export const runEmbeddedPiAgentMock = createMock();
-export const runCliAgentMock = createMock();
-export const getCliSessionIdMock = createMock();
 export const updateSessionStoreMock = createMock();
 export const resolveCronSessionMock = createMock();
 export const logWarnMock = createMock();
@@ -97,7 +94,6 @@ vi.mock("../../agents/model-selection.js", async (importOriginal) => {
   return {
     ...actual,
     getModelRefStatus: getModelRefStatusMock,
-    isCliProvider: isCliProviderMock,
     resolveAllowedModelRef: resolveAllowedModelRefMock,
     resolveConfiguredModelRef: resolveConfiguredModelRefMock,
     resolveHooksGmailModel: resolveHooksGmailModelMock,
@@ -170,23 +166,6 @@ vi.mock("../../agents/subagent-registry.js", async (importOriginal) => {
     ...actual,
     countActiveDescendantRuns: countActiveDescendantRunsMock,
     listDescendantRunsForRequester: listDescendantRunsForRequesterMock,
-  };
-});
-
-vi.mock("../../agents/cli-runner.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../agents/cli-runner.js")>();
-  return {
-    ...actual,
-    runCliAgent: runCliAgentMock,
-  };
-});
-
-vi.mock("../../agents/cli-session.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../agents/cli-session.js")>();
-  return {
-    ...actual,
-    getCliSessionId: getCliSessionIdMock,
-    setCliSessionId: vi.fn(),
   };
 });
 
@@ -365,15 +344,11 @@ export function resetRunCronIsolatedAgentTurnHarness(): void {
   resolveHooksGmailModelMock.mockReturnValue(null);
   resolveThinkingDefaultMock.mockReturnValue(undefined);
   getModelRefStatusMock.mockReturnValue({ allowed: false });
-  isCliProviderMock.mockReturnValue(false);
 
   runWithModelFallbackMock.mockReset();
   runWithModelFallbackMock.mockResolvedValue(makeDefaultModelFallbackResult());
   runEmbeddedPiAgentMock.mockReset();
   runEmbeddedPiAgentMock.mockResolvedValue(makeDefaultEmbeddedResult());
-
-  runCliAgentMock.mockReset();
-  getCliSessionIdMock.mockReturnValue(undefined);
 
   updateSessionStoreMock.mockReset();
   updateSessionStoreMock.mockResolvedValue(undefined);

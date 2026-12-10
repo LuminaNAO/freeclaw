@@ -1596,11 +1596,7 @@ describe("Cron issue regressions", () => {
     clearCommandLane(CommandLane.Cron);
   });
 
-  // Regression: isolated cron runs must not abort at 1/3 of configured timeoutSeconds.
-  // The bug (issue #29774) caused the CLI-provider resume watchdog (ratio 0.3, maxMs 180 s)
-  // to be applied on fresh sessions because a persisted cliSessionId was passed to
-  // runCliAgent even when isNewSession=true.  At the service level this manifests as a
-  // job abort that fires much sooner than the configured outer timeout.
+  // Regression (#29774): isolated cron runs must not abort at 1/3 of configured timeoutSeconds.
   it("outer cron timeout fires at configured timeoutSeconds, not at 1/3 (#29774)", async () => {
     vi.useRealTimers();
     const store = makeStorePath();

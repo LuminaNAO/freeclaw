@@ -62,7 +62,6 @@ const config = {
     "**/*.test-utils.ts",
     "src/gateway/live-image-probe.ts",
     "src/secrets/credential-matrix.ts",
-    "src/agents/claude-cli-runner.ts",
     "src/agents/pi-auth-json.ts",
     "src/agents/tool-policy.conformance.ts",
     "src/auto-reply/reply/audio-tags.ts",

@@ -310,14 +310,11 @@ describe("config io write", () => {
         home,
         env: { OPENAI_API_KEY: "sk-secret" } as NodeJS.ProcessEnv,
         initialConfig: {
-          agents: {
-            defaults: {
-              cliBackends: {
-                codex: {
-                  command: "codex",
-                  env: {
-                    OPENAI_API_KEY: "${OPENAI_API_KEY}",
-                  },
+          skills: {
+            entries: {
+              demo: {
+                env: {
+                  OPENAI_API_KEY: "${OPENAI_API_KEY}",
                 },
               },
             },
@@ -326,12 +323,10 @@ describe("config io write", () => {
         },
       });
       const persisted = (await writeTokenAuthAndReadConfig({ io, snapshot, configPath })) as {
-        agents: { defaults: { cliBackends: { codex: { env: { OPENAI_API_KEY: string } } } } };
+        skills: { entries: { demo: { env: { OPENAI_API_KEY: string } } } };
         gateway: { port: number; auth: { mode: string } };
       };
-      expect(persisted.agents.defaults.cliBackends.codex.env.OPENAI_API_KEY).toBe(
-        "${OPENAI_API_KEY}",
-      );
+      expect(persisted.skills.entries.demo.env.OPENAI_API_KEY).toBe("${OPENAI_API_KEY}");
       expect(persisted.gateway).toEqual({
         port: 18789,
         auth: { mode: "token" },
@@ -393,14 +388,9 @@ describe("config io write", () => {
         configPath,
         JSON.stringify(
           {
-            agents: {
-              defaults: {
-                cliBackends: {
-                  codex: {
-                    command: "codex",
-                    args: ["${DISCORD_USER_ID}", "123"],
-                  },
-                },
+            skills: {
+              load: {
+                extraDirs: ["${DISCORD_USER_ID}", "123"],
               },
             },
           },
@@ -420,41 +410,21 @@ describe("config io write", () => {
       expect(snapshot.valid).toBe(true);
 
       const next = structuredClone(snapshot.config);
-      const codexBackend = next.agents?.defaults?.cliBackends?.codex;
-      const args = Array.isArray(codexBackend?.args) ? codexBackend?.args : [];
-      next.agents = {
-        ...next.agents,
-        defaults: {
-          ...next.agents?.defaults,
-          cliBackends: {
-            ...next.agents?.defaults?.cliBackends,
-            codex: {
-              ...codexBackend,
-              command: typeof codexBackend?.command === "string" ? codexBackend.command : "codex",
-              args: [...args, "456"],
-            },
-          },
+      const dirs = next.skills?.load?.extraDirs ?? [];
+      next.skills = {
+        ...next.skills,
+        load: {
+          ...next.skills?.load,
+          extraDirs: [...dirs, "456"],
         },
       };
 
       await io.writeConfigFile(next);
 
       const persisted = JSON.parse(await fs.readFile(configPath, "utf-8")) as {
-        agents: {
-          defaults: {
-            cliBackends: {
-              codex: {
-                args: string[];
-              };
-            };
-          };
-        };
+        skills: { load: { extraDirs: string[] } };
       };
-      expect(persisted.agents.defaults.cliBackends.codex.args).toEqual([
-        "${DISCORD_USER_ID}",
-        "123",
-        "456",
-      ]);
+      expect(persisted.skills.load.extraDirs).toEqual(["${DISCORD_USER_ID}", "123", "456"]);
     });
   });
 
