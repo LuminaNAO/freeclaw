@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import {
   handleToolExecutionEnd,
@@ -423,6 +423,28 @@ describe("desktop link listener (desktop-link §5)", () => {
     expect(await early.waitFor((m) => m.type === "error")).toMatchObject({
       code: "unexpected-message",
     });
+  });
+
+  it("a device lookup finishing after transport close cannot register a subscriber", async () => {
+    const s = (await start())!;
+    const { c: paired, deviceId, keys } = await pairDevice(A);
+    paired.close();
+    await vi.waitFor(() => expect(s.hub.subscribers()).toHaveLength(0));
+    const device = await s.store.getDevice(deviceId);
+    let finishLookup!: () => void;
+    const lookup = vi.spyOn(s.store, "getDevice").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishLookup = () => resolve(device);
+        }),
+    );
+    const waiting = await login(deviceId, keys.sign);
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+    waiting.close();
+    await waiting.waitClosed();
+    finishLookup();
+    await settle();
+    expect(s.hub.subscribers()).toHaveLength(0);
   });
 
   it("scope: A gets A's DM and A's groups only, never B's DM, crons or sub-agents", async () => {
