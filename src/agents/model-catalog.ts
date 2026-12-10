@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { type OpenClawConfig, loadConfig } from "../config/config.js";
+import { type OpenClawConfig, getRuntimeConfigSnapshot, loadConfig } from "../config/config.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveOpenClawAgentDir } from "./agent-paths.js";
 import { shouldSuppressBuiltInModel } from "./model-suppression.js";
@@ -205,7 +205,7 @@ export async function loadModelCatalog(params?: {
   config?: OpenClawConfig;
   useCache?: boolean;
 }): Promise<ModelCatalogEntry[]> {
-  const cfg = params?.config ?? loadConfig();
+  const cfg = getRuntimeConfigSnapshot() ?? params?.config ?? loadConfig();
   const configKey = createHash("sha256")
     .update(JSON.stringify([cfg.models?.providers, cfg.agents?.defaults?.models]))
     .digest("hex");
