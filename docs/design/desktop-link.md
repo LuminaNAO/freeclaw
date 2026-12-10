@@ -228,3 +228,40 @@ Found in the 9 Dec live test with two desktops on one Signal account.
    `desktop_canvas` said FreeClaw Desktop is not connected to this chat. Find the cause (scope vs existing sessions,
    group key case, or other) and make canvas work for every chat in a connected device's scope. Test it.
 8. Tests for each item; existing desktop-link, signal and command suites stay green.
+
+## 12. Event-driven delivery: granular, diff-based, rate-capped (operator, 10 Dec 2026)
+
+Measured load: status poll `STATUS_POLL_MS = 2000` re-reads every session a device has seen. Each read is
+`readDesktopSessionStatus` -> `loadSessionEntry` -> `loadSessionStore`, whose 45 s cache is invalidated on every
+session write (mtime/size change), so a miss re-reads and `structuredClone`s the whole store (39.5 MB, 817 sessions).
+Gateway RSS went from ~0.6 GB after restart to ~10 GB in a day; it was killed after a shutdown timeout. Fix by making
+delivery event-driven and bounded, not by tuning the interval.
+
+1. **No polling for state the gateway owns.** Delete the status poll. Push `status` when the thing it reports actually
+   changes: turn start/end, compaction, model or thinking switch, queue depth change, collaboration change, context
+   usage change. Keep `status` shape unchanged so the app needs no migration.
+2. **Watch the store for foreign writes.** Cron, subagents and other processes write sessions without firing events.
+   Add one in-gateway watcher on the session store path (`fs.watch` plus mtime/size check, debounced ~1 s) that pushes
+   only the changed sessions' status. One watcher per gateway, not per device, and never a full-store read when the
+   per-session file (`sessions/<id>.jsonl`) changed only.
+3. **Per-session reads only.** `readDesktopSessionStatus` must not load the whole store. Read the one entry it needs
+   (per-session file plus the index entry when present), and never `structuredClone` the store on a status path.
+   Acceptance: 44 subscribed sessions, 100 status sends, zero full-store reads (instrument with a counter).
+4. **Diff, don't resend.** `status` and `subscribed` carry only changed fields (a sparse delta against the last sent
+   value per device), with a monotonically increasing `rev`. A full value is sent on a device's first subscribe, on
+   reconnect, and on any detected gap. Streaming tokens stay a direct stream with no diffing and no cap.
+5. **Rate caps.** Model switches, bars and usage are coalesced per session: at most one status per session per
+   `STATUS_MIN_MS` (default 1000 ms, config `gateway.desktopLink.statusMinMs`), newest value wins, never queued as a
+   backlog. Streaming/text frames are exempt. A device that keeps reconnecting must not produce a burst: on connect
+   the gateway sends one full snapshot, never a replay.
+6. **Backpressure and leaks.** If a device's socket send buffer is above the high-water mark, drop coalesced status
+   updates (they are recoverable) and never drop text, streaming or command results. Fix the cleanup race found in the
+   audit: 271 connections logged auth after disconnect and left orphan subscriber/token state. A connection's state
+   must be released on close in every path (close, error, auth failure, replace).
+7. **Bounds on the store itself.** Cap the session index growth (archive sessions older than N days by the existing
+   archive path) and delete the 37 stale `sessions.json.<uuid>.tmp` files (212 MB) as a cleanup action in the
+   build, not manually.
+8. Tests: no-poll invariant (no timer-driven status send remains); a foreign store write pushes exactly one status;
+   a model switch storm (8 sessions x 20 switches in 2 s) produces at most one status per session per second; a
+   reconnect produces one full snapshot; buffer high-water drops only coalesced status; close/error/auth-failure all
+   release state; existing desktop-link suites stay green.
