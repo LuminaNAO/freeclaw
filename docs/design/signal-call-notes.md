@@ -17,8 +17,8 @@ same 1:1 chat, then hands it to that chat's agent session as a normal inbound tu
   `subscribeCallEvents` on the connection, incoming calls are ignored. Protocol: signal-cli `docs/CALL_TUNNEL.md`.
 - signal-cli spawns one `signal-call-tunnel` per call and finds it by `SIGNAL_CALL_TUNNEL_BIN`, then
   `<install>/bin/signal-call-tunnel`, then `PATH`. A tunnel built on RingRTC v2.76.0 (has the CVE-2026-113380
-  hang-up fix) already exists from the desktop work: `/home/claude/code/freeclaw-desktop/target/tunnel/signal-call-tunnel`
-  (source `/home/claude/code/freeclaw-desktop-inputs/signal-call-tunnel`, branch fd/ringrtc-2.76). Never build or use
+  hang-up fix) already exists from the desktop work: `<desktop build>/target/tunnel/signal-call-tunnel`
+  (source `<desktop inputs>/signal-call-tunnel`, branch fd/ringrtc-2.76). Never build or use
   a tunnel on RingRTC older than 2.72.0.
 - On Linux the tunnel makes a virtual audio pair per call through PulseAudio (PipeWire's Pulse server). It returns the
   device names in its events (`inputDeviceName`, `outputDeviceName`). The remote person's voice comes out of the
@@ -116,7 +116,7 @@ Split the milestone 1 code into:
   envelope's `groupInfo.groupId` tells which group). That is the trigger. Group calls do not ring a linked device the way
   1:1 calls do; the agent joins on the update.
 - Group calls go through Signal's SFU, not 1:1 WebRTC. RingRTC (the v2.76.0 already pinned at
-  `/home/claude/code/freeclaw-desktop-inputs/signal-call-tunnel`, branch fd/ringrtc-2.76) has the client:
+  `<desktop inputs>/signal-call-tunnel`, branch fd/ringrtc-2.76) has the client:
   `CallManager::create_group_call_client(CreateGroupCallParams { group_id, sfu_url, hkdf_extra_info, ... })`, then
   `connect` / `join`; its Observer asks for `request_membership_proof` and `request_group_members`; the SFU auth header
   comes from the membership proof (`sfu::auth_header_from_membership_proof`). `src/bin/group_call.rs` in RingRTC is a
@@ -131,7 +131,7 @@ Split the milestone 1 code into:
 
 ### 6.3 What to build
 
-1. **signal-cli** (local fork, `/home/claude/code/freeclaw-desktop-inputs/signal-cli-src`, tag v0.14.10, new branch
+1. **signal-cli** (local fork, `<desktop inputs>/signal-cli-src`, tag v0.14.10, new branch
    `fc/group-call-auth`, commit locally): one JSON-RPC method `getGroupCallAuth {groupId}` returning
    `{ membershipProof (base64), members: [{ aci, memberId (base64) }], groupId (base64 of the group identifier RingRTC
 expects) }`. Nothing else changes in signal-cli. Build with its own gradle wrapper (network allowed for the build's
