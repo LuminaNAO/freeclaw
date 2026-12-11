@@ -29,7 +29,9 @@ export const TOOL_DESCRIPTION =
   "check its status. Actions: status (this chat; operators may pass all), style.list, " +
   "style.preview, style.add, style.remove, style.reset, repaint, regenerate (a new picture " +
   "from the image model; replaces a group's own adopted artwork), restore (puts the " +
-  "group's own artwork back), audit, purge (operator-only, needs confirm), picture " +
+  "group's own artwork back), audit, inventory (operator-only, read-only: every target's " +
+  "assigned picture and base; exportDir copies them to that directory), purge " +
+  "(operator-only, needs confirm), picture " +
   '(decision "yes"|"no" and purpose?: the members\' answer when you asked whether a group ' +
   "wants a picture). A group's own " +
   "artwork is kept as its background: restyling does not replace it, only regenerate " +
@@ -116,6 +118,12 @@ export function createBadgeTool(
           description: "picture: what the group is for, one sentence (at most 300 characters).",
         }),
       ),
+      exportDir: Type.Optional(
+        Type.String({
+          description:
+            "inventory: an absolute directory to copy each target's assigned artwork into (new files only).",
+        }),
+      ),
     }),
     async execute(_id: string, args: Record<string, unknown>) {
       const raw = args.action;
@@ -139,6 +147,7 @@ export function createBadgeTool(
           confirm: args.confirm === true,
           ...(typeof args.decision === "string" ? { decision: args.decision } : {}),
           ...(typeof args.purpose === "string" ? { purpose: args.purpose } : {}),
+          ...(typeof args.exportDir === "string" ? { exportDir: args.exportDir } : {}),
         },
         { senderId: params.senderId ? String(params.senderId) : null, engine, here },
       );

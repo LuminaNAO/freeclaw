@@ -95,11 +95,14 @@ describe("config schema", () => {
     const schema = res.schema as { properties?: Record<string, unknown> };
     expect(schema.properties?.gateway).toBeTruthy();
     expect(schema.properties?.agents).toBeTruthy();
-    expect(schema.properties?.acp).toBeTruthy();
+    expect(schema.properties?.acp).toBeUndefined();
     expect(schema.properties?.$schema).toBeUndefined();
     expect(res.uiHints.gateway?.label).toBe("Gateway");
     expect(res.uiHints["gateway.auth.token"]?.sensitive).toBe(true);
-    expect(res.uiHints["channels.discord.threadBindings.spawnAcpSessions"]?.label).toBeTruthy();
+    expect(
+      res.uiHints["channels.discord.threadBindings.spawnSubagentSessions"]?.label,
+    ).toBeTruthy();
+    expect(res.uiHints["channels.discord.threadBindings.spawnAcpSessions"]).toBeUndefined();
     expect(res.version).toBeTruthy();
     expect(res.generatedAt).toBeTruthy();
   });
@@ -288,11 +291,12 @@ describe("config schema", () => {
     expect(schema?.properties).toBeUndefined();
   });
 
-  it("returns a shallow lookup schema without nested composition keywords", () => {
+  it("returns a shallow lookup schema without nested properties", () => {
     const lookup = lookupConfigSchema(baseSchema, "agents.list.0.runtime");
     expect(lookup?.path).toBe("agents.list.0.runtime");
     expect(lookup?.hintPath).toBe("agents.list[].runtime");
-    expect(lookup?.schema).toEqual({});
+    // runtime has a single shape now (embedded); the lookup stays shallow.
+    expect(lookup?.schema).toEqual({ type: "object", additionalProperties: false });
   });
 
   it("matches wildcard ui hints for concrete lookup paths", () => {

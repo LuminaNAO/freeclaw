@@ -17,6 +17,36 @@ function hasLegacyThreadBindingTtlInAccounts(value: unknown): boolean {
   );
 }
 
+function hasAcpBinding(value: unknown): boolean {
+  return Array.isArray(value) && value.some((entry) => isRecord(entry) && entry.type === "acp");
+}
+
+function hasAcpAgentRuntime(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.some(
+      (entry) => isRecord(entry) && isRecord(entry.runtime) && entry.runtime.type === "acp",
+    )
+  );
+}
+
+function hasSpawnAcpSessions(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const has = (threadBindings: unknown) =>
+    isRecord(threadBindings) &&
+    Object.prototype.hasOwnProperty.call(threadBindings, "spawnAcpSessions");
+  if (has(value.threadBindings)) {
+    return true;
+  }
+  return isRecord(value.accounts)
+    ? Object.values(value.accounts).some(
+        (account) => isRecord(account) && has(account.threadBindings),
+      )
+    : false;
+}
+
 function isLegacyGatewayBindHostAlias(value: unknown): boolean {
   if (typeof value !== "string") {
     return false;
@@ -208,5 +238,39 @@ export const LEGACY_CONFIG_RULES: LegacyConfigRule[] = [
     path: ["heartbeat"],
     message:
       "top-level heartbeat is not a valid config path; use agents.defaults.heartbeat (cadence/target/model settings) or channels.defaults.heartbeat (showOk/showAlerts/useIndicator).",
+  },
+  {
+    path: ["acp"],
+    message:
+      "acp is no longer supported: the ACP harness for external coding agents was removed (auto-migrated on load).",
+  },
+  {
+    path: ["agents", "defaults", "cliBackends"],
+    message:
+      "agents.defaults.cliBackends is no longer supported: external coding agents were removed (auto-migrated on load).",
+  },
+  {
+    path: ["bindings"],
+    message:
+      'bindings[] entries with type "acp" are no longer supported: the ACP harness was removed (auto-migrated on load).',
+    match: (value) => hasAcpBinding(value),
+  },
+  {
+    path: ["agents", "list"],
+    message:
+      'agents.list[].runtime type "acp" is no longer supported: the ACP harness was removed (auto-migrated on load).',
+    match: (value) => hasAcpAgentRuntime(value),
+  },
+  {
+    path: ["channels", "discord"],
+    message:
+      "channels.discord.threadBindings.spawnAcpSessions is no longer supported: the ACP harness was removed (auto-migrated on load).",
+    match: (value) => hasSpawnAcpSessions(value),
+  },
+  {
+    path: ["channels", "telegram"],
+    message:
+      "channels.telegram.threadBindings.spawnAcpSessions is no longer supported: the ACP harness was removed (auto-migrated on load).",
+    match: (value) => hasSpawnAcpSessions(value),
   },
 ];

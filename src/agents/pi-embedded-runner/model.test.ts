@@ -5,7 +5,11 @@ vi.mock("../pi-model-discovery.js", () => ({
   discoverModels: vi.fn(() => ({ find: vi.fn(() => null) })),
 }));
 
-import type { OpenClawConfig } from "../../config/config.js";
+import {
+  type OpenClawConfig,
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/config.js";
 import { buildInlineProviderModels, resolveModel } from "./model.js";
 import {
   buildOpenAICodexForwardCompatExpectation,
@@ -60,6 +64,29 @@ function expectUnknownModelError(provider: string, id: string) {
   expect(result.model).toBeUndefined();
   expect(result.error).toBe(`Unknown model: ${provider}/${id}`);
 }
+
+it("resolves an inline provider added after the turn captured its config", () => {
+  setRuntimeConfigSnapshot({
+    models: {
+      providers: {
+        custom: {
+          baseUrl: "https://example.invalid",
+          api: "openai-responses",
+          models: [makeModel("two")],
+        },
+      },
+    },
+  });
+  try {
+    expect(resolveModel("custom", "two", "/tmp/agent", {}).model).toMatchObject({
+      provider: "custom",
+      id: "two",
+      api: "openai-responses",
+    });
+  } finally {
+    clearRuntimeConfigSnapshot();
+  }
+});
 
 describe("buildInlineProviderModels", () => {
   it("attaches provider ids to inline models", () => {

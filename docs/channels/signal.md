@@ -289,6 +289,21 @@ Trust boundary: the gate trusts the sender ids that the `signal-cli` daemon repo
 - Use `channels.signal.ignoreAttachments` to skip downloading media.
 - Group history context uses `channels.signal.historyLimit` (or `channels.signal.accounts.*.historyLimit`), falling back to `messages.groupChat.historyLimit`. Set `0` to disable (default 50).
 
+## Link previews
+
+Signal link previews are built by the sender. When an outgoing text message contains an http(s)
+URL, OpenClaw fetches that page's head itself and sends the card with the message (signal-cli
+`send` params `previewUrl`, `previewTitle`, `previewDescription`, `previewImage`, the
+`--preview-*` flags):
+
+- First URL only; the card has the page's title (`og:title`, else `<title>`), its description and
+  `og:image` (downloaded to a temp file and removed after the send).
+- 5 s and 2 MB at most, no cookies, http(s) only, public addresses only: loopback, private,
+  link-local, this host's own addresses and its WireGuard/VPN networks are refused (redirects too).
+- Any failure sends the message without a card; a preview never blocks or delays a message beyond
+  the 5 s limit. Messages with attachments get no card.
+- Turn it off with `channels.signal.linkPreviews: false` (default true; per account too).
+
 ## Typing + read receipts
 
 - **Typing indicators**: OpenClaw sends typing signals via `signal-cli sendTyping` and refreshes them while a reply is running.
@@ -389,6 +404,7 @@ Provider options:
 - `channels.signal.ignoreAttachments`: skip attachment downloads.
 - `channels.signal.ignoreStories`: ignore stories from the daemon.
 - `channels.signal.sendReadReceipts`: forward read receipts.
+- `channels.signal.linkPreviews`: link preview cards on outgoing messages with an http(s) URL (default: true).
 - `channels.signal.dmPolicy`: `pairing | allowlist | open | disabled` (default: pairing).
 - `channels.signal.allowFrom`: DM allowlist (E.164 or `uuid:<id>`). `open` requires `"*"`. Signal has no usernames; use phone/UUID ids.
 - `channels.signal.groupPolicy`: `open | allowlist | disabled` (default: allowlist).

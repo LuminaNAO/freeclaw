@@ -104,6 +104,24 @@ export const FIELD_HELP: Record<string, string> = {
     "Explicit gateway-level tool denylist to block risky tools even if lower-level policies allow them. Use deny rules for emergency response and defense-in-depth hardening.",
   "gateway.channelHealthCheckMinutes":
     "Interval in minutes for automatic channel health probing and status updates. Use lower intervals for faster detection, or higher intervals to reduce periodic probe noise.",
+  "gateway.desktopLink":
+    "FreeClaw Desktop link: a separate TLS-only WebSocket listener (/desktop) that streams a paired human's own chats to their desktop app. Default: off; when off nothing listens.",
+  "gateway.desktopLink.enabled":
+    "Enables the desktop link listener. Default: false. Keep off unless a paired FreeClaw Desktop needs it.",
+  "gateway.desktopLink.bind":
+    "Explicit IP address for the desktop listener, for example the WireGuard address. 0.0.0.0 and :: are refused; use a private interface address.",
+  "gateway.desktopLink.port":
+    "TCP port for the desktop listener. Use a port separate from the main gateway port, which stays on loopback.",
+  "gateway.desktopLink.tls":
+    "TLS key pair for the desktop listener (required). A self-signed pair is fine; its SHA-256 fingerprint is pinned in the pairing block.",
+  "gateway.desktopLink.tls.certFile":
+    "PEM certificate path for the desktop listener. Keep it stable: a new certificate changes the pinned fingerprint and devices must pair again.",
+  "gateway.desktopLink.tls.keyFile":
+    "PEM private key path for the desktop listener. Keep this file permission-restricted (0600).",
+  "gateway.desktopLink.deskHosts":
+    "Extra IP addresses an agent desk link (desktop_desk) may point at, besides the desktop link bind address. Addresses only; 0.0.0.0 and :: are refused.",
+  "gateway.desktopLink.deskPorts":
+    "The agentdesk port block [low, high] (VNC + web pairs). A desk link must use the web port of a pair (low + 2k + 1). Default: [40830, 40839].",
   "gateway.tailscale":
     "Tailscale integration settings for Serve/Funnel exposure and lifecycle handling on gateway start/exit. Keep off unless your deployment intentionally relies on Tailscale ingress.",
   "gateway.tailscale.mode":
@@ -167,41 +185,6 @@ export const FIELD_HELP: Record<string, string> = {
   "talk.interruptOnSpeech":
     "If true (default), stop assistant speech when the user starts speaking in Talk mode. Keep enabled for conversational turn-taking.",
   "talk.silenceTimeoutMs": `Milliseconds of user silence before Talk mode finalizes and sends the current transcript. Leave unset to keep the platform default pause window (${describeTalkSilenceTimeoutDefaults()}).`,
-  acp: "ACP runtime controls for enabling dispatch, selecting backends, constraining allowed agent targets, and tuning streamed turn projection behavior.",
-  "acp.enabled":
-    "Global ACP feature gate. Keep disabled unless ACP runtime + policy are configured.",
-  "acp.dispatch.enabled":
-    "Independent dispatch gate for ACP session turns (default: true). Set false to keep ACP commands available while blocking ACP turn execution.",
-  "acp.backend":
-    "Default ACP runtime backend id (for example: acpx). Must match a registered ACP runtime plugin backend.",
-  "acp.defaultAgent":
-    "Fallback ACP target agent id used when ACP spawns do not specify an explicit target.",
-  "acp.allowedAgents":
-    "Allowlist of ACP target agent ids permitted for ACP runtime sessions. Empty means no additional allowlist restriction.",
-  "acp.maxConcurrentSessions":
-    "Maximum concurrently active ACP sessions across this gateway process.",
-  "acp.stream":
-    "ACP streaming projection controls for chunk sizing, metadata visibility, and deduped delivery behavior.",
-  "acp.stream.coalesceIdleMs":
-    "Coalescer idle flush window in milliseconds for ACP streamed text before block replies are emitted.",
-  "acp.stream.maxChunkChars":
-    "Maximum chunk size for ACP streamed block projection before splitting into multiple block replies.",
-  "acp.stream.repeatSuppression":
-    "When true (default), suppress repeated ACP status/tool projection lines in a turn while keeping raw ACP events unchanged.",
-  "acp.stream.deliveryMode":
-    "ACP delivery style: live streams projected output incrementally, final_only buffers all projected ACP output until terminal turn events.",
-  "acp.stream.hiddenBoundarySeparator":
-    "Separator inserted before next visible assistant text when hidden ACP tool lifecycle events occurred (none|space|newline|paragraph). Default: paragraph.",
-  "acp.stream.maxOutputChars":
-    "Maximum assistant output characters projected per ACP turn before truncation notice is emitted.",
-  "acp.stream.maxSessionUpdateChars":
-    "Maximum characters for projected ACP session/update lines (tool/status updates).",
-  "acp.stream.tagVisibility":
-    "Per-sessionUpdate visibility overrides for ACP projection (for example usage_update, available_commands_update).",
-  "acp.runtime.ttlMinutes":
-    "Idle runtime TTL in minutes for ACP session workers before eligible cleanup.",
-  "acp.runtime.installCommand":
-    "Optional operator install/setup command shown by `/acp install` and `/acp doctor` when ACP backend wiring is missing.",
   "agents.list.*.skills":
     "Optional allowlist of skills for this agent (omit = all skills; empty = no skills).",
   "agents.list[].skills":
@@ -213,19 +196,9 @@ export const FIELD_HELP: Record<string, string> = {
   "agents.list":
     "Explicit list of configured agents with IDs and optional overrides for model, tools, identity, and workspace. Keep IDs stable over time so bindings, approvals, and session routing remain deterministic.",
   "agents.list[].runtime":
-    "Optional runtime descriptor for this agent. Use embedded for default OpenClaw execution or acp for external ACP harness defaults.",
+    'Optional runtime descriptor for this agent. Only "embedded" (the default OpenClaw runtime) is supported.',
   "agents.list[].runtime.type":
-    'Runtime type for this agent: "embedded" (default OpenClaw runtime) or "acp" (ACP harness defaults).',
-  "agents.list[].runtime.acp":
-    "ACP runtime defaults for this agent when runtime.type=acp. Binding-level ACP overrides still take precedence per conversation.",
-  "agents.list[].runtime.acp.agent":
-    "Optional ACP harness agent id to use for this OpenClaw agent (for example codex, claude).",
-  "agents.list[].runtime.acp.backend":
-    "Optional ACP backend override for this agent's ACP sessions (falls back to global acp.backend).",
-  "agents.list[].runtime.acp.mode":
-    "Optional ACP session mode default for this agent (persistent or oneshot).",
-  "agents.list[].runtime.acp.cwd":
-    "Optional default working directory for this agent's ACP sessions.",
+    'Runtime type for this agent: "embedded" (default OpenClaw runtime).',
   "agents.list[].identity.avatar":
     "Avatar image path (relative to the agent workspace only) or a remote URL/data URL.",
   "agents.defaults.heartbeat.suppressToolErrorWarnings":
@@ -233,9 +206,9 @@ export const FIELD_HELP: Record<string, string> = {
   "agents.list[].heartbeat.suppressToolErrorWarnings":
     "Suppress tool error warning payloads during heartbeat runs.",
   "agents.defaults.heartbeat.compactAt":
-    "Compact the heartbeat session before a heartbeat turn once its context passes this many tokens. Compaction runs on the session's own model (never heartbeat.model). Default: min(100000, half that model's context window); explicit values are clamped to min(150000, half the window). Set \"off\" to disable.",
+    "Compact the heartbeat session before a heartbeat turn once its context passes this many tokens. Compaction runs on the session's own model (never heartbeat.model). Default: min(100000, half that model's context window); explicit values are clamped to min(256000, half the window). Set \"off\" to disable.",
   "agents.list[].heartbeat.compactAt":
-    "Compact the heartbeat session before a heartbeat turn once its context passes this many tokens. Compaction runs on the session's own model (never heartbeat.model). Default: min(100000, half that model's context window); explicit values are clamped to min(150000, half the window). Set \"off\" to disable.",
+    "Compact the heartbeat session before a heartbeat turn once its context passes this many tokens. Compaction runs on the session's own model (never heartbeat.model). Default: min(100000, half that model's context window); explicit values are clamped to min(256000, half the window). Set \"off\" to disable.",
   "agents.defaults.heartbeat.compactInstructions":
     "Optional custom instructions passed to the compaction that runs before a heartbeat turn.",
   "agents.list[].heartbeat.compactInstructions":
@@ -467,9 +440,8 @@ export const FIELD_HELP: Record<string, string> = {
   "audio.transcription.timeoutSeconds":
     "Maximum time allowed for the transcription command to finish before it is aborted. Increase this for longer recordings, and keep it tight in latency-sensitive deployments.",
   bindings:
-    "Top-level binding rules for routing and persistent ACP conversation ownership. Use type=route for normal routing and type=acp for persistent ACP harness bindings.",
-  "bindings[].type":
-    'Binding kind. Use "route" (or omit for legacy route entries) for normal routing, and "acp" for persistent ACP conversation bindings.',
+    "Top-level binding rules that route inbound conversations to agents by channel, account, peer, guild or team. The most specific match wins; unmatched traffic goes to the default agent.",
+  "bindings[].type": 'Binding kind. Use "route" (or omit it) for normal routing.',
   "bindings[].agentId":
     "Target agent ID that receives traffic when the corresponding binding match rule is satisfied. Use valid configured agent IDs only so routing does not fail at runtime.",
   "bindings[].match":
@@ -490,14 +462,6 @@ export const FIELD_HELP: Record<string, string> = {
     "Optional team/workspace ID constraint used by providers that scope chats under teams. Add this when you need bindings isolated to one workspace context.",
   "bindings[].match.roles":
     "Optional role-based filter list used by providers that attach roles to chat context. Use this to route privileged or operational role traffic to specialized agents.",
-  "bindings[].acp":
-    "Optional per-binding ACP overrides for bindings[].type=acp. This layer overrides agents.list[].runtime.acp defaults for the matched conversation.",
-  "bindings[].acp.mode": "ACP session mode override for this binding (persistent or oneshot).",
-  "bindings[].acp.label":
-    "Human-friendly label for ACP status/diagnostics in this bound conversation.",
-  "bindings[].acp.cwd": "Working directory override for ACP sessions created from this binding.",
-  "bindings[].acp.backend":
-    "ACP backend override for this binding (falls back to agent runtime ACP backend, then global acp.backend).",
   broadcast:
     "Broadcast routing map for sending the same outbound message to multiple peer IDs per source conversation. Keep this minimal and audited because one source can fan out to many destinations.",
   "broadcast.strategy":
@@ -720,7 +684,7 @@ export const FIELD_HELP: Record<string, string> = {
   models:
     "Model catalog root for provider definitions, merge/replace behavior, and optional Bedrock discovery integration. Keep provider definitions explicit and validated before relying on production failover paths.",
   "models.mode":
-    'Controls provider catalog behavior: "merge" keeps built-ins and overlays your custom providers, while "replace" uses only your configured providers. In "merge", matching provider IDs preserve non-empty agent models.json baseUrl values, while apiKey values are preserved only when the provider is not SecretRef-managed in current config/auth-profile context; SecretRef-managed providers refresh apiKey from current source markers, and matching model contextWindow/maxTokens use the higher value between explicit and implicit entries.',
+    'Controls provider catalog behavior: "merge" keeps built-ins and overlays your custom providers, while "replace" uses only your configured providers. In "merge", a baseUrl or apiKey set for a provider in config always wins over the agent models.json value; when config does not set them, non-empty agent models.json baseUrl values are preserved, and apiKey values are preserved only when the provider is not SecretRef-managed in current config/auth-profile context; SecretRef-managed providers refresh apiKey from current source markers, and matching model contextWindow/maxTokens use the higher value between explicit and implicit entries.',
   "models.providers":
     "Provider map keyed by provider ID containing connection/auth settings and concrete model definitions. Use stable provider keys so references from agents and tooling remain portable across environments.",
   "models.providers.*.baseUrl":
@@ -1030,7 +994,6 @@ export const FIELD_HELP: Record<string, string> = {
     "Optional whole-run wall-clock cap in seconds. Unset (default) or 0 means no cap; stalled runs are caught by agents.defaults.idleTimeoutSeconds instead.",
   "agents.defaults.idleTimeoutSeconds":
     "Stall watchdog: abort a run only after this many seconds with no progress (streamed tokens, tool start/finish/output, or a live tool process). Default: 600. Set 0 to disable.",
-  "agents.defaults.cliBackends": "Optional CLI backends for text-only fallback (claude-cli, etc.).",
   "agents.defaults.compaction":
     "Compaction tuning for when context nears token limits, including history share, reserve headroom, and pre-compaction memory flush behavior. Use this when long-running sessions need stable continuity under tight context windows.",
   "agents.defaults.compaction.mode":
@@ -1085,6 +1048,10 @@ export const FIELD_HELP: Record<string, string> = {
     'How the model stays silent when it has nothing to say: "tool" (default) offers the `no_reply` tool and teaches it in the system prompt (a NO_REPLY text reply is still honoured), "token" keeps the old NO_REPLY text token and offers no tool. Models without tool support always use the token.',
   "agents.list[].silentReply":
     'Per-agent silent-reply mode ("tool", "token"); overrides agents.defaults.silentReply for this agent. Leave unset to inherit.',
+  "agents.defaults.plainErrors":
+    "When a run fails, the channel gets one plain line. true (default): always the generic line (rate limit and timeout keep their own). false: the cause as one short fixed sentence when it is known (provider refusal, model not allowed, rejected credentials), otherwise the generic line. Never paths, stacks, commands or log hints; the full error stays in the gateway log.",
+  "agents.list[].plainErrors":
+    "Per-agent failed-run wording (true = generic plain line, false = short cause sentence); overrides agents.defaults.plainErrors for this agent. Leave unset to inherit.",
   "agents.defaults.humanDelay.mode": 'Delay style for block replies ("off", "natural", "custom").',
   "agents.defaults.humanDelay.minMs": "Minimum delay in ms for custom humanDelay (default: 800).",
   "agents.defaults.humanDelay.maxMs": "Maximum delay in ms for custom humanDelay (default: 2500).",
@@ -1550,6 +1517,8 @@ export const FIELD_HELP: Record<string, string> = {
     "Absolute unix socket path for the signal-cli daemon. Defaults to $XDG_RUNTIME_DIR/openclaw-signal/<accountId>.sock (or <stateDir>/signal-sockets). Set with autoStart=false to attach to an external socket daemon.",
   "channels.signal.socketGroup":
     "Optional group (name or gid) granted access to the Signal socket (directory 0710, socket 0660). The gateway user must be a member. Leave unset for owner-only access.",
+  "channels.signal.linkPreviews":
+    "Send a link preview card with outgoing Signal messages that contain an http(s) URL (default: true). The gateway fetches the first URL's page head itself (5 s, 2 MB, no cookies, public addresses only); any failure sends the message without a card.",
   "channels.signal.account":
     "Signal account identifier (phone/number handle) used to bind this channel config to a specific Signal identity. Keep this aligned with your linked device/session state.",
   "channels.imessage.configWrites":
@@ -1558,6 +1527,12 @@ export const FIELD_HELP: Record<string, string> = {
     "Filesystem path to the iMessage bridge CLI binary used for send/receive operations. Set explicitly when the binary is not on PATH in service runtime environments.",
   "channels.msteams.configWrites":
     "Allow Microsoft Teams to write config in response to channel events/commands (default: true).",
+  "channels.msteams.delivery":
+    'How Teams activities reach the bot: "http" (default) runs the inbound webhook listener; "socket" opens outbound WebSocket connections to Microsoft\'s Agent Communication Service and starts no HTTP listener. Socket mode needs a bot registration created with socket mode on.',
+  "channels.msteams.socket":
+    'Socket mode settings, used only when channels.msteams.delivery is "socket".',
+  "channels.msteams.socket.geos":
+    'ACS geos to keep a socket open in: "amer", "emea", "apac" (default: all three). Each geo runs on its own; one failing never stops the others.',
   "channels.modelByChannel":
     "Map provider -> channel id -> model override (values are provider/model or aliases).",
   ...IRC_FIELD_HELP,
@@ -1625,8 +1600,6 @@ export const FIELD_HELP: Record<string, string> = {
     "Optional hard max age in hours for Telegram bound sessions. Set 0 to disable hard cap (default: 0). Overrides session.threadBindings.maxAgeHours when set.",
   "channels.telegram.threadBindings.spawnSubagentSessions":
     "Allow subagent spawns with thread=true to auto-bind Telegram current conversations when supported.",
-  "channels.telegram.threadBindings.spawnAcpSessions":
-    "Allow ACP spawns with thread=true to auto-bind Telegram current conversations when supported.",
   "channels.whatsapp.dmPolicy":
     'Direct message access control ("pairing" recommended). "open" requires channels.whatsapp.allowFrom=["*"].',
   "channels.whatsapp.selfChatMode": "Same-phone setup (bot uses your personal WhatsApp number).",
@@ -1662,8 +1635,6 @@ export const FIELD_HELP: Record<string, string> = {
     "Optional hard max age in hours for Discord thread-bound sessions. Set 0 to disable hard cap (default: 0). Overrides session.threadBindings.maxAgeHours when set.",
   "channels.discord.threadBindings.spawnSubagentSessions":
     "Allow subagent spawns with thread=true to auto-create and bind Discord threads (default: false; opt-in). Set true to enable thread-bound subagent spawns for this account/channel.",
-  "channels.discord.threadBindings.spawnAcpSessions":
-    "Allow /acp spawn to auto-create and bind Discord threads for ACP sessions (default: false; opt-in). Set true to enable thread-bound ACP spawns for this account/channel.",
   "channels.discord.ui.components.accentColor":
     "Accent color for Discord component containers (hex). Set per account via channels.discord.accounts.<id>.ui.components.accentColor.",
   "channels.discord.voice.enabled":

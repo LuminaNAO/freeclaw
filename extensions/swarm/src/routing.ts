@@ -59,6 +59,35 @@ export function resolveRoute(
   return routes.find((r) => r.on === query.event && r.from === ANY) ?? null;
 }
 
+/**
+ * Swarm finality §1/§4: every event a role (its lane role, or the taskmaster) can emit and
+ * have routed, with the arguments it needs, e.g. `APPROVED (role: build)`. A lead's events
+ * that route back to the lead itself are left out (they reach nobody). `roleFor` fills the
+ * `role` argument of an event when it is known (the PLAN being answered), else `<role>`.
+ */
+export function emittableEvents(
+  routes: readonly RouteRow[],
+  from: string,
+  roleFor: (event: string) => string | undefined = () => undefined,
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const row of routes) {
+    if ((row.from !== from && row.from !== ANY) || seen.has(row.on)) {
+      continue;
+    }
+    seen.add(row.on);
+    const route = resolveRoute(routes, { event: row.on, from });
+    if (!route || (from === TASKMASTER && route.to === TASKMASTER)) {
+      continue;
+    }
+    out.push(
+      route.to === ROLE_PLACEHOLDER ? `${row.on} (role: ${roleFor(row.on) ?? "<role>"})` : row.on,
+    );
+  }
+  return out;
+}
+
 export function renderRouteMessage(template: string, vars: { sha: string }): string {
   return template.replace(/\{\{sha\}\}|\{sha\}/g, vars.sha);
 }

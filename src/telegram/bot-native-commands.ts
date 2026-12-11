@@ -1,5 +1,4 @@
 import type { Bot, Context } from "grammy";
-import { ensureConfiguredAcpRouteReady } from "../acp/persistent-bindings.route.js";
 import { resolveChunkMode } from "../auto-reply/chunk.js";
 import { resolveCommandAuthorization } from "../auto-reply/command-auth.js";
 import type { CommandArgs } from "../auto-reply/commands-registry.js";
@@ -475,7 +474,7 @@ export const registerTelegramNativeCommands = ({
       isForum,
       messageThreadId,
     });
-    let { route, configuredBinding } = resolveTelegramConversationRoute({
+    let { route } = resolveTelegramConversationRoute({
       cfg,
       accountId,
       chatId,
@@ -485,28 +484,6 @@ export const registerTelegramNativeCommands = ({
       senderId,
       topicAgentId,
     });
-    if (configuredBinding) {
-      const ensured = await ensureConfiguredAcpRouteReady({
-        cfg,
-        configuredBinding,
-      });
-      if (!ensured.ok) {
-        logVerbose(
-          `telegram native command: configured ACP binding unavailable for topic ${configuredBinding.spec.conversationId}: ${ensured.error}`,
-        );
-        await withTelegramApiErrorLogging({
-          operation: "sendMessage",
-          runtime,
-          fn: () =>
-            bot.api.sendMessage(
-              chatId,
-              "Configured ACP binding is unavailable right now. Please try again.",
-              buildTelegramThreadParams(threadSpec) ?? {},
-            ),
-        });
-        return null;
-      }
-    }
     const mediaLocalRoots = getAgentScopedMediaLocalRoots(cfg, route.agentId);
     const tableMode = resolveMarkdownTableMode({
       cfg,

@@ -27,6 +27,11 @@ const mocks = vi.hoisted(() => ({
   resolveOutboundTarget: vi.fn(() => ({ ok: true as const, to: "+15550002" })),
   deliverOutboundPayloads: vi.fn(async () => []),
   enqueueSystemEvent: vi.fn(),
+  resolveKeyDerivedAnnounceTarget: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
+}));
+
+vi.mock("../agents/tools/key-derived-target.js", () => ({
+  resolveKeyDerivedAnnounceTarget: mocks.resolveKeyDerivedAnnounceTarget,
 }));
 
 vi.mock("../agents/agent-scope.js", () => ({
@@ -90,5 +95,88 @@ describe("scheduleRestartSentinelWake", () => {
       }),
     );
     expect(mocks.enqueueSystemEvent).not.toHaveBeenCalled();
+  });
+
+  it("resolves a Signal group id read from a lowercased key instead of sending to it", async () => {
+    const keyGroup = "q2fzzvnlbnnpdgl2zuddcm91cel=";
+    const realGroup = "Q2FzZVNlbnNpdGl2ZUdyb3VwSWQ=";
+    const sessionKey = `agent:main:signal:group:${keyGroup}`;
+    mocks.consumeRestartSentinel.mockResolvedValueOnce({
+      payload: { sessionKey } as never,
+    });
+    mocks.deliveryContextFromSession.mockReturnValueOnce(undefined);
+    mocks.resolveAnnounceTargetFromKey.mockReturnValueOnce({
+      channel: "signal",
+      to: `group:${keyGroup}`,
+      caseFoldedGroupId: keyGroup,
+    } as never);
+    mocks.resolveKeyDerivedAnnounceTarget.mockResolvedValueOnce({
+      channel: "signal",
+      to: `group:${realGroup}`,
+    });
+    mocks.resolveOutboundTarget.mockImplementationOnce(((params: { to: string }) => ({
+      ok: true as const,
+      to: params.to,
+    })) as never);
+    mocks.deliverOutboundPayloads.mockClear();
+
+    await scheduleRestartSentinelWake({ deps: {} as never });
+
+    expect(mocks.resolveKeyDerivedAnnounceTarget).toHaveBeenCalledTimes(1);
+    expect(mocks.deliverOutboundPayloads).toHaveBeenCalledWith(
+      expect.objectContaining({ channel: "signal", to: `group:${realGroup}` }),
+    );
+  });
+
+  it("falls back to a system event when the group cannot be resolved", async () => {
+    const keyGroup = "q2fzzvnlbnnpdgl2zuddcm91cel=";
+    const sessionKey = `agent:main:signal:group:${keyGroup}`;
+    mocks.consumeRestartSentinel.mockResolvedValueOnce({
+      payload: { sessionKey } as never,
+    });
+    mocks.deliveryContextFromSession.mockReturnValueOnce(undefined);
+    mocks.resolveAnnounceTargetFromKey.mockReturnValueOnce({
+      channel: "signal",
+      to: `group:${keyGroup}`,
+      caseFoldedGroupId: keyGroup,
+    } as never);
+    mocks.resolveKeyDerivedAnnounceTarget.mockResolvedValueOnce(null);
+    mocks.deliverOutboundPayloads.mockClear();
+    mocks.enqueueSystemEvent.mockClear();
+
+    await scheduleRestartSentinelWake({ deps: {} as never });
+
+    expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+    expect(mocks.enqueueSystemEvent).toHaveBeenCalledWith("restart message", { sessionKey });
+  });
+
+  it("does not resolve the key's group when the session recorded its delivery target", async () => {
+    const keyGroup = "q2fzzvnlbnnpdgl2zuddcm91cel=";
+    const realGroup = "Q2FzZVNlbnNpdGl2ZUdyb3VwSWQ=";
+    mocks.consumeRestartSentinel.mockResolvedValueOnce({
+      payload: { sessionKey: `agent:main:signal:group:${keyGroup}` } as never,
+    });
+    mocks.deliveryContextFromSession.mockReturnValueOnce({
+      channel: "signal",
+      to: `group:${realGroup}`,
+    } as never);
+    mocks.resolveAnnounceTargetFromKey.mockReturnValueOnce({
+      channel: "signal",
+      to: `group:${keyGroup}`,
+      caseFoldedGroupId: keyGroup,
+    } as never);
+    mocks.resolveOutboundTarget.mockImplementationOnce(((params: { to: string }) => ({
+      ok: true as const,
+      to: params.to,
+    })) as never);
+    mocks.resolveKeyDerivedAnnounceTarget.mockClear();
+    mocks.deliverOutboundPayloads.mockClear();
+
+    await scheduleRestartSentinelWake({ deps: {} as never });
+
+    expect(mocks.resolveKeyDerivedAnnounceTarget).not.toHaveBeenCalled();
+    expect(mocks.deliverOutboundPayloads).toHaveBeenCalledWith(
+      expect.objectContaining({ to: `group:${realGroup}` }),
+    );
   });
 });

@@ -63,7 +63,6 @@ const unitIsolatedFilesRaw = [
   "src/agents/skills.test.ts",
   "src/agents/skills.buildworkspaceskillsnapshot.test.ts",
   "src/browser/extension-relay.test.ts",
-  "extensions/acpx/src/runtime.test.ts",
   // Shell-heavy script harness can contend under vmForks startup bursts.
   "test/scripts/ios-team-id.test.ts",
   // Heavy runner/exec/archive suites are stable but contend on shared resources under vmForks.

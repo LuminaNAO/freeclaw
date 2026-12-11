@@ -43,8 +43,6 @@ const requiredPathGroups = [
   "dist/plugin-sdk/line.d.ts",
   "dist/plugin-sdk/msteams.js",
   "dist/plugin-sdk/msteams.d.ts",
-  "dist/plugin-sdk/acpx.js",
-  "dist/plugin-sdk/acpx.d.ts",
   "dist/plugin-sdk/bluebubbles.js",
   "dist/plugin-sdk/bluebubbles.d.ts",
   "dist/plugin-sdk/copilot-proxy.js",

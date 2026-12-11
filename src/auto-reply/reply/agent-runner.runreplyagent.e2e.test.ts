@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { PLAIN_FAILURE_TEXT } from "../../agents/plain-failure.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import * as sessions from "../../config/sessions.js";
 import type { TypingMode } from "../../config/types.js";
@@ -36,7 +37,6 @@ type EmbeddedRunParams = {
 
 const state = vi.hoisted(() => ({
   runEmbeddedPiAgentMock: vi.fn(),
-  runCliAgentMock: vi.fn(),
 }));
 
 let modelFallbackModule: typeof import("../../agents/model-fallback.js");
@@ -75,10 +75,6 @@ vi.mock("../../agents/pi-embedded.js", () => ({
   runEmbeddedPiAgent: (params: unknown) => state.runEmbeddedPiAgentMock(params),
 }));
 
-vi.mock("../../agents/cli-runner.js", () => ({
-  runCliAgent: (params: unknown) => state.runCliAgentMock(params),
-}));
-
 vi.mock("./queue.js", () => ({
   enqueueFollowupRun: vi.fn(),
   scheduleFollowupDrain: vi.fn(),
@@ -93,7 +89,6 @@ beforeAll(async () => {
 
 beforeEach(() => {
   state.runEmbeddedPiAgentMock.mockClear();
-  state.runCliAgentMock.mockClear();
   vi.mocked(enqueueFollowupRun).mockClear();
   vi.mocked(scheduleFollowupDrain).mockClear();
   vi.stubEnv("OPENCLAW_TEST_FAST", "1");
@@ -1189,13 +1184,8 @@ describe("runReplyAgent typing (heartbeat)", () => {
 
       expect(state.runEmbeddedPiAgentMock).toHaveBeenCalledTimes(1);
       const payload = Array.isArray(res) ? res[0] : res;
-      expect(payload).toMatchObject({
-        text: expect.stringContaining("Context limit exceeded during compaction"),
-      });
-      if (!payload) {
-        throw new Error("expected payload");
-      }
-      expect(payload.text?.toLowerCase()).toContain("reset");
+      // gateway-plain-errors §1: one plain line; the reset and its reason are logged.
+      expect(payload).toMatchObject({ text: PLAIN_FAILURE_TEXT });
       expect(sessionStore.main.sessionId).not.toBe(sessionId);
       expect(sessionStore.main.fallbackNoticeSelectedModel).toBeUndefined();
       expect(sessionStore.main.fallbackNoticeActiveModel).toBeUndefined();
@@ -1243,13 +1233,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
 
       expect(state.runEmbeddedPiAgentMock).toHaveBeenCalledTimes(1);
       const payload = Array.isArray(res) ? res[0] : res;
-      expect(payload).toMatchObject({
-        text: expect.stringContaining("Context limit exceeded"),
-      });
-      if (!payload) {
-        throw new Error("expected payload");
-      }
-      expect(payload.text?.toLowerCase()).toContain("reset");
+      expect(payload).toMatchObject({ text: PLAIN_FAILURE_TEXT });
       expect(sessionStore.main.sessionId).not.toBe(sessionId);
 
       const persisted = JSON.parse(await fs.readFile(storePath, "utf-8"));
@@ -1345,13 +1329,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
     const { run } = createMinimalRun();
     const res = await run();
     const payload = Array.isArray(res) ? res[0] : res;
-    expect(payload).toMatchObject({
-      text: expect.stringContaining("conversation is too large"),
-    });
-    if (!payload) {
-      throw new Error("expected payload");
-    }
-    expect(payload.text).toContain("/new");
+    expect(payload).toMatchObject({ text: PLAIN_FAILURE_TEXT });
   });
 
   it("surfaces overflow fallback when embedded payload text is whitespace-only", async () => {
@@ -1369,13 +1347,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
     const { run } = createMinimalRun();
     const res = await run();
     const payload = Array.isArray(res) ? res[0] : res;
-    expect(payload).toMatchObject({
-      text: expect.stringContaining("conversation is too large"),
-    });
-    if (!payload) {
-      throw new Error("expected payload");
-    }
-    expect(payload.text).toContain("/new");
+    expect(payload).toMatchObject({ text: PLAIN_FAILURE_TEXT });
   });
 
   it("resets the session after role ordering payloads", async () => {
@@ -1411,13 +1383,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
       const res = await run();
 
       const payload = Array.isArray(res) ? res[0] : res;
-      expect(payload).toMatchObject({
-        text: expect.stringContaining("Message ordering conflict"),
-      });
-      if (!payload) {
-        throw new Error("expected payload");
-      }
-      expect(payload.text?.toLowerCase()).toContain("reset");
+      expect(payload).toMatchObject({ text: PLAIN_FAILURE_TEXT });
       expect(sessionStore.main.sessionId).not.toBe(sessionId);
       await expect(fs.access(transcriptPath)).rejects.toBeDefined();
 
@@ -1450,7 +1416,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
       const res = await run();
 
       expect(res).toMatchObject({
-        text: expect.stringContaining("Session history was corrupted"),
+        text: PLAIN_FAILURE_TEXT,
       });
       expect(sessionStore.main).toBeUndefined();
       await expect(fs.access(transcriptPath)).rejects.toThrow();
@@ -1487,7 +1453,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
       const res = await run();
 
       expect(res).toMatchObject({
-        text: expect.stringContaining("Agent failed before reply"),
+        text: PLAIN_FAILURE_TEXT,
       });
       expect(sessionStore.main).toBeDefined();
       await expect(fs.access(transcriptPath)).resolves.toBeUndefined();
@@ -1525,7 +1491,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
         const res = await run();
 
         expect(res).toMatchObject({
-          text: expect.stringContaining("Session history was corrupted"),
+          text: PLAIN_FAILURE_TEXT,
         });
         expect(sessionStore.main).toBeUndefined();
         await expect(fs.access(transcriptPath)).rejects.toThrow();
@@ -1535,7 +1501,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
     });
   });
 
-  it("returns friendly message for role ordering errors thrown as exceptions", async () => {
+  it("returns the plain failure line for role ordering errors thrown as exceptions", async () => {
     state.runEmbeddedPiAgentMock.mockImplementationOnce(async () => {
       throw new Error("400 Incorrect role information");
     });
@@ -1543,15 +1509,10 @@ describe("runReplyAgent typing (heartbeat)", () => {
     const { run } = createMinimalRun({});
     const res = await run();
 
-    expect(res).toMatchObject({
-      text: expect.stringContaining("Message ordering conflict"),
-    });
-    expect(res).toMatchObject({
-      text: expect.not.stringContaining("400"),
-    });
+    expect(res).toMatchObject({ text: PLAIN_FAILURE_TEXT });
   });
 
-  it("rewrites Bun socket errors into friendly text", async () => {
+  it("turns Bun socket errors into the plain failure line", async () => {
     state.runEmbeddedPiAgentMock.mockImplementationOnce(async () => ({
       payloads: [
         {
@@ -1566,9 +1527,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
     const res = await run();
     const payloads = Array.isArray(res) ? res : res ? [res] : [];
     expect(payloads.length).toBe(1);
-    expect(payloads[0]?.text).toContain("LLM connection failed");
-    expect(payloads[0]?.text).toContain("socket connection was closed unexpectedly");
-    expect(payloads[0]?.text).toContain("```");
+    expect(payloads[0]?.text).toBe(PLAIN_FAILURE_TEXT);
   });
 });
 
@@ -1590,48 +1549,6 @@ describe("runReplyAgent memory flush", () => {
     if (fixtureRoot) {
       await fs.rm(fixtureRoot, { recursive: true, force: true });
     }
-  });
-
-  it("skips memory flush for CLI providers", async () => {
-    await withTempStore(async (storePath) => {
-      const sessionKey = "main";
-      const sessionEntry: SessionEntry = {
-        sessionId: "session",
-        updatedAt: Date.now(),
-        totalTokens: 80_000,
-        compactionCount: 1,
-      };
-
-      await seedSessionStore({ storePath, sessionKey, entry: sessionEntry });
-
-      state.runEmbeddedPiAgentMock.mockImplementation(async () => ({
-        payloads: [{ text: "ok" }],
-        meta: { agentMeta: { usage: { input: 1, output: 1 } } },
-      }));
-      state.runCliAgentMock.mockResolvedValue({
-        payloads: [{ text: "ok" }],
-        meta: { agentMeta: { usage: { input: 1, output: 1 } } },
-      });
-
-      const baseRun = createBaseRun({
-        storePath,
-        sessionEntry,
-        runOverrides: { provider: "codex-cli" },
-      });
-
-      await runReplyAgentWithBase({
-        baseRun,
-        storePath,
-        sessionKey,
-        sessionEntry,
-        commandBody: "hello",
-      });
-
-      expect(state.runCliAgentMock).toHaveBeenCalledTimes(1);
-      const call = state.runCliAgentMock.mock.calls[0]?.[0] as { prompt?: string } | undefined;
-      expect(call?.prompt).toBe("hello");
-      expect(state.runEmbeddedPiAgentMock).not.toHaveBeenCalled();
-    });
   });
 
   it("uses configured prompts for memory flush runs", async () => {

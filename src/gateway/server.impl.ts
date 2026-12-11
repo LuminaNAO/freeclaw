@@ -8,6 +8,7 @@ import type { CanvasHostServer } from "../canvas-host/server.js";
 import { type ChannelId, listChannelPlugins } from "../channels/plugins/index.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { createDefaultDeps } from "../cli/deps.js";
+import { stopCollaborationWatches } from "../collaboration/manager.js";
 import { isRestartEnabled } from "../config/commands.js";
 import {
   CONFIG_PATH,
@@ -29,7 +30,7 @@ import {
   resolveControlUiRootSync,
 } from "../infra/control-ui-assets.js";
 import { isDiagnosticsEnabled } from "../infra/diagnostic-events.js";
-import { logAcceptedEnvOption } from "../infra/env.js";
+import { isTruthyEnvValue, logAcceptedEnvOption } from "../infra/env.js";
 import { createExecApprovalForwarder } from "../infra/exec-approval-forwarder.js";
 import { registerFocusReplayer } from "../infra/focus-mode.js";
 import { onHeartbeatEvent } from "../infra/heartbeat-events.js";
@@ -69,6 +70,8 @@ import { createAuthRateLimiter, type AuthRateLimiter } from "./auth-rate-limit.j
 import { startChannelHealthMonitor } from "./channel-health-monitor.js";
 import { startGatewayConfigReloader } from "./config-reload.js";
 import type { ControlUiRootState } from "./control-ui.js";
+import { setActiveDesktopLinkServer } from "./desktop-link/runtime.js";
+import { type DesktopLinkServer, startDesktopLinkServer } from "./desktop-link/server.js";
 import {
   GATEWAY_EVENT_UPDATE_AVAILABLE,
   type GatewayUpdateAvailableEventPayload,
@@ -778,11 +781,22 @@ export async function startGatewayServer(
     void (async () => {
       const { recoverPendingDeliveries } = await import("../infra/outbound/delivery-queue.js");
       const { deliverOutboundPayloads } = await import("../infra/outbound/deliver.js");
+      const { createChannelReadyWaiter } = await import("../infra/outbound/channel-ready.js");
       const logRecovery = log.child("delivery-recovery");
       await recoverPendingDeliveries({
         deliver: deliverOutboundPayloads,
         log: logRecovery,
         cfg: cfgAtStart,
+        // Replay only once each entry's channel can send (e.g. the signal daemon socket is
+        // up); bounded, and an entry whose channel is not ready keeps its retry count.
+        waitForChannelReady: createChannelReadyWaiter({
+          cfg: cfgAtStart,
+          getRuntimeSnapshot,
+          channelsStarted: !(
+            isTruthyEnvValue(process.env.OPENCLAW_SKIP_CHANNELS) ||
+            isTruthyEnvValue(process.env.OPENCLAW_SKIP_PROVIDERS)
+          ),
+        }),
       });
     })().catch((err) => log.error(`Delivery recovery failed: ${String(err)}`));
   }
@@ -929,6 +943,26 @@ export async function startGatewayServer(
         logTailscale,
       });
 
+  // desktop-link §1: a separate TLS listener, only when enabled (off by default).
+  let desktopLink: DesktopLinkServer | null = null;
+  if (!minimalTestGateway && cfgAtStart.gateway?.desktopLink?.enabled === true) {
+    try {
+      desktopLink = await startDesktopLinkServer({
+        config: cfgAtStart,
+        getConfig: () => loadConfig(),
+        log: {
+          info: (msg) => log.info(msg),
+          warn: (msg) => log.warn(msg),
+          // State frame trace (type, key, rev, size).
+          debug: (msg) => log.debug(msg),
+        },
+      });
+      setActiveDesktopLinkServer(desktopLink);
+    } catch (err) {
+      log.warn(`desktop link failed to start: ${String(err)}`);
+    }
+  }
+
   let browserControl: Awaited<ReturnType<typeof startBrowserControlServerIfEnabled>> = null;
   if (!minimalTestGateway) {
     ({ browserControl, pluginServices } = await startGatewaySidecars({
@@ -1011,6 +1045,7 @@ export async function startGatewayServer(
           logReload,
           createHealthMonitor: (checkIntervalMs: number) =>
             startChannelHealthMonitor({ channelManager, checkIntervalMs }),
+          initialConfig: cfgAtStart,
         });
 
         // Reload baseline (docs/design/config-reload.md, 2026-11-12): the reloader diffs file
@@ -1101,6 +1136,12 @@ export async function startGatewayServer(
       browserAuthRateLimiter.dispose();
       channelHealthMonitor?.stop();
       clearSecretsRuntimeSnapshot();
+      // collaboration-mode §1: no watcher outlives the gateway.
+      stopCollaborationWatches();
+      if (desktopLink) {
+        setActiveDesktopLinkServer(null);
+        await desktopLink.close().catch(() => {});
+      }
       await close(opts);
     },
   };

@@ -5,6 +5,12 @@ import { resolveOutboundAttachmentFromUrl } from "../media/outbound-attachment.j
 import { resolveSignalAccount } from "./accounts.js";
 import { signalRpcRequest } from "./client.js";
 import { markdownToSignalText, type SignalTextStyleRange } from "./format.js";
+import {
+  buildSignalLinkPreview,
+  findFirstHttpUrl,
+  type SignalLinkPreview,
+  type SignalLinkPreviewDeps,
+} from "./link-preview.js";
 import { resolveSignalRpcContext } from "./rpc-context.js";
 
 export type SignalSendOpts = {
@@ -24,7 +30,36 @@ export type SignalSendOpts = {
    * when the attachment is not audio.
    */
   voiceNote?: boolean;
+  /**
+   * An in-memory attachment with an exact file name and content type (desktop-link §2.1). Sent
+   * to signal-cli as a data URI (`data:<type>;filename=<name>;base64,<data>`), so the bytes never
+   * touch the media store. Ignored when `mediaUrl` is set.
+   */
+  attachmentData?: SignalInlineAttachment;
+  /**
+   * desktop-link §9: `false` never adds a link preview to this message. Otherwise a text-only
+   * message with an http(s) URL gets one when `channels.signal.linkPreviews` is on (default).
+   */
+  linkPreview?: boolean;
+  /** Injectable preview builder (tests). */
+  buildLinkPreview?: (
+    url: string,
+    deps?: SignalLinkPreviewDeps,
+  ) => Promise<SignalLinkPreview | null>;
 };
+
+export type SignalInlineAttachment = {
+  fileName: string;
+  contentType: string;
+  data: Buffer;
+};
+
+/** signal-cli data URI for an inline attachment; `;` and `,` would end the name early. */
+export function formatSignalDataUriAttachment(attachment: SignalInlineAttachment): string {
+  const fileName = attachment.fileName.replace(/[;,\r\n]/g, "_");
+  const contentType = attachment.contentType.replace(/[;,\s]/g, "");
+  return `data:${contentType};filename=${fileName};base64,${attachment.data.toString("base64")}`;
+}
 
 export type SignalSendResult = {
   messageId: string;
@@ -149,6 +184,8 @@ export async function sendMessageSignal(
     // it, and a `<media:kind>` placeholder would be shown to the reader as literal text.
     voiceNote =
       opts.voiceNote === true && kindFromMime(resolved.contentType ?? undefined) === "audio";
+  } else if (opts.attachmentData) {
+    attachments = [formatSignalDataUriAttachment(opts.attachmentData)];
   }
 
   if (message.trim()) {
@@ -196,14 +233,68 @@ export async function sendMessageSignal(
   }
   Object.assign(params, targetParams);
 
-  const result = await signalRpcRequest<{ timestamp?: number }>("send", params, {
-    baseUrl,
-    timeoutMs: opts.timeoutMs,
-  });
+  const rpc = (sendParams: Record<string, unknown>) =>
+    signalRpcRequest<{ timestamp?: number }>("send", sendParams, {
+      baseUrl,
+      timeoutMs: opts.timeoutMs,
+    });
+  // desktop-link §9: a link preview for the first URL of a text message. Building it never
+  // throws; a send signal-cli rejects with the preview goes out once more without it.
+  const preview =
+    opts.linkPreview !== false && accountInfo.config.linkPreviews !== false && !attachments?.length
+      ? await resolveLinkPreview(message, opts.buildLinkPreview ?? buildSignalLinkPreview)
+      : null;
+  let result: { timestamp?: number } | undefined;
+  if (preview) {
+    try {
+      result = await rpc({ ...params, ...signalPreviewParams(preview) });
+    } catch (err) {
+      // Only a JSON-RPC rejection (e.g. signal-cli refusing the preview) is known not to have
+      // sent anything; a timeout or a broken connection may have, so it is never re-sent.
+      if (!isSignalRpcRejection(err)) {
+        throw err;
+      }
+      result = await rpc(params);
+    } finally {
+      await preview.cleanup();
+    }
+  } else {
+    result = await rpc(params);
+  }
   const timestamp = result?.timestamp;
   return {
     messageId: timestamp ? String(timestamp) : "unknown",
     timestamp,
+  };
+}
+
+function isSignalRpcRejection(err: unknown): boolean {
+  return err instanceof Error && /^Signal RPC (?:-?\d+|unknown): /.test(err.message);
+}
+
+async function resolveLinkPreview(
+  message: string,
+  build: NonNullable<SignalSendOpts["buildLinkPreview"]>,
+): Promise<SignalLinkPreview | null> {
+  // Signal shows a card only for a URL that is in the body, so look in the final text.
+  const url = findFirstHttpUrl(message);
+  if (!url) {
+    return null;
+  }
+  try {
+    return await build(url);
+  } catch {
+    return null;
+  }
+}
+
+/** signal-cli `send` params for `--preview-url/-title/-description/-image` (JSON-RPC names). */
+export function signalPreviewParams(preview: SignalLinkPreview): Record<string, string> {
+  return {
+    previewUrl: preview.url,
+    previewTitle: preview.title,
+    ...(preview.description ? { previewDescription: preview.description } : {}),
+    ...(preview.imagePath ? { previewImage: preview.imagePath } : {}),
   };
 }
 

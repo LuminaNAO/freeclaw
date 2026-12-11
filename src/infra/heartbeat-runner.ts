@@ -31,7 +31,6 @@ import {
   resolveAgentMainSessionKey,
   resolveSessionFilePath,
   resolveStorePath,
-  saveSessionStore,
   updateSessionStore,
 } from "../config/sessions.js";
 import type { AgentDefaultsConfig } from "../config/types.agent-defaults.js";
@@ -254,7 +253,7 @@ export function resolveHeartbeatIntervalMs(
   if (!raw) {
     return null;
   }
-  const trimmed = String(raw).trim();
+  const trimmed = raw.trim();
   if (!trimmed) {
     return null;
   }
@@ -512,6 +511,11 @@ type HeartbeatSkipReason = "empty-heartbeat-file";
 
 type HeartbeatPreflight = HeartbeatReasonFlags & {
   session: ReturnType<typeof resolveHeartbeatSession>;
+  /**
+   * True when the turn runs in the heartbeat session itself (main or heartbeat.session).
+   * False when a wake/cron/exec event forced the turn onto another session.
+   */
+  isHeartbeatSession: boolean;
   pendingEventEntries: ReturnType<typeof peekSystemEventEntries>;
   hasTaggedCronEvents: boolean;
   shouldInspectPendingEvents: boolean;
@@ -541,6 +545,10 @@ async function resolveHeartbeatPreflight(params: {
     params.heartbeat,
     params.forcedSessionKey,
   );
+  const isHeartbeatSession =
+    !params.forcedSessionKey?.trim() ||
+    resolveHeartbeatSession(params.cfg, params.agentId, params.heartbeat).sessionKey ===
+      session.sessionKey;
   const pendingEventEntries = peekSystemEventEntries(session.sessionKey);
   const hasTaggedCronEvents = pendingEventEntries.some((event) =>
     event.contextKey?.startsWith("cron:"),
@@ -555,6 +563,7 @@ async function resolveHeartbeatPreflight(params: {
   const basePreflight = {
     ...reasonFlags,
     session,
+    isHeartbeatSession,
     pendingEventEntries,
     hasTaggedCronEvents,
     shouldInspectPendingEvents,
@@ -689,7 +698,14 @@ export async function runHeartbeatOnce(opts: {
   }
   const { entry, sessionKey, storePath } = preflight.session;
   const previousUpdatedAt = entry?.updatedAt;
-  const delivery = resolveHeartbeatDeliveryTarget({ cfg, entry, heartbeat });
+  // Ruling A: a turn forced onto another session replies to that session's own chat;
+  // heartbeat.target/to only route the heartbeat session's own beats.
+  const delivery = resolveHeartbeatDeliveryTarget({
+    cfg,
+    entry,
+    heartbeat,
+    isHeartbeatSession: preflight.isHeartbeatSession,
+  });
   const heartbeatAccountId = heartbeat?.accountId?.trim();
   if (delivery.reason === "unknown-account") {
     log.warn("heartbeat: unknown accountId", {
@@ -738,6 +754,9 @@ export async function runHeartbeatOnce(opts: {
     MessageThreadId: delivery.threadId,
     Provider: hasExecCompletion ? "exec-event" : hasCronEvents ? "cron-event" : "heartbeat",
     SessionKey: sessionKey,
+    // Another session's route is its own chat; a heartbeat-routed turn must not rewrite it
+    // (for example to heartbeat.to when that session has no deliverable route of its own).
+    PreserveSessionRoute: preflight.isHeartbeatSession ? undefined : true,
   };
   if (!visibility.showAlerts && !visibility.showOk && !visibility.useIndicator) {
     emitHeartbeatEvent({
@@ -1009,16 +1028,17 @@ export async function runHeartbeatOnce(opts: {
 
     // Record last delivered heartbeat payload for dedupe.
     if (!shouldSkipMain && normalized.text.trim()) {
-      const store = loadSessionStore(storePath);
-      const current = store[sessionKey];
-      if (current) {
-        store[sessionKey] = {
-          ...current,
-          lastHeartbeatText: normalized.text,
-          lastHeartbeatSentAt: startedAt,
-        };
-        await saveSessionStore(storePath, store);
-      }
+      // Re-read under the store lock: never save a snapshot taken outside it.
+      await updateSessionStore(storePath, (store) => {
+        const current = store[sessionKey];
+        if (current) {
+          store[sessionKey] = {
+            ...current,
+            lastHeartbeatText: normalized.text,
+            lastHeartbeatSentAt: startedAt,
+          };
+        }
+      });
     }
 
     emitHeartbeatEvent({

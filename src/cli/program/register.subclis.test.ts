@@ -1,14 +1,6 @@
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { acpAction, registerAcpCli } = vi.hoisted(() => {
-  const action = vi.fn();
-  const register = vi.fn((program: Command) => {
-    program.command("acp").action(action);
-  });
-  return { acpAction: action, registerAcpCli: register };
-});
-
 const { nodesAction, registerNodesCli } = vi.hoisted(() => {
   const action = vi.fn();
   const register = vi.fn((program: Command) => {
@@ -23,7 +15,6 @@ const configModule = vi.hoisted(() => ({
   readConfigFileSnapshot: vi.fn(),
 }));
 
-vi.mock("../acp-cli.js", () => ({ registerAcpCli }));
 vi.mock("../nodes-cli.js", () => ({ registerNodesCli }));
 vi.mock("../../config/config.js", () => configModule);
 
@@ -50,8 +41,6 @@ describe("registerSubCliCommands", () => {
     } else {
       process.env.OPENCLAW_DISABLE_LAZY_SUBCOMMANDS = originalDisableLazySubcommands;
     }
-    registerAcpCli.mockClear();
-    acpAction.mockClear();
     registerNodesCli.mockClear();
     nodesAction.mockClear();
     configModule.loadConfig.mockReset();
@@ -67,25 +56,21 @@ describe("registerSubCliCommands", () => {
     }
   });
 
-  it("registers only the primary placeholder and dispatches", async () => {
+  it("does not register the removed acp command", () => {
     const program = createRegisteredProgram(["node", "openclaw", "acp"]);
 
-    expect(program.commands.map((cmd) => cmd.name())).toEqual(["acp"]);
-
-    await program.parseAsync(["acp"], { from: "user" });
-
-    expect(registerAcpCli).toHaveBeenCalledTimes(1);
-    expect(acpAction).toHaveBeenCalledTimes(1);
+    expect(program.commands.map((cmd) => cmd.name())).not.toContain("acp");
   });
 
   it("registers placeholders for all subcommands when no primary", () => {
     const program = createRegisteredProgram(["node", "openclaw"]);
 
     const names = program.commands.map((cmd) => cmd.name());
-    expect(names).toContain("acp");
+    expect(names).not.toContain("acp");
     expect(names).toContain("gateway");
     expect(names).toContain("clawbot");
-    expect(registerAcpCli).not.toHaveBeenCalled();
+    expect(names).toContain("nodes");
+    expect(registerNodesCli).not.toHaveBeenCalled();
   });
 
   it("returns null for plugin registration when the config snapshot is invalid", async () => {
@@ -122,15 +107,15 @@ describe("registerSubCliCommands", () => {
   });
 
   it("replaces placeholder when registering a subcommand by name", async () => {
-    const program = createRegisteredProgram(["node", "openclaw", "acp", "--help"], "openclaw");
+    const program = createRegisteredProgram(["node", "openclaw", "nodes", "--help"], "openclaw");
 
-    await registerSubCliByName(program, "acp");
+    await registerSubCliByName(program, "nodes");
 
     const names = program.commands.map((cmd) => cmd.name());
-    expect(names.filter((name) => name === "acp")).toHaveLength(1);
+    expect(names.filter((name) => name === "nodes")).toHaveLength(1);
 
-    await program.parseAsync(["acp"], { from: "user" });
-    expect(registerAcpCli).toHaveBeenCalledTimes(1);
-    expect(acpAction).toHaveBeenCalledTimes(1);
+    await program.parseAsync(["nodes", "list"], { from: "user" });
+    expect(registerNodesCli).toHaveBeenCalledTimes(1);
+    expect(nodesAction).toHaveBeenCalledTimes(1);
   });
 });

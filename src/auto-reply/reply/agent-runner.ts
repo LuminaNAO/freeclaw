@@ -2,8 +2,8 @@ import fs from "node:fs";
 import { lookupContextTokens } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { resolveModelAuthMode } from "../../agents/model-auth.js";
-import { isCliProvider } from "../../agents/model-selection.js";
 import { queueEmbeddedPiMessage, waitForEmbeddedPiRunEnd } from "../../agents/pi-embedded.js";
+import { toPlainFailurePayloads } from "../../agents/plain-failure.js";
 import { applySessionContextLimitToTokens } from "../../agents/session-context-limit.js";
 import { hasNonzeroUsage } from "../../agents/usage.js";
 import {
@@ -402,7 +402,7 @@ export async function runReplyAgent(params: {
         await reportSuppressedTurnError({
           sessionKey,
           storePath,
-          text: runOutcome.payload.text ?? "",
+          text: runOutcome.errorText ?? runOutcome.payload.text ?? "",
         });
         return finalizeWithFollowup(undefined, queueKey, runFollowupTurn);
       }
@@ -444,11 +444,20 @@ export async function runReplyAgent(params: {
 
     // Quiet sessions ARCH §3.1: provider error text (`isError` payloads) is not posted when the
     // session has `errorReplies: false`. Unset: unchanged.
-    const payloadArray = await filterErrorPayloadsForQuietSession({
+    const quietFiltered = await filterErrorPayloadsForQuietSession({
       entry: activeSessionEntry,
       sessionKey,
       storePath,
       payloads: runResult.payloads ?? [],
+    });
+    // gateway-plain-errors §1: a failed run reaches the channel as one plain line; the full error
+    // is logged here with the run id.
+    const payloadArray = toPlainFailurePayloads(quietFiltered, {
+      runId,
+      sessionKey,
+      source: "agent run",
+      agent: { cfg },
+      cause: runResult.meta?.failure,
     });
 
     if (blockReplyPipeline) {
@@ -500,9 +509,6 @@ export async function runReplyAgent(params: {
         });
       }
     }
-    const cliSessionId = isCliProvider(providerUsed, cfg)
-      ? runResult.meta?.agentMeta?.sessionId?.trim()
-      : undefined;
     // Session context limit ARCH §1.2: lowered by this session's own limit (absent: unchanged).
     const contextTokensUsed = applySessionContextLimitToTokens(
       agentCfgContextTokens ??
@@ -522,7 +528,6 @@ export async function runReplyAgent(params: {
       providerUsed,
       contextTokensUsed,
       systemPromptReport: runResult.meta?.systemPromptReport,
-      cliSessionId,
     });
 
     // no-reply-tool §4.6: on a heartbeat, `no_reply` is the ack, with the same outcome as HEARTBEAT_OK.
@@ -728,7 +733,8 @@ export async function runReplyAgent(params: {
 
       // Inject post-compaction workspace context for the next agent turn
       if (sessionKey) {
-        const workspaceDir = process.cwd();
+        // The run's own agent workspace, never the process cwd (stale-cwd design §2).
+        const workspaceDir = followupRun.run.workspaceDir;
         readPostCompactionContext(workspaceDir, cfg)
           .then((contextContent) => {
             if (contextContent) {

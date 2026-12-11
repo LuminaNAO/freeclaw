@@ -325,6 +325,8 @@ export type WorldOpts = {
   store?: Record<string, unknown>;
   // ARCH §2c.14: what group memory knows of each group's purpose, by target id.
   purposes?: Record<string, string>;
+  // Item 4: the engine's default publication mode (see makeEngine).
+  publish?: "auto" | "request";
 };
 
 export async function createWorld(opts: WorldOpts = {}) {
@@ -345,8 +347,11 @@ export async function createWorld(opts: WorldOpts = {}) {
     providers: [backend.name],
     badges: BADGES,
     operators: ["+10000000002"],
-    timing: { ...opts.timing },
-    limits: { ...opts.limits },
+    // The suites written before item 6 test the queue (spacing, pauses, parking), not
+    // the write budget: they run with no per-target cooldown and an ample budget unless
+    // they set one. pacing.test.ts runs the shipped defaults.
+    timing: { targetCooldownMs: 0, ...opts.timing },
+    limits: { writeBudget: 1000, ...opts.limits },
     // ARCH §2c.14: tests written before asking existed paint new no-avatar groups as
     // they did (`ask.mode: paint`); §2c.14 tests set `ask` themselves.
     ask: { mode: "paint" },
@@ -479,6 +484,10 @@ export async function createWorld(opts: WorldOpts = {}) {
         instanceId: extra.instanceId ?? `inst-${w.engines.length + 1}`,
         lease: extra.lease,
         validationErrors: norm.ok ? [] : norm.errors,
+        // The suites written before the publication policy test the reconciler through the
+        // opt-in path (every target `publish: "auto"`); publication.test.ts runs the
+        // shipped default ("request") by passing `publish: "request"`.
+        defaultPublish: opts.publish ?? "auto",
       });
       w.engines.push(engine);
       return engine;

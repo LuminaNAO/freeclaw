@@ -16,6 +16,17 @@ export type MSTeamsWebhookConfig = {
   path?: string;
 };
 
+/** How Teams activities reach the bot. */
+export type MSTeamsDelivery = "http" | "socket";
+
+/** ACS geo for socket mode. */
+export type MSTeamsSocketGeo = "amer" | "emea" | "apac";
+
+export type MSTeamsSocketConfig = {
+  /** Geos to open sockets in. Default: all three ("amer", "emea", "apac"). */
+  geos?: MSTeamsSocketGeo[];
+};
+
 /** Reply style for MS Teams messages. */
 export type MSTeamsReplyStyle = "thread" | "top-level";
 
@@ -65,6 +76,13 @@ export type MSTeamsConfig = {
   tenantId?: string;
   /** Webhook server configuration. */
   webhook?: MSTeamsWebhookConfig;
+  /**
+   * Activity delivery: "http" (inbound webhook, default) or "socket" (outbound
+   * WebSocket to Microsoft's Agent Communication Service; no HTTP listener).
+   */
+  delivery?: MSTeamsDelivery;
+  /** Socket mode settings (used when delivery is "socket"). */
+  socket?: MSTeamsSocketConfig;
   /** Direct message access policy (default: pairing). */
   dmPolicy?: DmPolicy;
   /** Allowlist for DM senders (AAD object IDs or UPNs). */

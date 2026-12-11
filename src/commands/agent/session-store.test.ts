@@ -7,28 +7,17 @@ import type { SessionEntry } from "../../config/sessions.js";
 import { loadSessionStore } from "../../config/sessions.js";
 import { updateSessionStoreAfterAgentRun } from "./session-store.js";
 
-function acpMeta() {
-  return {
-    backend: "acpx",
-    agent: "codex",
-    runtimeSessionName: "runtime-1",
-    mode: "persistent" as const,
-    state: "idle" as const,
-    lastActivityAt: Date.now(),
-  };
-}
-
 describe("updateSessionStoreAfterAgentRun", () => {
-  it("preserves ACP metadata when caller has a stale session snapshot", async () => {
+  it("preserves fields written by others when caller has a stale session snapshot", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-session-store-"));
     const storePath = path.join(dir, "sessions.json");
-    const sessionKey = `agent:codex:acp:${randomUUID()}`;
+    const sessionKey = `agent:codex:stale:${randomUUID()}`;
     const sessionId = randomUUID();
 
     const existing: SessionEntry = {
       sessionId,
       updatedAt: Date.now(),
-      acp: acpMeta(),
+      label: "named-by-user",
     };
     await fs.writeFile(storePath, JSON.stringify({ [sessionKey]: existing }, null, 2), "utf8");
 
@@ -60,8 +49,8 @@ describe("updateSessionStoreAfterAgentRun", () => {
     });
 
     const persisted = loadSessionStore(storePath, { skipCache: true })[sessionKey];
-    expect(persisted?.acp).toBeDefined();
-    expect(staleInMemory[sessionKey]?.acp).toBeDefined();
+    expect(persisted?.label).toBe("named-by-user");
+    expect(staleInMemory[sessionKey]?.label).toBe("named-by-user");
   });
 
   it("persists latest systemPromptReport for downstream warning dedupe", async () => {

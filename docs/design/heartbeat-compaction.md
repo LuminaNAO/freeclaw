@@ -60,13 +60,14 @@ It becomes built-in, default-on behaviour.
 Let `W` = the max context window of the model the heartbeat session uses.
 
 - Default threshold: `min(100_000, 0.5 × W)` — 100k, unless 100k is more than half the window.
-- An explicit `heartbeat.compactAt` (tokens) is allowed but clamped to `min(150_000, 0.5 × W)`.
-- So the heartbeat session never exceeds 150k and never takes more than 50 % of the window.
+- An explicit `heartbeat.compactAt` (tokens) is allowed but clamped to `min(256_000, 0.5 × W)` (cap raised from 150k to 256k by operator ruling, 6 Dec 2026).
+- So the heartbeat session never exceeds 256k and never takes more than 50 % of the window.
   Examples: 1M → 100k; 200k → 100k; 128k → 64k.
 
 ## 4. Tests
 
-- 1M model → 100k; 200k → 100k; 128k → 64k; explicit 140k on 1M → 140k; explicit 200k → clamped to 150k;
+- 1M model → 100k; 200k → 100k; 128k → 64k; explicit 140k on 1M → 140k; explicit 200k on 1M → 200k; explicit 256k on 1M → 256k;
+  explicit 256k on a 262144 window → clamped to 131072; explicit 300k → clamped to 256k;
   explicit 140k on 200k → clamped to 100k.
 - Over threshold → one compaction on the session's own model, then the heartbeat turn on the compacted session.
 - Model (§2.2): session override A + `heartbeat.model` B → compaction, threshold and status all use A. No session

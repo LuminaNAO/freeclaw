@@ -8,7 +8,7 @@ import {
   resolveDefaultModelForAgent,
   resolveModelRefFromString,
 } from "../../agents/model-selection.js";
-import type { OpenClawConfig } from "../../config/config.js";
+import { type OpenClawConfig, getRuntimeConfigSnapshot } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import {
   buildModelsKeyboard,
@@ -35,9 +35,10 @@ export type ModelsProviderData = {
  * Exported for reuse by callback handlers.
  */
 export async function buildModelsProviderData(
-  cfg: OpenClawConfig,
+  config: OpenClawConfig,
   agentId?: string,
 ): Promise<ModelsProviderData> {
+  const cfg = getRuntimeConfigSnapshot() ?? config;
   const resolvedDefault = resolveDefaultModelForAgent({
     cfg,
     agentId,

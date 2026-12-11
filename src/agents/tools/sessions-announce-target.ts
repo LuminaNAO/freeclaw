@@ -1,5 +1,7 @@
 import { getChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
+import { loadConfig } from "../../config/config.js";
 import { callGateway } from "../../gateway/call.js";
+import { resolveKeyDerivedAnnounceTarget } from "./key-derived-target.js";
 import { SessionListRow } from "./sessions-helpers.js";
 import type { AnnounceTarget } from "./sessions-send-helpers.js";
 import { resolveAnnounceTargetFromKey } from "./sessions-send-helpers.js";
@@ -12,7 +14,7 @@ export async function resolveAnnounceTarget(params: {
   const parsedDisplay = resolveAnnounceTargetFromKey(params.displayKey);
   const fallback = parsed ?? parsedDisplay ?? null;
 
-  if (fallback) {
+  if (fallback && !fallback.caseFoldedGroupId) {
     const normalized = normalizeChannelId(fallback.channel);
     const plugin = normalized ? getChannelPlugin(normalized) : null;
     if (!plugin?.meta?.preferSessionLookupForAnnounceTarget) {
@@ -54,5 +56,10 @@ export async function resolveAnnounceTarget(params: {
     // ignore
   }
 
+  // The key lowercased a case-sensitive group id and the session has no recorded target:
+  // resolve it against the channel (or refuse) instead of sending to the folded id.
+  if (fallback?.caseFoldedGroupId) {
+    return await resolveKeyDerivedAnnounceTarget({ cfg: loadConfig(), target: fallback });
+  }
   return fallback;
 }

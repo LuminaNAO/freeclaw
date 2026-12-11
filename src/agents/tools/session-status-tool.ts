@@ -3,7 +3,7 @@ import { normalizeGroupActivation } from "../../auto-reply/group-activation.js";
 import { getFollowupQueueDepth, resolveQueueSettings } from "../../auto-reply/reply/queue.js";
 import { buildStatusMessage } from "../../auto-reply/status.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import { loadConfig } from "../../config/config.js";
+import { getRuntimeConfigSnapshot, loadConfig } from "../../config/config.js";
 import {
   loadSessionStore,
   resolveStorePath,
@@ -32,7 +32,6 @@ import { resolvePreferredSessionKeyForSessionIdMatches } from "../../sessions/se
 import { resolveAgentDir } from "../agent-scope.js";
 import { formatUserTime, resolveUserTimeFormat, resolveUserTimezone } from "../date-time.js";
 import { resolveModelAuthLabel } from "../model-auth-label.js";
-import { loadModelCatalog } from "../model-catalog.js";
 import {
   buildAllowedModelSet,
   buildModelAliasIndex,
@@ -121,20 +120,19 @@ function resolveSessionKeyFromSessionId(params: {
   return resolvePreferredSessionKeyForSessionIdMatches(matches, trimmed) ?? null;
 }
 
-async function resolveModelOverride(params: {
+function resolveModelOverride(params: {
   cfg: OpenClawConfig;
   raw: string;
   sessionEntry?: SessionEntry;
   agentId: string;
-}): Promise<
+}):
   | { kind: "reset" }
   | {
       kind: "set";
       provider: string;
       model: string;
       isDefault: boolean;
-    }
-> {
+    } {
   const raw = params.raw.trim();
   if (!raw) {
     return { kind: "reset" };
@@ -148,18 +146,16 @@ async function resolveModelOverride(params: {
     agentId: params.agentId,
   });
   const currentProvider = params.sessionEntry?.providerOverride?.trim() || configDefault.provider;
-  const currentModel = params.sessionEntry?.modelOverride?.trim() || configDefault.model;
 
   const aliasIndex = buildModelAliasIndex({
     cfg: params.cfg,
     defaultProvider: currentProvider,
   });
-  const catalog = await loadModelCatalog({ config: params.cfg });
   const allowed = buildAllowedModelSet({
     cfg: params.cfg,
-    catalog,
-    defaultProvider: currentProvider,
-    defaultModel: currentModel,
+    catalog: [],
+    defaultProvider: configDefault.provider,
+    defaultModel: configDefault.model,
     agentId: params.agentId,
   });
 
@@ -172,7 +168,7 @@ async function resolveModelOverride(params: {
     throw new Error(`Unrecognized model "${raw}".`);
   }
   const key = modelKey(resolved.ref.provider, resolved.ref.model);
-  if (allowed.allowedKeys.size > 0 && !allowed.allowedKeys.has(key)) {
+  if (!allowed.allowAny && !allowed.allowedKeys.has(key)) {
     throw new Error(`Model "${key}" is not allowed.`);
   }
   const isDefault =
@@ -213,7 +209,7 @@ export function createSessionStatusTool(opts?: {
         }
         contextLimitValue = parsed.value;
       }
-      const cfg = opts?.config ?? loadConfig();
+      const cfg = getRuntimeConfigSnapshot() ?? opts?.config ?? loadConfig();
       const { mainKey, alias, effectiveRequesterKey } = resolveSandboxedSessionToolContext({
         cfg,
         agentSessionKey: opts?.agentSessionKey,
@@ -355,12 +351,13 @@ export function createSessionStatusTool(opts?: {
         }
       }
 
-      const configured = resolveDefaultModelForAgent({ cfg, agentId });
+      const modelConfig = getRuntimeConfigSnapshot() ?? cfg;
+      const configured = resolveDefaultModelForAgent({ cfg: modelConfig, agentId });
       const modelRaw = readStringParam(params, "model");
       let changedModel = false;
       if (typeof modelRaw === "string") {
-        const selection = await resolveModelOverride({
-          cfg,
+        const selection = resolveModelOverride({
+          cfg: modelConfig,
           raw: modelRaw,
           sessionEntry: resolved.entry,
           agentId,

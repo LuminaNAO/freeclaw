@@ -485,6 +485,7 @@ describe("delivery-queue", () => {
         failed: 0,
         skippedMaxRetries: 0,
         deferredBackoff: 1,
+        deferredNotReady: 0,
       });
 
       const remaining = await loadPendingDeliveries(tmpDir);
@@ -515,6 +516,7 @@ describe("delivery-queue", () => {
         failed: 0,
         skippedMaxRetries: 0,
         deferredBackoff: 1,
+        deferredNotReady: 0,
       });
       expect(deliver).toHaveBeenCalledTimes(1);
       expect(deliver).toHaveBeenCalledWith(
@@ -544,6 +546,7 @@ describe("delivery-queue", () => {
         failed: 0,
         skippedMaxRetries: 0,
         deferredBackoff: 1,
+        deferredNotReady: 0,
       });
       expect(firstDeliver).not.toHaveBeenCalled();
 
@@ -555,6 +558,7 @@ describe("delivery-queue", () => {
         failed: 0,
         skippedMaxRetries: 0,
         deferredBackoff: 0,
+        deferredNotReady: 0,
       });
       expect(secondDeliver).toHaveBeenCalledTimes(1);
 
@@ -573,6 +577,7 @@ describe("delivery-queue", () => {
         failed: 0,
         skippedMaxRetries: 0,
         deferredBackoff: 0,
+        deferredNotReady: 0,
       });
       expect(deliver).not.toHaveBeenCalled();
     });

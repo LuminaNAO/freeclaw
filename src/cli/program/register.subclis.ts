@@ -43,15 +43,6 @@ export const loadValidatedConfigForPluginRegistration =
 // and set the flag accordingly.
 const entries: SubCliEntry[] = [
   {
-    name: "acp",
-    description: "Agent Control Protocol tools",
-    hasSubcommands: true,
-    register: async (program) => {
-      const mod = await import("../acp-cli.js");
-      mod.registerAcpCli(program);
-    },
-  },
-  {
     name: "gateway",
     description: "Run, inspect, and query the WebSocket Gateway",
     hasSubcommands: true,
@@ -246,6 +237,15 @@ const entries: SubCliEntry[] = [
     register: async (program) => {
       const mod = await import("../signal-trust-cli.js");
       mod.registerSignalTrustCli(program);
+    },
+  },
+  {
+    name: "desktop",
+    description: "FreeClaw Desktop link (paired devices)",
+    hasSubcommands: true,
+    register: async (program) => {
+      const mod = await import("../desktop-cli.js");
+      mod.registerDesktopCli(program);
     },
   },
   {

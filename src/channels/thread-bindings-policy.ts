@@ -10,7 +10,6 @@ type SessionThreadBindingsConfigShape = {
   idleHours?: unknown;
   maxAgeHours?: unknown;
   spawnSubagentSessions?: unknown;
-  spawnAcpSessions?: unknown;
 };
 
 type ChannelThreadBindingsContainerShape = {
@@ -18,7 +17,7 @@ type ChannelThreadBindingsContainerShape = {
   accounts?: Record<string, { threadBindings?: SessionThreadBindingsConfigShape } | undefined>;
 };
 
-export type ThreadBindingSpawnKind = "subagent" | "acp";
+export type ThreadBindingSpawnKind = "subagent";
 
 export type ThreadBindingSpawnPolicy = {
   channel: string;
@@ -28,9 +27,7 @@ export type ThreadBindingSpawnPolicy = {
 };
 
 function normalizeChannelId(value: string | undefined | null): string {
-  return String(value ?? "")
-    .trim()
-    .toLowerCase();
+  return (value ?? "").trim().toLowerCase();
 }
 
 function normalizeBoolean(value: unknown): boolean | undefined {
@@ -100,12 +97,6 @@ function resolveChannelThreadBindings(params: {
   };
 }
 
-function resolveSpawnFlagKey(
-  kind: ThreadBindingSpawnKind,
-): "spawnSubagentSessions" | "spawnAcpSessions" {
-  return kind === "subagent" ? "spawnSubagentSessions" : "spawnAcpSessions";
-}
-
 export function resolveThreadBindingSpawnPolicy(params: {
   cfg: OpenClawConfig;
   channel: string;
@@ -124,9 +115,9 @@ export function resolveThreadBindingSpawnPolicy(params: {
     normalizeBoolean(root?.enabled) ??
     normalizeBoolean(params.cfg.session?.threadBindings?.enabled) ??
     true;
-  const spawnFlagKey = resolveSpawnFlagKey(params.kind);
   const spawnEnabledRaw =
-    normalizeBoolean(account?.[spawnFlagKey]) ?? normalizeBoolean(root?.[spawnFlagKey]);
+    normalizeBoolean(account?.spawnSubagentSessions) ??
+    normalizeBoolean(root?.spawnSubagentSessions);
   // Non-Discord channels currently have no dedicated spawn gate config keys.
   const spawnEnabled = spawnEnabledRaw ?? channel !== DISCORD_THREAD_BINDING_CHANNEL;
   return {
@@ -191,9 +182,6 @@ export function formatThreadBindingSpawnDisabledError(params: {
   accountId: string;
   kind: ThreadBindingSpawnKind;
 }): string {
-  if (params.channel === DISCORD_THREAD_BINDING_CHANNEL && params.kind === "acp") {
-    return "Discord thread-bound ACP spawns are disabled for this account (set channels.discord.threadBindings.spawnAcpSessions=true to enable).";
-  }
   if (params.channel === DISCORD_THREAD_BINDING_CHANNEL && params.kind === "subagent") {
     return "Discord thread-bound subagent spawns are disabled for this account (set channels.discord.threadBindings.spawnSubagentSessions=true to enable).";
   }

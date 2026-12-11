@@ -237,13 +237,40 @@ export function resolveOutboundTarget(params: {
   };
 }
 
+/**
+ * The session's own deliverable chat (channel + to), or undefined when it has none
+ * (for example a webchat-only session).
+ */
+function resolveOwnSessionRoute(entry?: SessionEntry) {
+  const context = deliveryContextFromSession(entry);
+  const channel = normalizeDeliverableOutboundChannel(context?.channel);
+  const to = context?.to?.trim();
+  if (!channel || !to) {
+    return undefined;
+  }
+  return { channel, to, accountId: context?.accountId, threadId: context?.threadId };
+}
+
 export function resolveHeartbeatDeliveryTarget(params: {
   cfg: OpenClawConfig;
   entry?: SessionEntry;
   heartbeat?: AgentDefaultsConfig["heartbeat"];
+  /**
+   * False when the heartbeat turn runs in a session other than the heartbeat session
+   * (a wake, cron or exec event forced onto another chat). Such a turn replies to that
+   * session's own chat; heartbeat.target/to/accountId apply only when it has none.
+   * Default true (the heartbeat session's own beats).
+   */
+  isHeartbeatSession?: boolean;
 }): OutboundTarget {
   const { cfg, entry } = params;
   const heartbeat = params.heartbeat ?? cfg.agents?.defaults?.heartbeat;
+  if (params.isHeartbeatSession === false && heartbeat?.target !== "none") {
+    const own = resolveOwnSessionRoute(entry);
+    if (own) {
+      return resolveHeartbeatOwnSessionTarget({ cfg, entry, heartbeat, own });
+    }
+  }
   const rawTarget = heartbeat?.target;
   let target: HeartbeatTarget = "none";
   if (rawTarget === "none" || rawTarget === "last") {
@@ -366,6 +393,51 @@ export function resolveHeartbeatDeliveryTarget(params: {
     threadId: resolvedTarget.threadId,
     lastChannel: resolvedTarget.lastChannel,
     lastAccountId: resolvedTarget.lastAccountId,
+  };
+}
+
+function resolveHeartbeatOwnSessionTarget(params: {
+  cfg: OpenClawConfig;
+  entry?: SessionEntry;
+  heartbeat?: AgentDefaultsConfig["heartbeat"];
+  own: NonNullable<ReturnType<typeof resolveOwnSessionRoute>>;
+}): OutboundTarget {
+  const { cfg, own } = params;
+  const resolved = resolveOutboundTarget({
+    channel: own.channel,
+    to: own.to,
+    cfg,
+    accountId: own.accountId,
+    mode: "heartbeat",
+  });
+  if (!resolved.ok) {
+    return buildNoHeartbeatDeliveryTarget({
+      reason: "no-target",
+      accountId: own.accountId,
+      lastChannel: own.channel,
+      lastAccountId: own.accountId,
+    });
+  }
+  const deliveryChatType = resolveHeartbeatDeliveryChatType({
+    channel: own.channel,
+    to: resolved.to,
+    sessionChatType: normalizeChatType(params.entry?.chatType),
+  });
+  if (deliveryChatType === "direct" && params.heartbeat?.directPolicy === "block") {
+    return buildNoHeartbeatDeliveryTarget({
+      reason: "dm-blocked",
+      accountId: own.accountId,
+      lastChannel: own.channel,
+      lastAccountId: own.accountId,
+    });
+  }
+  return {
+    channel: own.channel,
+    to: resolved.to,
+    accountId: own.accountId,
+    threadId: own.threadId,
+    lastChannel: own.channel,
+    lastAccountId: own.accountId,
   };
 }
 

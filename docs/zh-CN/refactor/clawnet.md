@@ -78,7 +78,6 @@ x-i18n:
 - CLI → 通过 `callGateway`（`src/gateway/call.ts`）连接 Gateway 网关 WS。
 - macOS 应用 UI → Gateway 网关 WS（`GatewayConnection`）。
 - Web 控制 UI → Gateway 网关 WS。
-- ACP → Gateway 网关 WS。
 - 浏览器控制使用自己的 HTTP 控制服务器。
 
 ## 当前的节点

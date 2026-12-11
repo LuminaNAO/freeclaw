@@ -79,19 +79,33 @@ describe("rotateSessionFile", () => {
     storePath = path.join(testDir, "sessions.json");
   });
 
-  it("file over maxBytes: renamed to .bak.{timestamp}, returns true", async () => {
+  it("file over maxBytes: copied to .bak.{timestamp}, live index kept, returns true", async () => {
     const bigContent = "x".repeat(200);
     await fs.writeFile(storePath, bigContent, "utf-8");
 
     const rotated = await rotateSessionFile(storePath, 100);
 
     expect(rotated).toBe(true);
-    await expect(fs.stat(storePath)).rejects.toThrow();
+    // The live index is never renamed away: readers and writers always find it.
+    expect(await fs.readFile(storePath, "utf-8")).toBe(bigContent);
     const files = await fs.readdir(testDir);
     const bakFiles = files.filter((f) => f.startsWith("sessions.json.bak."));
     expect(bakFiles).toHaveLength(1);
     const bakContent = await fs.readFile(path.join(testDir, bakFiles[0]), "utf-8");
     expect(bakContent).toBe(bigContent);
+  });
+
+  it("rotates at most once per interval, so a burst of saves cannot cycle the backups", async () => {
+    const content = "y".repeat(200);
+    await fs.writeFile(storePath, content, "utf-8");
+    const results: boolean[] = [];
+    for (let i = 0; i < 4; i++) {
+      results.push(await rotateSessionFile(storePath, 100));
+    }
+    expect(results).toEqual([true, false, false, false]);
+    const files = await fs.readdir(testDir);
+    expect(files.filter((f) => f.startsWith("sessions.json.bak."))).toHaveLength(1);
+    expect(await fs.readFile(storePath, "utf-8")).toBe(content);
   });
 
   it("multiple rotations: only keeps 3 most recent .bak files", async () => {
@@ -101,7 +115,7 @@ describe("rotateSessionFile", () => {
       // 4 rotations are enough to verify pruning to <=3 backups.
       for (let i = 0; i < 4; i++) {
         await fs.writeFile(storePath, `data-${i}-${"x".repeat(100)}`, "utf-8");
-        await rotateSessionFile(storePath, 50);
+        await rotateSessionFile(storePath, 50, { minIntervalMs: 0 });
       }
     } finally {
       nowSpy.mockRestore();

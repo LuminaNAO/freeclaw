@@ -24,6 +24,7 @@ import { resolveSessionAgentId } from "../agent-scope.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { optionalStringEnum, stringEnum } from "../schema/typebox.js";
 import { sanitizeToolResultImages } from "../tool-images.js";
+import { resolveRelativeToWorkspace } from "../workspace-dir.js";
 import { type AnyAgentTool, jsonResult, readStringParam } from "./common.js";
 import { callGatewayTool, readGatewayCallOptions } from "./gateway.js";
 import { listNodes, resolveNode, resolveNodeId, resolveNodeIdFromList } from "./nodes-utils.js";
@@ -161,6 +162,8 @@ export function createNodesTool(options?: {
   config?: OpenClawConfig;
   modelHasVision?: boolean;
   allowMediaInvokeCommands?: boolean;
+  /** The run's own workspace: relative paths resolve here, never against the process cwd. */
+  workspaceDir?: string;
 }): AnyAgentTool {
   const sessionKey = options?.agentSessionKey?.trim() || undefined;
   const turnSourceChannel = options?.agentChannel?.trim() || undefined;
@@ -562,7 +565,7 @@ export function createNodesTool(options?: {
             const payload = parseScreenRecordPayload(raw?.payload);
             const filePath =
               typeof params.outPath === "string" && params.outPath.trim()
-                ? params.outPath.trim()
+                ? resolveRelativeToWorkspace(params.outPath.trim(), options?.workspaceDir)
                 : screenRecordTempPath({ ext: payload.format || "mp4" });
             const written = await writeScreenRecordToFile(filePath, payload.base64);
             return {

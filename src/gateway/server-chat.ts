@@ -1,3 +1,4 @@
+import { toPlainFailureText } from "../agents/plain-failure.js";
 import { DEFAULT_HEARTBEAT_ACK_MAX_CHARS, stripHeartbeatToken } from "../auto-reply/heartbeat.js";
 import { normalizeVerboseLevel } from "../auto-reply/thinking.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
@@ -6,7 +7,6 @@ import { type AgentEventPayload, getAgentRunContext } from "../infra/agent-event
 import { resolveHeartbeatVisibility } from "../infra/heartbeat-visibility.js";
 import { stripInlineDirectiveTagsForDisplay } from "../utils/directive-tags.js";
 import { loadSessionEntry } from "./session-utils.js";
-import { formatForLog } from "./ws-log.js";
 
 function resolveHeartbeatAckMaxChars(): number {
   try {
@@ -488,7 +488,13 @@ export function createAgentEventHandler({
       sessionKey,
       seq,
       state: "error" as const,
-      errorMessage: error ? formatForLog(error) : undefined,
+      // gateway-plain-errors §1: the chat gets one plain line; the full error is logged.
+      // Lifecycle errors arrive as text: no structured cause, so the generic line for every agent.
+      errorMessage: toPlainFailureText(error ?? "", {
+        runId: sourceRunId,
+        sessionKey,
+        source: "chat run",
+      }),
     };
     broadcast("chat", payload);
     nodeSendToSession(sessionKey, "chat", payload);

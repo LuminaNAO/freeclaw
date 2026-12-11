@@ -1,5 +1,6 @@
 import { createDedupeCache } from "../../../infra/dedupe.js";
 import { finishStackFiles, stackFilesOf } from "../../../infra/session-stack.js";
+import { queueDepthChanges } from "../../../sessions/status-events.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { applyQueueDropPolicy, shouldSkipQueueItem } from "../../../utils/queue-helpers.js";
 import { kickFollowupDrainIfIdle } from "./drain.js";
@@ -100,6 +101,9 @@ export function enqueueFollowupRun(
   }
 
   queue.items.push(run);
+  if (queue.items.length !== itemsBeforeDrop.length) {
+    queueDepthChanges.emit(key);
+  }
   if (recentMessageIdKey) {
     RECENT_QUEUE_MESSAGE_IDS.check(recentMessageIdKey);
   }

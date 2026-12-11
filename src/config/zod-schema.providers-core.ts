@@ -264,7 +264,6 @@ export const TelegramAccountSchemaBase = z
         idleHours: z.number().nonnegative().optional(),
         maxAgeHours: z.number().nonnegative().optional(),
         spawnSubagentSessions: z.boolean().optional(),
-        spawnAcpSessions: z.boolean().optional(),
       })
       .strict()
       .optional(),
@@ -541,7 +540,6 @@ export const DiscordAccountSchema = z
         idleHours: z.number().nonnegative().optional(),
         maxAgeHours: z.number().nonnegative().optional(),
         spawnSubagentSessions: z.boolean().optional(),
-        spawnAcpSessions: z.boolean().optional(),
       })
       .strict()
       .optional(),
@@ -1027,6 +1025,7 @@ export const SignalAccountSchemaBase = z
     ignoreAttachments: z.boolean().optional(),
     ignoreStories: z.boolean().optional(),
     sendReadReceipts: z.boolean().optional(),
+    linkPreviews: z.boolean().optional(),
     dmPolicy: DmPolicySchema.optional().default("pairing"),
     allowFrom: z.array(z.union([z.string(), z.number()])).optional(),
     defaultTo: z.string().optional(),
@@ -1547,6 +1546,16 @@ export const MSTeamsConfigSchema = z
       .object({
         port: z.number().int().positive().optional(),
         path: z.string().optional(),
+      })
+      .strict()
+      .optional(),
+    delivery: z.enum(["http", "socket"]).optional(),
+    socket: z
+      .object({
+        geos: z
+          .array(z.enum(["amer", "emea", "apac"]))
+          .min(1)
+          .optional(),
       })
       .strict()
       .optional(),

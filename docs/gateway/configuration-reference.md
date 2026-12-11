@@ -207,7 +207,6 @@ WhatsApp runs through the gateway's web channel (Baileys Web). It starts automat
 - Optional `channels.telegram.defaultAccount` overrides default account selection when it matches a configured account id.
 - In multi-account setups (2+ account ids), set an explicit default (`channels.telegram.defaultAccount` or `channels.telegram.accounts.default`) to avoid fallback routing; `openclaw doctor` warns when this is missing or invalid.
 - `configWrites: false` blocks Telegram-initiated config writes (supergroup ID migrations, `/config set|unset`).
-- Top-level `bindings[]` entries with `type: "acp"` configure persistent ACP bindings for forum topics (use canonical `chatId:topic:topicId` in `match.peer.id`). Field semantics are shared in [ACP Agents](/tools/acp-agents#channel-specific-settings).
 - Telegram stream previews use `sendMessage` + `editMessageText` (works in direct and group chats).
 - Retry policy: see [Retry policy](/concepts/retry).
 
@@ -316,7 +315,6 @@ WhatsApp runs through the gateway's web channel (Baileys Web). It starts automat
   - `idleHours`: Discord override for inactivity auto-unfocus in hours (`0` disables)
   - `maxAgeHours`: Discord override for hard max age in hours (`0` disables)
   - `spawnSubagentSessions`: opt-in switch for `sessions_spawn({ thread: true })` auto thread creation/binding
-- Top-level `bindings[]` entries with `type: "acp"` configure persistent ACP bindings for channels and threads (use channel/thread id in `match.peer.id`). Field semantics are shared in [ACP Agents](/tools/acp-agents#channel-specific-settings).
 - `channels.discord.ui.components.accentColor` sets the accent color for Discord components v2 containers.
 - `channels.discord.voice` enables Discord voice channel conversations and optional auto-join + TTS overrides.
 - `channels.discord.voice.daveEncryption` and `channels.discord.voice.decryptionFailureTolerance` pass through to `@discordjs/voice` DAVE options (`true` and `24` by default).
@@ -936,40 +934,6 @@ Z.AI GLM-4.x models automatically enable thinking mode unless you set `--thinkin
 Z.AI models enable `tool_stream` by default for tool call streaming. Set `agents.defaults.models["zai/<model>"].params.tool_stream` to `false` to disable it.
 Anthropic Claude 4.6 models default to `adaptive` thinking when no explicit thinking level is set.
 
-### `agents.defaults.cliBackends`
-
-Optional CLI backends for text-only fallback runs (no tool calls). Useful as a backup when API providers fail.
-
-```json5
-{
-  agents: {
-    defaults: {
-      cliBackends: {
-        "claude-cli": {
-          command: "/opt/homebrew/bin/claude",
-        },
-        "my-cli": {
-          command: "my-cli",
-          args: ["--json"],
-          output: "json",
-          modelArg: "--model",
-          sessionArg: "--session",
-          sessionMode: "existing",
-          systemPromptArg: "--system",
-          systemPromptWhen: "first",
-          imageArg: "--image",
-          imageMode: "repeat",
-        },
-      },
-    },
-  },
-}
-```
-
-- CLI backends are text-first; tools are always disabled.
-- Sessions supported when `sessionArg` is set.
-- Image pass-through supported when `imageArg` accepts file paths.
-
 ### `agents.defaults.heartbeat`
 
 Periodic heartbeat runs.
@@ -990,7 +954,7 @@ Periodic heartbeat runs.
         prompt: "Read HEARTBEAT.md if it exists...",
         ackMaxChars: 300,
         suppressToolErrorWarnings: false,
-        compactAt: 100000, // optional; default min(100k, half the model window); clamped to min(150k, half); "off" disables
+        compactAt: 100000, // optional; default min(100k, half the model window); clamped to min(256k, half); "off" disables
         compactInstructions: "Keep open todos and decisions.", // optional
       },
     },
@@ -1002,7 +966,7 @@ Periodic heartbeat runs.
 - `suppressToolErrorWarnings`: when true, suppresses tool error warning payloads during heartbeat runs.
 - `directPolicy`: direct/DM delivery policy. `allow` (default) permits direct-target delivery. `block` suppresses direct-target delivery and emits `reason=dm-blocked`.
 - `lightContext`: when true, heartbeat runs use lightweight bootstrap context and keep only `HEARTBEAT.md` from workspace bootstrap files.
-- `compactAt`: heartbeat session compaction threshold in tokens. Before each heartbeat turn, if the heartbeat session's context is above it, the session is compacted first (same compaction as `/compact`, memory flush included) on the session's own model (the model a normal message to that session would run on: its stored model override or its parent's, else the channel model override, else the agent default), then the turn runs on the compacted session. Neither `model` (the heartbeat turn model) nor `agents.defaults.compaction.model` is used for this pre-turn compaction. Compaction inside a running turn (overflow) is unchanged and uses that turn's model. Default (unset): `min(100000, half the session model's context window)`; explicit values are clamped to `min(150000, half the window)`. Skipped while a run is active on the session or the gateway is draining (retried at the next heartbeat). A compaction that fails with an error is logged as a warning and retried at the next heartbeat. A compaction that finds nothing to summarize (everything left is the recent tail compaction always keeps) is not a failure: it is logged once at info level with the token count, and the heartbeat makes no new attempt (no memory flush, no compaction) until the session has grown by at least 20 % of the threshold past that count, or a compaction by any other path (`/compact`, in a running turn) has succeeded. Quiet: one log line, nothing sent to chats; `openclaw status` shows the heartbeat session size, threshold and last compaction. Set `"off"` to disable.
+- `compactAt`: heartbeat session compaction threshold in tokens. Before each heartbeat turn, if the heartbeat session's context is above it, the session is compacted first (same compaction as `/compact`, memory flush included) on the session's own model (the model a normal message to that session would run on: its stored model override or its parent's, else the channel model override, else the agent default), then the turn runs on the compacted session. Neither `model` (the heartbeat turn model) nor `agents.defaults.compaction.model` is used for this pre-turn compaction. Compaction inside a running turn (overflow) is unchanged and uses that turn's model. Default (unset): `min(100000, half the session model's context window)`; explicit values are clamped to `min(256000, half the window)`. Skipped while a run is active on the session or the gateway is draining (retried at the next heartbeat). A compaction that fails with an error is logged as a warning and retried at the next heartbeat. A compaction that finds nothing to summarize (everything left is the recent tail compaction always keeps) is not a failure: it is logged once at info level with the token count, and the heartbeat makes no new attempt (no memory flush, no compaction) until the session has grown by at least 20 % of the threshold past that count, or a compaction by any other path (`/compact`, in a running turn) has succeeded. Quiet: one log line, nothing sent to chats; `openclaw status` shows the heartbeat session size, threshold and last compaction. Set `"off"` to disable.
 - `compactInstructions`: optional custom instructions passed to that compaction.
 - Per-agent: set `agents.list[].heartbeat`. When any agent defines `heartbeat`, **only those agents** run heartbeats.
 - Heartbeats run full agent turns — shorter intervals burn more tokens.
@@ -1297,15 +1261,6 @@ scripts/sandbox-browser-setup.sh   # optional browser image
         },
         groupChat: { mentionPatterns: ["@openclaw"] },
         sandbox: { mode: "off" },
-        runtime: {
-          type: "acp",
-          acp: {
-            agent: "codex",
-            backend: "acpx",
-            mode: "persistent",
-            cwd: "/workspace/openclaw",
-          },
-        },
         subagents: { allowAgents: ["*"] },
         tools: {
           profile: "coding",
@@ -1323,7 +1278,7 @@ scripts/sandbox-browser-setup.sh   # optional browser image
 - `default`: when multiple are set, first wins (warning logged). If none set, first list entry is default.
 - `model`: string form overrides `primary` only; object form `{ primary, fallbacks }` overrides both (`[]` disables global fallbacks). Cron jobs that only override `primary` still inherit default fallbacks unless you set `fallbacks: []`.
 - `params`: per-agent stream params merged over the selected model entry in `agents.defaults.models`. Use this for agent-specific overrides like `cacheRetention`, `temperature`, or `maxTokens` without duplicating the whole model catalog.
-- `runtime`: optional per-agent runtime descriptor. Use `type: "acp"` with `runtime.acp` defaults (`agent`, `backend`, `mode`, `cwd`) when the agent should default to ACP harness sessions.
+- `runtime`: optional per-agent runtime descriptor. Only `{ type: "embedded" }` (the default OpenClaw runtime) is supported.
 - `identity.avatar`: workspace-relative path, `http(s)` URL, or `data:` URI.
 - `identity` derives defaults: `ackReaction` from `emoji`, `mentionPatterns` from `name`/`emoji`.
 - `subagents.allowAgents`: allowlist of agent ids for `sessions_spawn` (`["*"]` = any; default: same agent only).
@@ -1352,12 +1307,11 @@ Run multiple isolated agents inside one Gateway. See [Multi-Agent](/concepts/mul
 
 ### Binding match fields
 
-- `type` (optional): `route` for normal routing (missing type defaults to route), `acp` for persistent ACP conversation bindings.
+- `type` (optional): `route` (the default when omitted).
 - `match.channel` (required)
 - `match.accountId` (optional; `*` = any account; omitted = default account)
 - `match.peer` (optional; `{ kind: direct|group|channel, id }`)
 - `match.guildId` / `match.teamId` (optional; channel-specific)
-- `acp` (optional; only for `type: "acp"`): `{ mode, label, cwd, backend }`
 
 **Deterministic match order:**
 
@@ -1369,8 +1323,6 @@ Run multiple isolated agents inside one Gateway. See [Multi-Agent](/concepts/mul
 6. Default agent
 
 Within each tier, the first matching `bindings` entry wins.
-
-For `type: "acp"` entries, OpenClaw resolves by exact conversation identity (`match.channel` + account + `match.peer.id`) and does not use the route binding tier order above.
 
 ### Per-agent access profiles
 
@@ -1979,7 +1931,6 @@ Controls inline attachment support for `sessions_spawn`.
 
 Notes:
 
-- Attachments are only supported for `runtime: "subagent"`. ACP runtime rejects them.
 - Files are materialized into the child workspace at `.openclaw/attachments/<uuid>/` with a `.manifest.json`.
 - Attachment content is automatically redacted from transcript persistence.
 - Base64 inputs are validated with strict alphabet/padding checks and a pre-decode size guard.
@@ -2042,8 +1993,10 @@ OpenClaw uses the pi-coding-agent model catalog. Add custom providers via `model
 - Use `authHeader: true` + `headers` for custom auth needs.
 - Override agent config root with `OPENCLAW_AGENT_DIR` (or `PI_CODING_AGENT_DIR`).
 - Merge precedence for matching provider IDs:
-  - Non-empty agent `models.json` `baseUrl` values win.
-  - Non-empty agent `apiKey` values win only when that provider is not SecretRef-managed in current config/auth-profile context.
+  - `baseUrl`/`apiKey` set for the provider in config always win (a hot reload applies them on the next turn).
+  - Otherwise non-empty agent `models.json` `baseUrl` values are kept.
+  - Otherwise non-empty agent `apiKey` values are kept only when that provider is not SecretRef-managed in current config/auth-profile context.
+  - A literal config `apiKey` also takes precedence over static `api_key` profiles for that provider in `auth-profiles.json` (unless `auth.order` lists them or the session pinned one).
   - SecretRef-managed provider `apiKey` values are refreshed from source markers (`ENV_VAR_NAME` for env refs, `secretref-managed` for file/exec refs) instead of persisting resolved secrets.
   - SecretRef-managed provider header values are refreshed from source markers (`secretref-env:ENV_VAR_NAME` for env refs, `secretref-managed` for file/exec refs).
   - Empty or missing agent `apiKey`/`baseUrl` fall back to `models.providers` in config.

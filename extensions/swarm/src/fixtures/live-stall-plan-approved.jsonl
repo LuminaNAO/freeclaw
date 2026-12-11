@@ -1,0 +1,36 @@
+{"seq": 1, "t": 0, "kind": "system", "event": "GROUP"}
+{"seq": 2, "t": 0, "kind": "system", "event": "MODEL_APPLIED", "from": "build"}
+{"seq": 3, "t": 0, "kind": "system", "event": "MODEL_APPLIED", "from": "audit"}
+{"seq": 4, "t": 0, "kind": "system", "event": "MODEL_APPLIED", "from": "test"}
+{"seq": 5, "t": 0, "kind": "system", "event": "MODEL_APPLIED", "from": "taskmaster"}
+{"seq": 6, "t": 0, "kind": "system", "event": "TASK_STARTED", "to": "build", "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", "body": "Start the task: build parts A, B and C of the design, one builder, lead writes plan.md first."}
+{"seq": 7, "t": 0, "kind": "send", "event": "DELIVERED", "to": "build", "data": {"seqs": [6]}}
+{"seq": 8, "t": 1, "kind": "send", "event": "DELIVERED", "to": "taskmaster", "data": {"seqs": [6]}}
+{"seq": 9, "t": 2, "kind": "system", "event": "MODEL_OBSERVED", "from": "build"}
+{"seq": 10, "t": 2, "kind": "system", "event": "MODEL_OBSERVED", "from": "taskmaster"}
+{"seq": 11, "t": 288, "kind": "system", "event": "WORK_ADDED", "from": "operator", "to": "taskmaster", "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", "body": "More work: one part of the brief changed; fold it into the plan."}
+{"seq": 12, "t": 288, "kind": "send", "event": "DELIVERED", "to": "taskmaster", "data": {"seqs": [11]}}
+{"seq": 13, "t": 289, "kind": "system", "event": "MODEL_OBSERVED", "from": "taskmaster"}
+{"seq": 14, "t": 1311, "kind": "system", "event": "RUN_ERROR", "from": "build", "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", "body": "403 quota exhausted", "data": {"class": "quota"}}
+{"seq": 15, "t": 1311, "kind": "upstream", "event": "BLOCKED", "from": "build", "to": "upstream", "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", "body": "quota exhausted for build: 403; retrying every 15 min"}
+{"seq": 16, "t": 1311, "kind": "send", "event": "DELIVERED", "to": "upstream", "data": {"seqs": [15]}}
+{"seq": 17, "t": 1311, "kind": "system", "event": "RETRY_SCHEDULED", "from": "swarm", "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", "data": {"role": "build", "class": "quota"}}
+{"seq": 18, "t": 2211, "kind": "system", "event": "RETRY_AFTER_ERROR", "from": "swarm", "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", "data": {"role": "build", "class": "quota"}}
+{"seq": 19, "t": 2211, "kind": "send", "event": "DELIVERED", "to": "build", "data": {"seqs": [6]}}
+{"seq": 20, "t": 2212, "kind": "system", "event": "MODEL_OBSERVED", "from": "build"}
+{"seq": 21, "t": 2872, "kind": "emit", "event": "PLAN", "from": "build", "to": "taskmaster", "sha": "b2c3d4e5f60718293a4b5c6d7e8f901234567890", "body": "plan.md committed. One builder, in order A, B, C, then the package. A: ... B: ... C: ..."}
+{"seq": 22, "t": 2872, "kind": "send", "event": "DELIVERED", "to": "taskmaster", "data": {"seqs": [21]}}
+{"seq": 23, "t": 2872, "kind": "system", "event": "MODEL_OBSERVED", "from": "taskmaster"}
+{"seq": 24, "t": 2904, "kind": "system", "event": "RESUMED_IDLE", "from": "swarm", "sha": "b2c3d4e5f60718293a4b5c6d7e8f901234567890", "data": {"role": "taskmaster", "inputSeq": 21}}
+{"seq": 25, "t": 2904, "kind": "send", "event": "DELIVERED", "to": "taskmaster", "data": {"seqs": [21]}}
+{"seq": 26, "t": 2905, "kind": "system", "event": "MODEL_OBSERVED", "from": "taskmaster"}
+{"seq": 27, "t": 3024, "kind": "system", "event": "RESUMED_IDLE", "from": "swarm", "sha": "b2c3d4e5f60718293a4b5c6d7e8f901234567890", "data": {"role": "taskmaster", "inputSeq": 21}}
+{"seq": 28, "t": 3025, "kind": "send", "event": "DELIVERED", "to": "taskmaster", "data": {"seqs": [21]}}
+{"seq": 29, "t": 3025, "kind": "system", "event": "MODEL_OBSERVED", "from": "taskmaster"}
+{"seq": 30, "t": 3325, "kind": "system", "event": "RESUMED_IDLE", "from": "swarm", "sha": "b2c3d4e5f60718293a4b5c6d7e8f901234567890", "data": {"role": "taskmaster", "inputSeq": 21}}
+{"seq": 31, "t": 3325, "kind": "send", "event": "DELIVERED", "to": "taskmaster", "data": {"seqs": [21]}}
+{"seq": 32, "t": 3325, "kind": "system", "event": "MODEL_OBSERVED", "from": "taskmaster"}
+{"seq": 33, "t": 3925, "kind": "system", "event": "RESUMED_IDLE", "from": "swarm", "sha": "b2c3d4e5f60718293a4b5c6d7e8f901234567890", "data": {"role": "taskmaster", "inputSeq": 21}}
+{"seq": 34, "t": 3926, "kind": "send", "event": "DELIVERED", "to": "taskmaster", "data": {"seqs": [21]}}
+{"seq": 35, "t": 3926, "kind": "system", "event": "MODEL_OBSERVED", "from": "taskmaster"}
+{"seq": 36, "t": 3938, "kind": "emit", "event": "PLAN_APPROVED", "from": "taskmaster", "to": null, "sha": "b2c3d4e5f60718293a4b5c6d7e8f901234567890", "body": "Plan approved as-is with one correction to part C; go on."}

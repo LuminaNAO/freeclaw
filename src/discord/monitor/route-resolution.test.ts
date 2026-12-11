@@ -69,35 +69,6 @@ describe("discord route resolution helpers", () => {
     });
   });
 
-  it("falls back to configured route when no bound session exists", () => {
-    const route: ResolvedAgentRoute = {
-      agentId: "main",
-      channel: "discord",
-      accountId: "default",
-      sessionKey: "agent:main:discord:channel:c1",
-      mainSessionKey: "agent:main:main",
-      lastRoutePolicy: "session",
-      matchedBy: "default",
-    };
-    const configuredRoute = {
-      route: {
-        ...route,
-        agentId: "worker",
-        sessionKey: "agent:worker:discord:channel:c1",
-        mainSessionKey: "agent:worker:main",
-        lastRoutePolicy: "session" as const,
-        matchedBy: "binding.peer" as const,
-      },
-    };
-
-    expect(
-      resolveDiscordEffectiveRoute({
-        route,
-        configuredRoute,
-      }),
-    ).toEqual(configuredRoute.route);
-  });
-
   it("resolves the same route shape as the inline Discord route inputs", () => {
     const cfg = buildWorkerBindingConfig({ kind: "channel", id: "c1" });
 

@@ -71,7 +71,6 @@ Single, rigorous document for:
 - CLI → Gateway WS via `callGateway` (`src/gateway/call.ts`).
 - macOS app UI → Gateway WS (`GatewayConnection`).
 - Web Control UI → Gateway WS.
-- ACP → Gateway WS.
 - Browser control uses its own HTTP control server.
 
 ## Nodes today

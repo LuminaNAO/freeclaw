@@ -222,3 +222,30 @@ describe("subscribeEmbeddedPiSession", () => {
     expect(readOutput.text).toContain("file data");
   });
 });
+
+it("publishes post-compaction context without waiting for the run to finish (§11)", () => {
+  const { emit, subscription } = createSubscribedSessionHarness({
+    runId: "fresh-context",
+    sessionExtras: {
+      messages: [{ role: "user", content: "short retained message", timestamp: 1 }],
+    },
+  });
+  const data: Record<string, unknown>[] = [];
+  const off = onAgentEvent((event) => {
+    if (event.runId === "fresh-context" && event.stream === "compaction") {
+      data.push(event.data);
+    }
+  });
+  try {
+    emit({ type: "auto_compaction_end", result: { summary: "summary" }, willRetry: true });
+    expect(data[0].contextUsed).toEqual(expect.any(Number));
+    expect(data[0].contextUsed).toBeGreaterThan(0);
+    emit({ type: "auto_compaction_end", result: { summary: "summary" }, aborted: true });
+    expect(data[1]).not.toHaveProperty("contextUsed");
+    emit({ type: "auto_compaction_end" });
+    expect(data[2]).not.toHaveProperty("contextUsed");
+  } finally {
+    off();
+    subscription.unsubscribe();
+  }
+});

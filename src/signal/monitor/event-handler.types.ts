@@ -11,6 +11,7 @@ export type SignalEnvelope = {
   sourceNumber?: string | null;
   sourceUuid?: string | null;
   sourceName?: string | null;
+  sourceDevice?: number | null;
   timestamp?: number | null;
   dataMessage?: SignalDataMessage | null;
   editMessage?: { dataMessage?: SignalDataMessage | null } | null;
@@ -32,6 +33,7 @@ export type SignalDataMessage = {
   attachments?: Array<SignalAttachment>;
   mentions?: Array<SignalMention> | null;
   groupInfo?: {
+    type?: string | null;
     groupId?: string | null;
     groupName?: string | null;
   } | null;
@@ -46,6 +48,7 @@ export type SignalReactionMessage = {
   targetSentTimestamp?: number | null;
   isRemove?: boolean | null;
   groupInfo?: {
+    type?: string | null;
     groupId?: string | null;
     groupName?: string | null;
   } | null;
@@ -116,6 +119,8 @@ export type SignalEventHandlerDeps = {
     runtime: RuntimeEnv;
     maxBytes: number;
     textLimit: number;
+    /** desktop-link §4 `delivered`: told the Signal timestamp of each successful send. */
+    onSent?: (messageTimestamp: number) => void;
   }) => Promise<void>;
   resolveSignalReactionTargets: (reaction: SignalReactionMessage) => SignalReactionTarget[];
   isSignalReactionMessage: (

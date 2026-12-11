@@ -78,7 +78,7 @@ describe("session binding service", () => {
     });
 
     const result = await getSessionBindingService().bind({
-      targetSessionKey: "agent:codex:acp:1",
+      targetSessionKey: "agent:main:subagent:1",
       targetKind: "session",
       conversation: {
         channel: "discord",
@@ -119,7 +119,7 @@ describe("session binding service", () => {
 
     const rejected = await getSessionBindingService()
       .bind({
-        targetSessionKey: "agent:codex:acp:1",
+        targetSessionKey: "agent:main:subagent:1",
         targetKind: "session",
         conversation: {
           channel: "discord",

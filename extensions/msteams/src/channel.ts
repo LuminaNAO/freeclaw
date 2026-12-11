@@ -436,11 +436,29 @@ export const msteamsPlugin: ChannelPlugin<ResolvedMSTeamsAccount> = {
       configured: account.configured,
       ...buildRuntimeAccountStatusSnapshot({ runtime, probe }),
       port: runtime?.port ?? null,
+      ...(runtime?.mode === "socket"
+        ? {
+            mode: "socket",
+            connected: runtime.connected ?? false,
+            lastConnectedAt: runtime.lastConnectedAt ?? null,
+            socket: (runtime as { socket?: unknown }).socket,
+          }
+        : {}),
     }),
   },
   gateway: {
     startAccount: async (ctx) => {
       const { monitorMSTeamsProvider } = await import("./index.js");
+      if (ctx.cfg.channels?.msteams?.delivery === "socket") {
+        ctx.setStatus({ accountId: ctx.accountId, port: null, mode: "socket", connected: false });
+        ctx.log?.info("starting provider (socket mode)");
+        return monitorMSTeamsProvider({
+          cfg: ctx.cfg,
+          runtime: ctx.runtime,
+          abortSignal: ctx.abortSignal,
+          onSocketStatus: (patch) => ctx.setStatus({ accountId: ctx.accountId, ...patch }),
+        });
+      }
       const port = ctx.cfg.channels?.msteams?.webhook?.port ?? 3978;
       ctx.setStatus({ accountId: ctx.accountId, port });
       ctx.log?.info(`starting provider (port ${port})`);

@@ -14,6 +14,7 @@ import {
 } from "./agent-scope.js";
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "./defaults.js";
 import type { ModelCatalogEntry } from "./model-catalog.js";
+import { MODEL_NOT_ALLOWED_REASON, type ModelNotAllowed } from "./model-not-allowed.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { normalizeGoogleModelId } from "./models-config.providers.js";
 
@@ -124,18 +125,6 @@ export function findNormalizedProviderKey(
   }
   const providerKey = normalizeProviderId(provider);
   return Object.keys(entries).find((key) => normalizeProviderId(key) === providerKey);
-}
-
-export function isCliProvider(provider: string, cfg?: OpenClawConfig): boolean {
-  const normalized = normalizeProviderId(provider);
-  if (normalized === "claude-cli") {
-    return true;
-  }
-  if (normalized === "codex-cli") {
-    return true;
-  }
-  const backends = cfg?.agents?.defaults?.cliBackends ?? {};
-  return Object.keys(backends).some((key) => normalizeProviderId(key) === normalized);
 }
 
 function normalizeAnthropicModelId(model: string): string {
@@ -262,7 +251,7 @@ export function buildConfiguredAllowlistKeys(params: {
 
   const keys = new Set<string>();
   for (const raw of rawAllowlist) {
-    const key = resolveAllowlistModelKey(String(raw ?? ""), params.defaultProvider);
+    const key = resolveAllowlistModelKey(raw, params.defaultProvider);
     if (key) {
       keys.add(key);
     }
@@ -279,11 +268,12 @@ export function buildModelAliasIndex(params: {
 
   const rawModels = params.cfg.agents?.defaults?.models ?? {};
   for (const [keyRaw, entryRaw] of Object.entries(rawModels)) {
-    const parsed = parseModelRef(String(keyRaw ?? ""), params.defaultProvider);
+    const parsed = parseModelRef(keyRaw, params.defaultProvider);
     if (!parsed) {
       continue;
     }
-    const alias = String((entryRaw as { alias?: string } | undefined)?.alias ?? "").trim();
+    const aliasRaw = (entryRaw as { alias?: unknown } | undefined)?.alias;
+    const alias = typeof aliasRaw === "string" ? aliasRaw.trim() : "";
     if (!alias) {
       continue;
     }
@@ -497,7 +487,7 @@ export function buildAllowedModelSet(params: {
   const allowedKeys = new Set<string>();
   const syntheticCatalogEntries = new Map<string, ModelCatalogEntry>();
   for (const raw of rawAllowlist) {
-    const parsed = parseModelRef(String(raw), params.defaultProvider);
+    const parsed = parseModelRef(raw, params.defaultProvider);
     if (!parsed) {
       continue;
     }
@@ -519,7 +509,7 @@ export function buildAllowedModelSet(params: {
     cfg: params.cfg,
     agentId: params.agentId,
   })) {
-    const parsed = parseModelRef(String(fallback), params.defaultProvider);
+    const parsed = parseModelRef(fallback, params.defaultProvider);
     if (parsed) {
       const key = modelKey(parsed.provider, parsed.model);
       allowedKeys.add(key);
@@ -596,6 +586,8 @@ export function resolveAllowedModelRef(params: {
   | { ref: ModelRef; key: string }
   | {
       error: string;
+      /** Set when the allowlist rejected a resolved model (gateway-plain-errors §1). */
+      notAllowed?: ModelNotAllowed;
     } {
   const trimmed = params.raw.trim();
   if (!trimmed) {
@@ -623,7 +615,14 @@ export function resolveAllowedModelRef(params: {
     defaultModel: params.defaultModel,
   });
   if (!status.allowed) {
-    return { error: `model not allowed: ${status.key}` };
+    return {
+      error: `model not allowed: ${status.key}`,
+      notAllowed: {
+        reason: MODEL_NOT_ALLOWED_REASON,
+        provider: resolved.ref.provider,
+        model: resolved.ref.model,
+      },
+    };
   }
 
   return { ref: resolved.ref, key: status.key };
@@ -635,8 +634,6 @@ export function resolveThinkingDefault(params: {
   model: string;
   catalog?: ModelCatalogEntry[];
 }): ThinkLevel {
-  const _normalizedProvider = normalizeProviderId(params.provider);
-  const _modelLower = params.model.toLowerCase();
   const configuredModels = params.cfg.agents?.defaults?.models;
   const canonicalKey = modelKey(params.provider, params.model);
   const legacyKey = legacyModelKey(params.provider, params.model);

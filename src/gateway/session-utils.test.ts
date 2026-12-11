@@ -482,10 +482,7 @@ describe("resolveSessionModelRef", () => {
 });
 
 describe("resolveSessionModelIdentityRef", () => {
-  const resolveLegacyIdentityRef = (
-    cfg: OpenClawConfig,
-    modelProvider: string | undefined = undefined,
-  ) =>
+  const resolveLegacyIdentityRef = (cfg: OpenClawConfig, modelProvider?: string) =>
     resolveSessionModelIdentityRef(cfg, {
       sessionId: "legacy-session",
       updatedAt: Date.now(),
@@ -831,8 +828,8 @@ describe("listSessionsFromStore search", () => {
 });
 
 describe("loadCombinedSessionStoreForGateway includes disk-only agents (#32804)", () => {
-  test("ACP agent sessions are visible even when agents.list is configured", async () => {
-    await withStateDirEnv("openclaw-acp-vis-", async ({ stateDir }) => {
+  test("disk-only agent sessions are visible even when agents.list is configured", async () => {
+    await withStateDirEnv("openclaw-disk-agent-vis-", async ({ stateDir }) => {
       const customRoot = path.join(stateDir, "custom-state");
       const agentsDir = path.join(customRoot, "agents");
       const mainDir = path.join(agentsDir, "main", "sessions");
@@ -851,7 +848,7 @@ describe("loadCombinedSessionStoreForGateway includes disk-only agents (#32804)"
       fs.writeFileSync(
         path.join(codexDir, "sessions.json"),
         JSON.stringify({
-          "agent:codex:acp-task": { sessionId: "s-codex", updatedAt: 200 },
+          "agent:codex:task": { sessionId: "s-codex", updatedAt: 200 },
         }),
         "utf8",
       );
@@ -868,7 +865,7 @@ describe("loadCombinedSessionStoreForGateway includes disk-only agents (#32804)"
 
       const { store } = loadCombinedSessionStoreForGateway(cfg);
       expect(store["agent:main:main"]).toBeDefined();
-      expect(store["agent:codex:acp-task"]).toBeDefined();
+      expect(store["agent:codex:task"]).toBeDefined();
     });
   });
 });

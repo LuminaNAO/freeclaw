@@ -5,10 +5,8 @@ import {
   setupRunCronIsolatedAgentTurnSuite,
 } from "./run.suite-helpers.js";
 import {
-  isCliProviderMock,
   loadRunCronIsolatedAgentTurn,
   mockRunCronFallbackPassthrough,
-  runCliAgentMock,
   runEmbeddedPiAgentMock,
   runWithModelFallbackMock,
 } from "./run.test-harness.js";
@@ -43,11 +41,10 @@ describe("runCronIsolatedAgentTurn — whole-run deadline", () => {
   });
 });
 
-describe("runCronIsolatedAgentTurn — CLI abort propagation", () => {
+describe("runCronIsolatedAgentTurn — abort propagation", () => {
   setupRunCronIsolatedAgentTurnSuite();
 
-  it("passes the cron abort signal and run deadline to CLI runs", async () => {
-    isCliProviderMock.mockReturnValue(true);
+  it("passes the cron abort signal and run deadline to embedded runs", async () => {
     mockRunCronFallbackPassthrough();
     const controller = new AbortController();
 
@@ -58,7 +55,7 @@ describe("runCronIsolatedAgentTurn — CLI abort propagation", () => {
       abortSignal: controller.signal,
     });
 
-    const call = runCliAgentMock.mock.calls[0]?.[0] as {
+    const call = runEmbeddedPiAgentMock.mock.calls[0]?.[0] as {
       abortSignal?: AbortSignal;
       runLimitMs?: number;
       timeoutMs: number;

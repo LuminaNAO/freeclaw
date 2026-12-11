@@ -1,4 +1,5 @@
-import { type OpenClawConfig, loadConfig } from "../config/config.js";
+import { createHash } from "node:crypto";
+import { type OpenClawConfig, getRuntimeConfigSnapshot, loadConfig } from "../config/config.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveOpenClawAgentDir } from "./agent-paths.js";
 import { shouldSuppressBuiltInModel } from "./model-suppression.js";
@@ -30,6 +31,15 @@ type PiSdkModule = typeof import("./pi-model-discovery.js");
 
 let modelCatalogPromise: Promise<ModelCatalogEntry[]> | null = null;
 let hasLoggedModelCatalogError = false;
+let modelCatalogConfigKey: string | undefined;
+let modelCatalogGeneration = 0;
+
+export function invalidateModelCatalogCache() {
+  modelCatalogGeneration++;
+  modelCatalogPromise = null;
+  modelCatalogConfigKey = undefined;
+  hasLoggedModelCatalogError = false;
+}
 const defaultImportPiSdk = () => import("./pi-model-discovery-runtime.js");
 let importPiSdk = defaultImportPiSdk;
 
@@ -181,12 +191,12 @@ function mergeConfiguredOptInProviderModels(params: {
 }
 
 export function resetModelCatalogCacheForTest() {
-  modelCatalogPromise = null;
-  hasLoggedModelCatalogError = false;
+  invalidateModelCatalogCache();
   importPiSdk = defaultImportPiSdk;
 }
 
 // Test-only escape hatch: allow mocking the dynamic import to simulate transient failures.
+// oxlint-disable-next-line no-underscore-dangle
 export function __setModelCatalogImportForTest(loader?: () => Promise<PiSdkModule>) {
   importPiSdk = loader ?? defaultImportPiSdk;
 }
@@ -195,13 +205,19 @@ export async function loadModelCatalog(params?: {
   config?: OpenClawConfig;
   useCache?: boolean;
 }): Promise<ModelCatalogEntry[]> {
-  if (params?.useCache === false) {
-    modelCatalogPromise = null;
+  const cfg = getRuntimeConfigSnapshot() ?? params?.config ?? loadConfig();
+  const configKey = createHash("sha256")
+    .update(JSON.stringify([cfg.models?.providers, cfg.agents?.defaults?.models]))
+    .digest("hex");
+  if (params?.useCache === false || modelCatalogConfigKey !== configKey) {
+    invalidateModelCatalogCache();
+    modelCatalogConfigKey = configKey;
   }
   if (modelCatalogPromise) {
     return modelCatalogPromise;
   }
 
+  const generation = modelCatalogGeneration;
   modelCatalogPromise = (async () => {
     const models: ModelCatalogEntry[] = [];
     const sortModels = (entries: ModelCatalogEntry[]) =>
@@ -213,7 +229,6 @@ export async function loadModelCatalog(params?: {
         return a.name.localeCompare(b.name);
       });
     try {
-      const cfg = params?.config ?? loadConfig();
       await ensureOpenClawModelsJson(cfg);
       // IMPORTANT: keep the dynamic import *inside* the try/catch.
       // If this fails once (e.g. during a pnpm install that temporarily swaps node_modules),
@@ -235,18 +250,18 @@ export async function loadModelCatalog(params?: {
       })(authStorage, join(agentDir, "models.json"));
       const entries = Array.isArray(registry) ? registry : registry.getAll();
       for (const entry of entries) {
-        const id = String(entry?.id ?? "").trim();
+        const id = (entry?.id ?? "").trim();
         if (!id) {
           continue;
         }
-        const provider = String(entry?.provider ?? "").trim();
+        const provider = (entry?.provider ?? "").trim();
         if (!provider) {
           continue;
         }
         if (shouldSuppressBuiltInModel({ provider, id })) {
           continue;
         }
-        const name = String(entry?.name ?? id).trim() || id;
+        const name = (entry?.name ?? id).trim() || id;
         const contextWindow =
           typeof entry?.contextWindow === "number" && entry.contextWindow > 0
             ? entry.contextWindow
@@ -258,7 +273,7 @@ export async function loadModelCatalog(params?: {
       mergeConfiguredOptInProviderModels({ config: cfg, models });
       applySyntheticCatalogFallbacks(models);
 
-      if (models.length === 0) {
+      if (models.length === 0 && generation === modelCatalogGeneration) {
         // If we found nothing, don't cache this result so we can try again.
         modelCatalogPromise = null;
       }
@@ -270,7 +285,9 @@ export async function loadModelCatalog(params?: {
         log.warn(`Failed to load model catalog: ${String(error)}`);
       }
       // Don't poison the cache on transient dependency/filesystem issues.
-      modelCatalogPromise = null;
+      if (generation === modelCatalogGeneration) {
+        modelCatalogPromise = null;
+      }
       if (models.length > 0) {
         return sortModels(models);
       }

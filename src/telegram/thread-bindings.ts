@@ -20,7 +20,7 @@ const DEFAULT_THREAD_BINDING_MAX_AGE_MS = 0;
 const THREAD_BINDINGS_SWEEP_INTERVAL_MS = 60_000;
 const STORE_VERSION = 1;
 
-type TelegramBindingTargetKind = "subagent" | "acp";
+type TelegramBindingTargetKind = "subagent" | "session";
 
 export type TelegramThreadBindingRecord = {
   accountId: string;
@@ -108,7 +108,7 @@ function toSessionBindingTargetKind(raw: TelegramBindingTargetKind): BindingTarg
 }
 
 function toTelegramTargetKind(raw: BindingTargetKind): TelegramBindingTargetKind {
-  return raw === "subagent" ? "subagent" : "acp";
+  return raw === "subagent" ? "subagent" : "session";
 }
 
 function resolveEffectiveBindingExpiresAt(params: {
@@ -264,7 +264,12 @@ function loadBindingsFromDisk(accountId: string): TelegramThreadBindingRecord[] 
       const conversationId = normalizeConversationId(entry?.conversationId);
       const targetSessionKey =
         typeof entry?.targetSessionKey === "string" ? entry.targetSessionKey.trim() : "";
-      const targetKind = entry?.targetKind === "subagent" ? "subagent" : "acp";
+      // Only sub-agent bindings are created now; older non-subagent records belonged to the
+      // removed external coding-agent runtime and would route to sessions that cannot run.
+      if (entry?.targetKind !== "subagent") {
+        continue;
+      }
+      const targetKind = "subagent";
       if (!conversationId || !targetSessionKey) {
         continue;
       }
@@ -734,6 +739,7 @@ export function setTelegramThreadBindingMaxAgeBySessionKey(params: {
   });
 }
 
+// oxlint-disable-next-line no-underscore-dangle
 export const __testing = {
   resetTelegramThreadBindingsForTests() {
     for (const manager of MANAGERS_BY_ACCOUNT_ID.values()) {

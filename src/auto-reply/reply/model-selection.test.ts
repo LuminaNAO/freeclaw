@@ -230,6 +230,16 @@ describe("createModelSelectionState respects session model override", () => {
     expect(state.model).toBe("k2p5");
   });
 
+  it("does not delete a stored override on a catalog miss without an allowlist", async () => {
+    const entry = makeEntry({ providerOverride: "custom", modelOverride: "unlisted" });
+    expect(await resolveState(entry)).toMatchObject({
+      provider: "custom",
+      model: "unlisted",
+      resetModelOverride: false,
+    });
+    expect(entry).toHaveProperty("modelOverride", "unlisted");
+  });
+
   it("falls back to default when no modelOverride is set", async () => {
     const state = await resolveState(makeEntry());
 

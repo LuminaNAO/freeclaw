@@ -1579,15 +1579,12 @@ async function expectWorkspaceSummaryEmptyForAgentsAlias(
   createAlias: (outsidePath: string, agentsPath: string) => void,
 ) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-compaction-summary-"));
-  const prevCwd = process.cwd();
   try {
     const outside = path.join(root, "outside-secret.txt");
     fs.writeFileSync(outside, "secret");
     createAlias(outside, path.join(root, "AGENTS.md"));
-    process.chdir(root);
-    await expect(readWorkspaceContextForSummary()).resolves.toBe("");
+    await expect(readWorkspaceContextForSummary(root)).resolves.toBe("");
   } finally {
-    process.chdir(prevCwd);
     fs.rmSync(root, { recursive: true, force: true });
   }
 }

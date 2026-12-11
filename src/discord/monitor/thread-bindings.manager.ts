@@ -110,8 +110,8 @@ function toSessionBindingTargetKind(raw: string): BindingTargetKind {
   return raw === "subagent" ? "subagent" : "session";
 }
 
-function toThreadBindingTargetKind(raw: BindingTargetKind): "subagent" | "acp" {
-  return raw === "subagent" ? "subagent" : "acp";
+function toThreadBindingTargetKind(raw: BindingTargetKind): "subagent" | "session" {
+  return raw === "subagent" ? "subagent" : "session";
 }
 
 function toSessionBindingRecord(
@@ -666,6 +666,7 @@ export function getThreadBindingManager(accountId?: string): ThreadBindingManage
   return MANAGERS_BY_ACCOUNT_ID.get(normalized) ?? null;
 }
 
+// oxlint-disable-next-line no-underscore-dangle
 export const __testing = {
   resolveThreadBindingsPath,
   resolveThreadBindingThreadName,

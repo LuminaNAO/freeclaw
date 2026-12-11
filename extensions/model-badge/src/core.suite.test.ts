@@ -155,18 +155,25 @@ for (const backend of ["signal", "fakechat"] as const) {
       await e.stop();
     });
 
-    it("C2/§3.2: a model added with a new mark → generated for every live target, no repaint", async () => {
+    it("C2/§3.2 + item 5: a model added mid-run renders nothing and repaints nothing; the next startup sweep generates it for every live target", async () => {
       const { w, e } = await started();
       const renders = w.renderCalls();
       const n = w.sends().length;
       w.setModels({ prov: [...MODELS, "zeta-new"] });
       await w.settle();
-      expect(w.renderCalls() - renders).toBe(2);
+      await e.runPass("periodic");
+      await w.settle();
+      expect(w.renderCalls() - renders).toBe(0);
       expect(w.sends()).toHaveLength(n);
       await e.stop();
+      const e2 = await w.startEngine({ instanceId: "restarted" });
+      await w.settle();
+      expect(w.renderCalls() - renders).toBe(2);
+      expect(w.sends()).toHaveLength(n);
+      await e2.stop();
     });
 
-    it("C3/§3.2: a removed model → pinned target shows '?'; its assets pruned after the grace", async () => {
+    it("C3/§3.2 + item 1: a removed model → the pinned target keeps its picture (no '?' over it), reported; its applied asset is never pruned", async () => {
       const { w, e } = await started({ timing: { pruneGraceMs: 3_600_000 } });
       w.pin(A, "prov/k-model");
       await w.settle();
@@ -174,17 +181,27 @@ for (const backend of ["signal", "fakechat"] as const) {
       const n = w.sends().length;
       w.setModels({ prov: ["fable-model", "opus-a", "opus-b", "plain-new"] });
       await w.settle();
-      expect(w.sends()).toHaveLength(n + 1);
-      expect(w.letterOf(w.sends().at(-1))).toBe("?");
+      // Opted in (`publish: auto`) or not, the unknown mark never goes over a picture.
+      expect(w.sends()).toHaveLength(n);
+      expect(w.applied()[w.tk(A)]!.hash).toBe(kHash);
       expect(e.status().notices.unavailableModels["prov/k-model"]).toBeTruthy();
-      const kAssetOfB = w.assets().length;
-      await e.rebuild("young");
-      expect(w.fs.exists(`${w.paths.stateDir}/assets/${kHash}.png`)).toBe(true);
-      expect(w.assets()).toHaveLength(kAssetOfB);
+      expect(e.status().notices.withheld[w.tk(A)]).toMatchObject({
+        why: "unknown-model",
+        desired: "unknown",
+        model: "prov/k-model",
+      });
+      // An explicit repaint does not override it either.
+      expect((await e.repaint(w.tk(A))).ok).toBe(true);
+      await w.settle();
+      expect(w.sends()).toHaveLength(n);
+      // The asset the target shows is applied, so it survives every prune.
       await w.clock.advance(3_600_001);
       await e.rebuild("old");
-      expect(w.fs.exists(`${w.paths.stateDir}/assets/${kHash}.png`)).toBe(false);
-      expect(w.assets()).toHaveLength(e.status().cache.required as number);
+      expect(w.fs.exists(`${w.paths.stateDir}/assets/${kHash}.png`)).toBe(true);
+      // The model comes back: the target is published again and the notice clears.
+      w.setModels({ prov: MODELS });
+      await w.settle();
+      expect(e.status().notices.withheld[w.tk(A)]).toBeUndefined();
       await e.stop();
     });
 
@@ -200,15 +217,19 @@ for (const backend of ["signal", "fakechat"] as const) {
       await e.stop();
     });
 
-    it("C5/§3.3: target added → its base and marks generated, then painted once", async () => {
+    it("C5/§3.3 + item 5: target added → its desired asset generated, painted once; its other marks wait for the startup sweep", async () => {
       const { w, e } = await started();
       const renders = w.renderCalls();
       w.addTarget(C);
       await w.settle();
       expect(w.targetSends(C)).toHaveLength(1);
       expect(w.letterOf(w.targetSends(C)[0])).toBe("F");
-      expect(w.renderCalls() - renders).toBe(5);
+      expect(w.renderCalls() - renders).toBe(1);
       await e.stop();
+      const e2 = await w.startEngine({ instanceId: "restarted" });
+      await w.settle();
+      expect(w.renderCalls() - renders).toBe(5);
+      await e2.stop();
     });
 
     it("C5b: a target the provider lists but the store has never seen is picked up by the periodic pass", async () => {

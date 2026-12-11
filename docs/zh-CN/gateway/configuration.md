@@ -1699,44 +1699,6 @@ OpenClaw 还内置了一些别名快捷方式。默认值仅在模型已存在�
 
 MiniMax 认证：设置 `MINIMAX_API_KEY`（环境变量）或配置 `models.providers.minimax`。
 
-#### `agents.defaults.cliBackends`（CLI 回退）
-
-可选的 CLI 后端用于纯文本回退运行（无工具调用）。当 API 提供商失败时可作为备用路径。当你配置了接受文件路径的 `imageArg` 时支持图像透传。
-
-说明：
-
-- CLI 后端**以文本为主**；工具始终禁用。
-- 设置 `sessionArg` 时支持会话；会话 id 按后端持久化。
-- 对于 `claude-cli`，默认值已内置。如果 PATH 不完整（launchd/systemd），请覆盖命令路径。
-
-示例：
-
-```json5
-{
-  agents: {
-    defaults: {
-      cliBackends: {
-        "claude-cli": {
-          command: "/opt/homebrew/bin/claude",
-        },
-        "my-cli": {
-          command: "my-cli",
-          args: ["--json"],
-          output: "json",
-          modelArg: "--model",
-          sessionArg: "--session",
-          sessionMode: "existing",
-          systemPromptArg: "--system",
-          systemPromptWhen: "first",
-          imageArg: "--image",
-          imageMode: "repeat",
-        },
-      },
-    },
-  },
-}
-```
-
 ```json5
 {
   agents: {

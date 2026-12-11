@@ -849,4 +849,35 @@ describe("agent event handler", () => {
     expect(finals[0]?.message).toBeUndefined();
     harness.nowSpy?.mockRestore();
   });
+
+  it("a failed run reaches webchat as one plain line; the full error only in the log (gateway-plain-errors §1)", async () => {
+    const { plainFailureLog, PLAIN_FAILURE_TEXT } = await import("../agents/plain-failure.js");
+    const logged: string[] = [];
+    const spy = vi.spyOn(plainFailureLog, "error").mockImplementation((message: string) => {
+      logged.push(message);
+    });
+    const harness = createHarness();
+    harness.chatRunState.registry.add("run-err", {
+      sessionKey: "session-1",
+      clientRunId: "client-err",
+    });
+    registerAgentRunContext("run-err", { sessionKey: "session-1", isControlUiVisible: true });
+    const raw =
+      "ENOENT: no such file or directory, chdir '/home/someone/ws' -> '/home/someone/ws-b'. Logs: openclaw logs --follow";
+    harness.handler({
+      runId: "run-err",
+      seq: 1,
+      stream: "lifecycle",
+      ts: Date.now(),
+      data: { phase: "error", error: raw },
+    });
+    const payload = chatBroadcastCalls(harness.broadcast).at(-1)?.[1] as {
+      state?: string;
+      errorMessage?: string;
+    };
+    expect(payload?.state).toBe("error");
+    expect(payload?.errorMessage).toBe(PLAIN_FAILURE_TEXT);
+    expect(logged.some((line) => line.includes(raw) && line.includes("runId=run-err"))).toBe(true);
+    spy.mockRestore();
+  });
 });

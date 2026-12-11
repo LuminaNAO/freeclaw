@@ -15,6 +15,12 @@ export type AnnounceTarget = {
   to: string;
   accountId?: string;
   threadId?: string; // Forum topic/thread ID
+  /**
+   * Set when `to` names a group whose id was read from a session key. Keys are lowercased and
+   * some channels' group ids (Signal) are case-sensitive, so such a target must go through
+   * resolveKeyDerivedAnnounceTarget before anything is sent to it.
+   */
+  caseFoldedGroupId?: string;
 };
 
 export function resolveAnnounceTargetFromKey(sessionKey: string): AnnounceTarget | null {
@@ -67,6 +73,7 @@ export function resolveAnnounceTargetFromKey(sessionKey: string): AnnounceTarget
     channel,
     to: normalized ?? kindTarget,
     threadId,
+    ...(normalizedChannel === "signal" && kind === "group" ? { caseFoldedGroupId: id } : {}),
   };
 }
 

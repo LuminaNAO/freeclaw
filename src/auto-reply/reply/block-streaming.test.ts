@@ -6,7 +6,7 @@ import {
 } from "./block-streaming.js";
 
 describe("resolveEffectiveBlockStreamingConfig", () => {
-  it("applies ACP-style overrides while preserving chunk/coalescer bounds", () => {
+  it("applies per-call overrides while preserving chunk/coalescer bounds", () => {
     const cfg = {} as OpenClawConfig;
     const baseChunking = resolveBlockStreamingChunking(cfg, "discord");
     const resolved = resolveEffectiveBlockStreamingConfig({
@@ -24,7 +24,7 @@ describe("resolveEffectiveBlockStreamingConfig", () => {
     expect(resolved.coalescing.idleMs).toBe(25);
   });
 
-  it("reuses caller-provided chunking for shared main/subagent/ACP config resolution", () => {
+  it("reuses caller-provided chunking for shared main/subagent config resolution", () => {
     const resolved = resolveEffectiveBlockStreamingConfig({
       cfg: undefined,
       chunking: {
@@ -44,7 +44,7 @@ describe("resolveEffectiveBlockStreamingConfig", () => {
     expect(resolved.coalescing.idleMs).toBe(0);
   });
 
-  it("allows ACP maxChunkChars overrides above base defaults up to provider text limits", () => {
+  it("allows maxChunkChars overrides above base defaults up to provider text limits", () => {
     const cfg = {
       channels: {
         discord: {

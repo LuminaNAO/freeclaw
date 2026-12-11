@@ -35,6 +35,7 @@ type ResolvedAgentConfig = {
   humanDelay?: AgentEntry["humanDelay"];
   reasoningDefault?: AgentEntry["reasoningDefault"];
   silentReply?: AgentEntry["silentReply"];
+  plainErrors?: AgentEntry["plainErrors"];
   heartbeat?: AgentEntry["heartbeat"];
   identity?: AgentEntry["identity"];
   groupChat?: AgentEntry["groupChat"];
@@ -139,6 +140,7 @@ export function resolveAgentConfig(
     humanDelay: entry.humanDelay,
     reasoningDefault: entry.reasoningDefault,
     silentReply: entry.silentReply,
+    plainErrors: typeof entry.plainErrors === "boolean" ? entry.plainErrors : undefined,
     heartbeat: entry.heartbeat,
     identity: entry.identity,
     groupChat: entry.groupChat,

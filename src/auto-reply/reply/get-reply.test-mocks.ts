@@ -21,6 +21,7 @@ export function registerGetReplyCommonMocks(): void {
     resolveChannelModelOverride: vi.fn(() => undefined),
   }));
   vi.mock("../../config/config.js", () => ({
+    getRuntimeConfigSnapshot: () => null,
     loadConfig: vi.fn(() => ({})),
   }));
   vi.mock("../../runtime.js", () => ({

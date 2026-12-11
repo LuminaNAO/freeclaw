@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import { closeTrackedBrowserTabsForRun } from "../../browser/session-tab-registry.js";
+import { getRuntimeConfigSnapshot } from "../../config/config.js";
 import {
   ensureContextEnginesInitialized,
   resolveContextEngine,
@@ -31,6 +32,7 @@ import {
 } from "../context-window-guard.js";
 import { DEFAULT_CONTEXT_TOKENS, DEFAULT_MODEL, DEFAULT_PROVIDER } from "../defaults.js";
 import { FailoverError, resolveFailoverStatus } from "../failover-error.js";
+import { withLiveModelProviders } from "../live-provider-config.js";
 import {
   applyLocalNoAuthHeaderOverride,
   ensureAuthProfileStore,
@@ -293,8 +295,11 @@ function truncateSilentReplyReason(reason: string | undefined): string {
 }
 
 export async function runEmbeddedPiAgent(
-  params: RunEmbeddedPiAgentParams,
+  rawParams: RunEmbeddedPiAgentParams,
 ): Promise<EmbeddedPiRunResult> {
+  // Callers may hold a config captured before a hot reload; provider endpoints and keys come from the
+  // live runtime config so a models.providers change applies to the next turn.
+  const params = { ...rawParams, config: withLiveModelProviders(rawParams.config) };
   const sessionLane = resolveSessionLane(params.sessionKey?.trim() || params.sessionId);
   const globalLane = resolveGlobalLane(params.lane);
   const enqueueGlobal =
@@ -340,7 +345,6 @@ export async function runEmbeddedPiAgent(
         config: params.config,
         workspaceDir: resolvedWorkspace,
       });
-      const prevCwd = process.cwd();
 
       let provider = (params.provider ?? DEFAULT_PROVIDER).trim() || DEFAULT_PROVIDER;
       let modelId = (params.model ?? DEFAULT_MODEL).trim() || DEFAULT_MODEL;
@@ -350,7 +354,7 @@ export async function runEmbeddedPiAgent(
         agentId: params.agentId,
         sessionKey: params.sessionKey,
       });
-      await ensureOpenClawModelsJson(params.config, agentDir);
+      await ensureOpenClawModelsJson(getRuntimeConfigSnapshot() ?? params.config, agentDir);
 
       // Run before_model_resolve hooks early so plugins can override the
       // provider/model before resolveModel().
@@ -882,7 +886,6 @@ export async function runEmbeddedPiAgent(
       } catch (err) {
         if (err instanceof RunWatchdogAbort) {
           stopCopilotRefreshTimer();
-          process.chdir(prevCwd);
           return {
             payloads: [{ text: err.message, isError: true }],
             meta: {
@@ -959,6 +962,7 @@ export async function runEmbeddedPiAgent(
                 groupSpace: params.groupSpace,
                 spawnedBy: params.spawnedBy,
                 senderId: params.senderId,
+                senderDeviceId: params.senderDeviceId,
                 senderName: params.senderName,
                 senderUsername: params.senderUsername,
                 senderE164: params.senderE164,
@@ -1921,9 +1925,19 @@ export async function runEmbeddedPiAgent(
               agentMeta,
               aborted,
               systemPromptReport: attempt.systemPromptReport,
+              // gateway-plain-errors §1: the structured cause of a provider error, for the plain line.
+              failure:
+                lastAssistant?.stopReason === "error" && assistantFailoverReason
+                  ? {
+                      reason: assistantFailoverReason,
+                      provider: activeErrorContext.provider,
+                      model: activeErrorContext.model,
+                      status: resolveFailoverStatus(assistantFailoverReason),
+                    }
+                  : undefined,
               // Handle client tool calls (OpenResponses hosted tools)
-              // Propagate the LLM stop reason so callers (lifecycle events,
-              // ACP bridge) can distinguish end_turn from max_tokens.
+              // Propagate the LLM stop reason so callers (lifecycle events)
+              // can distinguish end_turn from max_tokens.
               stopReason: attempt.clientToolCall
                 ? "tool_calls"
                 : attempt.yieldDetected
@@ -1965,7 +1979,6 @@ export async function runEmbeddedPiAgent(
       } finally {
         await contextEngine.dispose?.();
         stopCopilotRefreshTimer();
-        process.chdir(prevCwd);
         // ARCH §2.3: the turn is over; close the browser tabs it opened (except keep: true).
         void closeTrackedBrowserTabsForRun({
           runId: params.runId,

@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildSystemPrompt } from "../../agents/cli-runner/helpers.js";
 import { buildAgentSystemPrompt } from "../../agents/system-prompt.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { resolveCommandsSystemPromptBundle } from "./commands-system-prompt.js";
@@ -67,40 +66,15 @@ describe("command system prompt bundle (narration follows delivery §2.4)", () =
   }
 });
 
-describe("CLI runner system prompt (narration follows delivery §2.4)", () => {
-  it("uses the agent default block-streaming state", async () => {
-    const workspaceDir = await makeWorkspace();
-    for (const blockStreamingDefault of [undefined, "on", "off"] as const) {
-      const prompt = buildSystemPrompt({
-        workspaceDir,
-        config: configWithDefault(blockStreamingDefault),
-        tools: [],
-        modelDisplay: "openai/gpt-5",
-      });
-      const expected = blockStreamingDefault === "off" ? "off" : "on";
-      expect(prompt, String(blockStreamingDefault)).toContain(
-        expected === "off" ? OFF_LINE : ON_LINE,
-      );
-      expect(prompt, String(blockStreamingDefault)).not.toContain(
-        expected === "off" ? ON_LINE : OFF_LINE,
-      );
-    }
-  });
-
+describe("command system prompt bundle across block-streaming modes", () => {
   it("is otherwise the same prompt in both modes", async () => {
     const workspaceDir = await makeWorkspace();
-    const on = buildSystemPrompt({
-      workspaceDir,
-      config: configWithDefault("on"),
-      tools: [],
-      modelDisplay: "openai/gpt-5",
-    });
-    const off = buildSystemPrompt({
-      workspaceDir,
-      config: configWithDefault("off"),
-      tools: [],
-      modelDisplay: "openai/gpt-5",
-    });
+    const { systemPrompt: on } = await resolveCommandsSystemPromptBundle(
+      makeCommandParams(workspaceDir, configWithDefault("on")),
+    );
+    const { systemPrompt: off } = await resolveCommandsSystemPromptBundle(
+      makeCommandParams(workspaceDir, configWithDefault("off")),
+    );
     const narrationOf = (mode: "on" | "off") => {
       const lines = buildAgentSystemPrompt({ workspaceDir, blockStreaming: mode }).split("\n");
       const start = lines.indexOf("## Tool Call Style") + 1;

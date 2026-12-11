@@ -75,6 +75,12 @@ export type SignalAccountConfig = CommonChannelMessagingConfig & {
   ignoreStories?: boolean;
   sendReadReceipts?: boolean;
   /**
+   * Link previews on outgoing messages with an http(s) URL (desktop-link §9): the gateway reads
+   * the page head (title, description, og:image) and sends the card with the message. Default:
+   * true.
+   */
+  linkPreviews?: boolean;
+  /**
    * When set, freeclaw spawns signalcli-archive-raw as a managed child
    * instead of signal-cli directly, attaching to the supervisor's tee
    * proxy via the discovery JSON it publishes. See SignalArchiveRawConfig.

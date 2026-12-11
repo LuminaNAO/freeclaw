@@ -54,6 +54,16 @@ export const SLASH_SUBCOMMANDS: Record<
   regenerate: { action: "regenerate", parse: (r) => ok({ target: r[0] }) },
   restore: { action: "restore", parse: (r) => ok({ target: r[0] }) },
   audit: { action: "audit", parse: () => ok() },
+  // Item 7: `/badge inventory [export <absolute dir>]`, read-only.
+  inventory: {
+    action: "inventory",
+    parse: (r) =>
+      r.length === 0
+        ? ok()
+        : r[0] === "export" && r[1]
+          ? ok({ exportDir: r.slice(1).join(" ") })
+          : { ok: false, text: "Usage: /badge inventory [export <absolute directory>]" },
+  },
   purge: { action: "purge", parse: (r) => ok({ confirm: r[0] === "confirm" }) },
   // ARCH §2c.14: `/badge picture yes|no [target] [purpose]`. The word after the decision
   // is a target when it is "this", "group:<id>" or a single id-like token followed by
@@ -80,6 +90,7 @@ export const SLASH_SUBCOMMANDS: Record<
 
 const USAGE =
   "Usage: /badge status [all|<target>] | repaint [this|<target>|profile] | audit | " +
+  "inventory [export <dir>] | " +
   "regenerate [this|<target>|profile] | restore [this|<target>] | purge confirm | " +
   "picture yes|no [this|<target>] [purpose] | style list | style preview <json> | " +
   "style add <json> | style remove <id…> | style reset";

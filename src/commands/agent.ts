@@ -1,9 +1,3 @@
-import fs from "node:fs/promises";
-import { SessionManager } from "@mariozechner/pi-coding-agent";
-import { getAcpSessionManager } from "../acp/control-plane/manager.js";
-import { resolveAcpAgentPolicyError, resolveAcpDispatchPolicyError } from "../acp/policy.js";
-import { toAcpRuntimeError } from "../acp/runtime/errors.js";
-import { resolveAcpSessionCwd } from "../acp/runtime/session-identifiers.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 
 const log = createSubsystemLogger("commands/agent");
@@ -17,26 +11,20 @@ import {
 } from "../agents/agent-scope.js";
 import { ensureAuthProfileStore } from "../agents/auth-profiles.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../agents/bootstrap-budget.js";
-import { runCliAgent } from "../agents/cli-runner.js";
-import { getCliSessionId, setCliSessionId } from "../agents/cli-session.js";
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../agents/defaults.js";
-import { FailoverError } from "../agents/failover-error.js";
 import { formatAgentInternalEventsForPrompt } from "../agents/internal-events.js";
 import { loadModelCatalog } from "../agents/model-catalog.js";
 import { runWithModelFallback } from "../agents/model-fallback.js";
 import {
   buildAllowedModelSet,
   buildModelAliasIndex,
-  isCliProvider,
   modelKey,
   normalizeModelRef,
-  normalizeProviderId,
   resolveConfiguredModelRef,
   resolveDefaultModelForAgent,
   resolveModelRefFromString,
   resolveThinkingDefault,
 } from "../agents/model-selection.js";
-import { prepareSessionManagerForRun } from "../agents/pi-embedded-runner/session-manager-init.js";
 import { runEmbeddedPiAgent } from "../agents/pi-embedded.js";
 import { buildWorkspaceSkillSnapshot } from "../agents/skills.js";
 import { getSkillsSnapshotVersion } from "../agents/skills/refresh.js";
@@ -49,7 +37,6 @@ import {
   runDeadlineParams,
 } from "../agents/timeout.js";
 import { ensureAgentWorkspace } from "../agents/workspace.js";
-import { normalizeReplyPayload } from "../auto-reply/reply/normalize-reply.js";
 import {
   formatThinkingLevels,
   formatXHighModelHint,
@@ -60,7 +47,6 @@ import {
   type VerboseLevel,
 } from "../auto-reply/thinking.js";
 import {
-  isSilentReplyPrefixText,
   isSilentReplyText,
   SILENT_REPLY_TOKEN,
   stripSilentTokenEdges,
@@ -70,6 +56,7 @@ import { resolveCommandSecretRefsViaGateway } from "../cli/command-secret-gatewa
 import { getAgentRuntimeCommandSecretTargetIds } from "../cli/command-secret-targets.js";
 import { type CliDeps, createDefaultDeps } from "../cli/deps.js";
 import {
+  getRuntimeConfigSnapshot,
   loadConfig,
   readConfigFileSnapshotForWrite,
   setRuntimeConfigSnapshot,
@@ -91,9 +78,8 @@ import { getRemoteSkillEligibility } from "../infra/skills-remote.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { applyVerboseOverride } from "../sessions/level-overrides.js";
-import { applyModelOverrideToSessionEntry } from "../sessions/model-overrides.js";
+import { resetDisallowedModelOverride } from "../sessions/reset-disallowed-model.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
-import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { resolveMessageChannel } from "../utils/message-channel.js";
 import { deliverAgentCommandResult } from "./agent/delivery.js";
 import { resolveAgentRunContext } from "./agent/run-context.js";
@@ -135,47 +121,6 @@ async function patchSessionEntry(params: PatchSessionEntryParams): Promise<Sessi
   return persisted;
 }
 
-/**
- * Turn an in-memory edit (`before` -> `after`) into the patch + cleared fields
- * for {@link patchSessionEntry}: only what the edit changed is written.
- */
-function diffSessionEntry(
-  before: SessionEntry | undefined,
-  after: SessionEntry,
-): Pick<PatchSessionEntryParams, "patch" | "clear"> {
-  const patch: Partial<SessionEntry> = {};
-  const clear: Array<keyof SessionEntry> = [];
-  const keys = new Set([...Object.keys(before ?? {}), ...Object.keys(after)]);
-  for (const key of keys as Set<keyof SessionEntry>) {
-    const prev = before?.[key];
-    const next = after[key];
-    if (prev === next) {
-      continue;
-    }
-    if (next === undefined) {
-      clear.push(key);
-    } else {
-      (patch as Record<string, unknown>)[key] = next;
-    }
-  }
-  return { patch, clear };
-}
-
-async function persistSessionEntryChanges(params: {
-  sessionStore: Record<string, SessionEntry>;
-  sessionKey: string;
-  storePath: string;
-  before: SessionEntry | undefined;
-  after: SessionEntry;
-}): Promise<SessionEntry> {
-  return await patchSessionEntry({
-    sessionStore: params.sessionStore,
-    sessionKey: params.sessionKey,
-    storePath: params.storePath,
-    ...diffSessionEntry(params.before, params.after),
-  });
-}
-
 function resolveFallbackRetryPrompt(params: { body: string; isFallbackRetry: boolean }): string {
   if (!params.isFallbackRetry) {
     return params.body;
@@ -195,163 +140,6 @@ function prependInternalEventContext(
     return body;
   }
   return [renderedEvents, body].filter(Boolean).join("\n\n");
-}
-
-function createAcpVisibleTextAccumulator() {
-  let pendingSilentPrefix = "";
-  let visibleText = "";
-  const startsWithWordChar = (chunk: string): boolean => /^[\p{L}\p{N}]/u.test(chunk);
-
-  const resolveNextCandidate = (base: string, chunk: string): string => {
-    if (!base) {
-      return chunk;
-    }
-    if (
-      isSilentReplyText(base, SILENT_REPLY_TOKEN) &&
-      !chunk.startsWith(base) &&
-      startsWithWordChar(chunk)
-    ) {
-      return chunk;
-    }
-    // Some ACP backends emit cumulative snapshots even on text_delta-style hooks.
-    // Accept those only when they strictly extend the buffered text.
-    if (chunk.startsWith(base) && chunk.length > base.length) {
-      return chunk;
-    }
-    return `${base}${chunk}`;
-  };
-
-  const mergeVisibleChunk = (base: string, chunk: string): { text: string; delta: string } => {
-    if (!base) {
-      return { text: chunk, delta: chunk };
-    }
-    if (chunk.startsWith(base) && chunk.length > base.length) {
-      const delta = chunk.slice(base.length);
-      return { text: chunk, delta };
-    }
-    return {
-      text: `${base}${chunk}`,
-      delta: chunk,
-    };
-  };
-
-  return {
-    consume(chunk: string): { text: string; delta: string } | null {
-      if (!chunk) {
-        return null;
-      }
-
-      if (!visibleText) {
-        const leadCandidate = resolveNextCandidate(pendingSilentPrefix, chunk);
-        const trimmedLeadCandidate = leadCandidate.trim();
-        if (
-          isSilentReplyText(trimmedLeadCandidate, SILENT_REPLY_TOKEN) ||
-          isSilentReplyPrefixText(trimmedLeadCandidate, SILENT_REPLY_TOKEN)
-        ) {
-          pendingSilentPrefix = leadCandidate;
-          return null;
-        }
-        if (pendingSilentPrefix) {
-          pendingSilentPrefix = "";
-          visibleText = leadCandidate;
-          return {
-            text: visibleText,
-            delta: leadCandidate,
-          };
-        }
-      }
-
-      const nextVisible = mergeVisibleChunk(visibleText, chunk);
-      visibleText = nextVisible.text;
-      return nextVisible.delta ? nextVisible : null;
-    },
-    finalize(): string {
-      return visibleText.trim();
-    },
-    finalizeRaw(): string {
-      return visibleText;
-    },
-  };
-}
-
-const ACP_TRANSCRIPT_USAGE = {
-  input: 0,
-  output: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-  totalTokens: 0,
-  cost: {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    total: 0,
-  },
-} as const;
-
-async function persistAcpTurnTranscript(params: {
-  body: string;
-  finalText: string;
-  sessionId: string;
-  sessionKey: string;
-  sessionEntry: SessionEntry | undefined;
-  sessionStore?: Record<string, SessionEntry>;
-  storePath?: string;
-  sessionAgentId: string;
-  threadId?: string | number;
-  sessionCwd: string;
-}): Promise<SessionEntry | undefined> {
-  const promptText = params.body;
-  const replyText = params.finalText;
-  if (!promptText && !replyText) {
-    return params.sessionEntry;
-  }
-
-  const { sessionFile, sessionEntry } = await resolveSessionTranscriptFile({
-    sessionId: params.sessionId,
-    sessionKey: params.sessionKey,
-    sessionEntry: params.sessionEntry,
-    sessionStore: params.sessionStore,
-    storePath: params.storePath,
-    agentId: params.sessionAgentId,
-    threadId: params.threadId,
-  });
-  const hadSessionFile = await fs
-    .access(sessionFile)
-    .then(() => true)
-    .catch(() => false);
-  const sessionManager = SessionManager.open(sessionFile);
-  await prepareSessionManagerForRun({
-    sessionManager,
-    sessionFile,
-    hadSessionFile,
-    sessionId: params.sessionId,
-    cwd: params.sessionCwd,
-  });
-
-  if (promptText) {
-    sessionManager.appendMessage({
-      role: "user",
-      content: promptText,
-      timestamp: Date.now(),
-    });
-  }
-
-  if (replyText) {
-    sessionManager.appendMessage({
-      role: "assistant",
-      content: [{ type: "text", text: replyText }],
-      api: "openai-responses",
-      provider: "openclaw",
-      model: "acp-runtime",
-      usage: ACP_TRANSCRIPT_USAGE,
-      stopReason: "stop",
-      timestamp: Date.now(),
-    });
-  }
-
-  emitSessionTranscriptUpdate(sessionFile);
-  return sessionEntry;
 }
 
 function runAgentAttempt(params: {
@@ -392,110 +180,6 @@ function runAgentAttempt(params: {
   );
   const bootstrapPromptWarningSignature =
     bootstrapPromptWarningSignaturesSeen[bootstrapPromptWarningSignaturesSeen.length - 1];
-  if (isCliProvider(params.providerOverride, params.cfg)) {
-    const cliSessionId = getCliSessionId(params.sessionEntry, params.providerOverride);
-    const runCliWithSession = (nextCliSessionId: string | undefined) =>
-      runCliAgent({
-        sessionId: params.sessionId,
-        sessionKey: params.sessionKey,
-        agentId: params.sessionAgentId,
-        sessionFile: params.sessionFile,
-        workspaceDir: params.workspaceDir,
-        config: params.cfg,
-        prompt: effectivePrompt,
-        provider: params.providerOverride,
-        model: params.modelOverride,
-        thinkLevel: params.resolvedThinkLevel,
-        ...runDeadlineParams(params.runDeadline),
-        abortSignal: params.opts.abortSignal,
-        runId: params.runId,
-        extraSystemPrompt: params.opts.extraSystemPrompt,
-        cliSessionId: nextCliSessionId,
-        bootstrapPromptWarningSignaturesSeen,
-        bootstrapPromptWarningSignature,
-        images: params.isFallbackRetry ? undefined : params.opts.images,
-        streamParams: params.opts.streamParams,
-      });
-    return runCliWithSession(cliSessionId).catch(async (err) => {
-      // Handle CLI session expired error
-      if (
-        err instanceof FailoverError &&
-        err.reason === "session_expired" &&
-        cliSessionId &&
-        params.sessionKey &&
-        params.sessionStore &&
-        params.storePath
-      ) {
-        log.warn(
-          `CLI session expired, clearing from session store: provider=${params.providerOverride} sessionKey=${params.sessionKey}`,
-        );
-
-        // Clear the expired session ID from the session store
-        const entry = params.sessionStore[params.sessionKey];
-        if (entry) {
-          const sessionStore = params.sessionStore;
-          const sessionKey = params.sessionKey;
-          const normalizedProvider = normalizeProviderId(params.providerOverride);
-          // ARCH §2.5: compute the CLI session id removal against the entry
-          // re-read inside the lock, then write only those fields.
-          const persisted = await updateSessionStore(params.storePath, (store) => {
-            const current = store[sessionKey] ?? entry;
-            const patch: Partial<SessionEntry> = { updatedAt: Date.now() };
-            if (current.cliSessionIds) {
-              const newCliSessionIds = { ...current.cliSessionIds };
-              delete newCliSessionIds[normalizedProvider];
-              patch.cliSessionIds = newCliSessionIds;
-            }
-            const merged = mergeSessionEntry(current, patch);
-            if (params.providerOverride === "claude-cli") {
-              delete merged.claudeCliSessionId;
-            }
-            store[sessionKey] = merged;
-            return merged;
-          });
-          sessionStore[sessionKey] = persisted;
-
-          // Update the session entry reference
-          params.sessionEntry = persisted;
-        }
-
-        // Retry with no session ID (will create a new session)
-        return runCliWithSession(undefined).then(async (result) => {
-          // Update session store with new CLI session ID if available
-          if (
-            result.meta.agentMeta?.sessionId &&
-            params.sessionKey &&
-            params.sessionStore &&
-            params.storePath
-          ) {
-            const entry = params.sessionStore[params.sessionKey];
-            if (entry) {
-              const sessionStore = params.sessionStore;
-              const sessionKey = params.sessionKey;
-              const cliSessionId = result.meta.agentMeta.sessionId;
-              // ARCH §2.5: patch the CLI session ids onto the entry re-read in the lock.
-              const persisted = await updateSessionStore(params.storePath, (store) => {
-                const current = store[sessionKey] ?? entry;
-                const cliFields: SessionEntry = {
-                  sessionId: current.sessionId,
-                  updatedAt: Date.now(),
-                  ...(current.cliSessionIds ? { cliSessionIds: current.cliSessionIds } : {}),
-                };
-                setCliSessionId(cliFields, params.providerOverride, cliSessionId);
-                const merged = mergeSessionEntry(current, cliFields);
-                store[sessionKey] = merged;
-                return merged;
-              });
-              sessionStore[sessionKey] = persisted;
-            }
-          }
-          return result;
-        });
-      }
-      throw err;
-    });
-  }
-
   const authProfileId =
     params.providerOverride === params.primaryProvider
       ? params.sessionEntry?.authProfileOverride
@@ -561,6 +245,7 @@ async function prepareAgentCommandExecution(
     throw new Error("Pass --to <E.164>, --session-id, or --agent to choose a session");
   }
 
+  const initialSnapshot = getRuntimeConfigSnapshot();
   const loadedRaw = loadConfig();
   const sourceConfig = await (async () => {
     try {
@@ -573,12 +258,17 @@ async function prepareAgentCommandExecution(
     }
     return loadedRaw;
   })();
-  const { resolvedConfig: cfg, diagnostics } = await resolveCommandSecretRefsViaGateway({
+  const { resolvedConfig, diagnostics } = await resolveCommandSecretRefsViaGateway({
     config: loadedRaw,
     commandName: "agent",
     targetIds: getAgentRuntimeCommandSecretTargetIds(),
   });
-  setRuntimeConfigSnapshot(cfg, sourceConfig);
+  // Secret resolution may overlap a hot reload. Never republish the older snapshot.
+  const active = getRuntimeConfigSnapshot();
+  const cfg = active && active !== initialSnapshot ? active : resolvedConfig;
+  if (active === initialSnapshot) {
+    setRuntimeConfigSnapshot(cfg, sourceConfig);
+  }
   const normalizedSpawned = normalizeSpawnedRunMetadata({
     spawnedBy: opts.spawnedBy,
     groupId: opts.groupId,
@@ -683,13 +373,6 @@ async function prepareAgentCommandExecution(
   });
   const workspaceDir = workspace.dir;
   const runId = opts.runId?.trim() || sessionId;
-  const acpManager = getAcpSessionManager();
-  const acpResolution = sessionKey
-    ? acpManager.resolveSession({
-        cfg,
-        sessionKey,
-      })
-    : null;
 
   return {
     body,
@@ -713,8 +396,6 @@ async function prepareAgentCommandExecution(
     workspaceDir,
     agentDir,
     runId,
-    acpManager,
-    acpResolution,
   };
 }
 
@@ -745,8 +426,6 @@ async function agentCommandInternal(
     workspaceDir,
     agentDir,
     runId,
-    acpManager,
-    acpResolution,
   } = prepared;
   let sessionEntry = prepared.sessionEntry;
 
@@ -762,147 +441,6 @@ async function agentCommandInternal(
       if (sendPolicy === "deny") {
         throw new Error("send blocked by session policy");
       }
-    }
-
-    if (acpResolution?.kind === "stale") {
-      throw acpResolution.error;
-    }
-
-    if (acpResolution?.kind === "ready" && sessionKey) {
-      const startedAt = Date.now();
-      registerAgentRunContext(runId, {
-        sessionKey,
-      });
-      emitAgentEvent({
-        runId,
-        stream: "lifecycle",
-        data: {
-          phase: "start",
-          startedAt,
-        },
-      });
-
-      const visibleTextAccumulator = createAcpVisibleTextAccumulator();
-      let stopReason: string | undefined;
-      try {
-        const dispatchPolicyError = resolveAcpDispatchPolicyError(cfg);
-        if (dispatchPolicyError) {
-          throw dispatchPolicyError;
-        }
-        const acpAgent = normalizeAgentId(
-          acpResolution.meta.agent || resolveAgentIdFromSessionKey(sessionKey),
-        );
-        const agentPolicyError = resolveAcpAgentPolicyError(cfg, acpAgent);
-        if (agentPolicyError) {
-          throw agentPolicyError;
-        }
-
-        await acpManager.runTurn({
-          cfg,
-          sessionKey,
-          text: body,
-          mode: "prompt",
-          requestId: runId,
-          signal: opts.abortSignal,
-          onEvent: (event) => {
-            if (event.type === "done") {
-              stopReason = event.stopReason;
-              return;
-            }
-            if (event.type !== "text_delta") {
-              return;
-            }
-            if (event.stream && event.stream !== "output") {
-              return;
-            }
-            if (!event.text) {
-              return;
-            }
-            const visibleUpdate = visibleTextAccumulator.consume(event.text);
-            if (!visibleUpdate) {
-              return;
-            }
-            emitAgentEvent({
-              runId,
-              stream: "assistant",
-              data: {
-                text: visibleUpdate.text,
-                delta: visibleUpdate.delta,
-              },
-            });
-          },
-        });
-      } catch (error) {
-        const acpError = toAcpRuntimeError({
-          error,
-          fallbackCode: "ACP_TURN_FAILED",
-          fallbackMessage: "ACP turn failed before completion.",
-        });
-        emitAgentEvent({
-          runId,
-          stream: "lifecycle",
-          data: {
-            phase: "error",
-            error: acpError.message,
-            endedAt: Date.now(),
-          },
-        });
-        throw acpError;
-      }
-
-      emitAgentEvent({
-        runId,
-        stream: "lifecycle",
-        data: {
-          phase: "end",
-          endedAt: Date.now(),
-        },
-      });
-
-      const finalTextRaw = visibleTextAccumulator.finalizeRaw();
-      const finalText = visibleTextAccumulator.finalize();
-      try {
-        sessionEntry = await persistAcpTurnTranscript({
-          body,
-          finalText: finalTextRaw,
-          sessionId,
-          sessionKey,
-          sessionEntry,
-          sessionStore,
-          storePath,
-          sessionAgentId,
-          threadId: opts.threadId,
-          sessionCwd: resolveAcpSessionCwd(acpResolution.meta) ?? workspaceDir,
-        });
-      } catch (error) {
-        log.warn(
-          `ACP transcript persistence failed for ${sessionKey}: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-
-      const normalizedFinalPayload = normalizeReplyPayload({
-        text: finalText,
-      });
-      const payloads = normalizedFinalPayload ? [normalizedFinalPayload] : [];
-      const result = {
-        payloads,
-        meta: {
-          durationMs: Date.now() - startedAt,
-          aborted: opts.abortSignal?.aborted === true,
-          stopReason,
-        },
-      };
-
-      return await deliverAgentCommandResult({
-        cfg,
-        deps,
-        runtime,
-        opts,
-        outboundSession,
-        sessionEntry,
-        result,
-        payloads,
-      });
     }
 
     let resolvedThinkLevel = thinkOnce ?? thinkOverride ?? persistedThinking;
@@ -953,8 +491,16 @@ async function agentCommandInternal(
       });
     }
 
+    const hasAllowlist = Object.keys(cfg.agents?.defaults?.models ?? {}).length > 0;
+    const hasStoredOverride = Boolean(
+      sessionEntry?.modelOverride || sessionEntry?.providerOverride,
+    );
+    const modelOnceRaw = opts.modelOnce?.trim();
+    const needsModelCatalog = hasAllowlist || hasStoredOverride || Boolean(modelOnceRaw);
+    let modelCatalog = needsModelCatalog ? await loadModelCatalog({ config: cfg }) : null;
+    const modelConfig = getRuntimeConfigSnapshot() ?? cfg;
     const configuredDefaultRef = resolveDefaultModelForAgent({
-      cfg,
+      cfg: modelConfig,
       agentId: sessionAgentId,
     });
     const { provider: defaultProvider, model: defaultModel } = normalizeModelRef(
@@ -963,21 +509,13 @@ async function agentCommandInternal(
     );
     let provider = defaultProvider;
     let model = defaultModel;
-    const hasAllowlist = agentCfg?.models && Object.keys(agentCfg.models).length > 0;
-    const hasStoredOverride = Boolean(
-      sessionEntry?.modelOverride || sessionEntry?.providerOverride,
-    );
-    const modelOnceRaw = opts.modelOnce?.trim();
-    const needsModelCatalog = hasAllowlist || hasStoredOverride || Boolean(modelOnceRaw);
     let allowedModelKeys = new Set<string>();
     let allowedModelCatalog: Awaited<ReturnType<typeof loadModelCatalog>> = [];
-    let modelCatalog: Awaited<ReturnType<typeof loadModelCatalog>> | null = null;
     let allowAnyModel = false;
 
-    if (needsModelCatalog) {
-      modelCatalog = await loadModelCatalog({ config: cfg });
+    if (modelCatalog) {
       const allowed = buildAllowedModelSet({
-        cfg,
+        cfg: modelConfig,
         catalog: modelCatalog,
         defaultProvider,
         defaultModel,
@@ -995,25 +533,14 @@ async function agentCommandInternal(
       if (overrideModel) {
         const normalizedOverride = normalizeModelRef(overrideProvider, overrideModel);
         const key = modelKey(normalizedOverride.provider, normalizedOverride.model);
-        if (
-          !isCliProvider(normalizedOverride.provider, cfg) &&
-          !allowAnyModel &&
-          !allowedModelKeys.has(key)
-        ) {
-          const before = { ...entry };
-          const { updated } = applyModelOverrideToSessionEntry({
+        if (!allowAnyModel && !allowedModelKeys.has(key)) {
+          await resetDisallowedModelOverride({
+            cfg: modelConfig,
+            agentId: sessionAgentId,
             entry,
-            selection: { provider: defaultProvider, model: defaultModel, isDefault: true },
+            sessionKey,
+            storePath,
           });
-          if (updated) {
-            sessionEntry = await persistSessionEntryChanges({
-              sessionStore,
-              sessionKey,
-              storePath,
-              before,
-              after: entry,
-            });
-          }
         }
       }
     }
@@ -1024,11 +551,7 @@ async function agentCommandInternal(
       const candidateProvider = storedProviderOverride || defaultProvider;
       const normalizedStored = normalizeModelRef(candidateProvider, storedModelOverride);
       const key = modelKey(normalizedStored.provider, normalizedStored.model);
-      if (
-        isCliProvider(normalizedStored.provider, cfg) ||
-        allowAnyModel ||
-        allowedModelKeys.has(key)
-      ) {
+      if (allowAnyModel || allowedModelKeys.has(key)) {
         provider = normalizedStored.provider;
         model = normalizedStored.model;
       }
@@ -1040,18 +563,12 @@ async function agentCommandInternal(
       const resolvedOnce = resolveModelRefFromString({
         raw: modelOnceRaw,
         defaultProvider,
-        aliasIndex: buildModelAliasIndex({ cfg, defaultProvider }),
+        aliasIndex: buildModelAliasIndex({ cfg: modelConfig, defaultProvider }),
       });
       const onceKey = resolvedOnce
         ? modelKey(resolvedOnce.ref.provider, resolvedOnce.ref.model)
         : undefined;
-      if (
-        resolvedOnce &&
-        onceKey &&
-        (isCliProvider(resolvedOnce.ref.provider, cfg) ||
-          allowAnyModel ||
-          allowedModelKeys.has(onceKey))
-      ) {
+      if (resolvedOnce && onceKey && (allowAnyModel || allowedModelKeys.has(onceKey))) {
         provider = resolvedOnce.ref.provider;
         model = resolvedOnce.ref.model;
         modelOnceApplied = true;

@@ -6,14 +6,16 @@ import {
   buildAllowedModelSet,
   type ModelAliasIndex,
   modelKey,
+  normalizeModelRef,
   normalizeProviderId,
+  resolveDefaultModelForAgent,
   resolveModelRefFromString,
   resolveReasoningDefault,
   resolveThinkingDefault,
 } from "../../agents/model-selection.js";
-import type { OpenClawConfig } from "../../config/config.js";
-import { type SessionEntry, updateSessionStore } from "../../config/sessions.js";
-import { applyModelOverrideToSessionEntry } from "../../sessions/model-overrides.js";
+import { getRuntimeConfigSnapshot, type OpenClawConfig } from "../../config/config.js";
+import type { SessionEntry } from "../../config/sessions.js";
+import { resetDisallowedModelOverride } from "../../sessions/reset-disallowed-model.js";
 import { resolveThreadParentSessionKey } from "../../sessions/session-key-utils.js";
 import type { ThinkLevel } from "./directives.js";
 
@@ -279,22 +281,14 @@ export async function createModelSelectionState(params: {
    *  In that case, skip session-stored overrides so the heartbeat selection wins. */
   hasResolvedHeartbeatModelOverride?: boolean;
 }): Promise<ModelSelectionState> {
-  const {
-    cfg,
-    agentCfg,
-    sessionEntry,
-    sessionStore,
-    sessionKey,
-    parentSessionKey,
-    storePath,
-    defaultProvider,
-    defaultModel,
-  } = params;
+  const { agentCfg, sessionEntry, sessionStore, sessionKey, parentSessionKey, storePath } = params;
+  const initialConfig = getRuntimeConfigSnapshot() ?? params.cfg;
+  let { defaultProvider, defaultModel } = params;
 
   let provider = params.provider;
   let model = params.model;
 
-  const hasAllowlist = agentCfg?.models && Object.keys(agentCfg.models).length > 0;
+  const hasAllowlist = Object.keys(initialConfig.agents?.defaults?.models ?? {}).length > 0;
   const initialStoredOverride = resolveStoredModelOverride({
     sessionEntry,
     sessionStore,
@@ -306,11 +300,25 @@ export async function createModelSelectionState(params: {
 
   let allowedModelKeys = new Set<string>();
   let allowedModelCatalog: ModelCatalog = [];
-  let modelCatalog: ModelCatalog | null = null;
+  let modelCatalog = needsModelCatalog ? await loadModelCatalog({ config: initialConfig }) : null;
   let resetModelOverride = false;
-
-  if (needsModelCatalog) {
-    modelCatalog = await loadModelCatalog({ config: cfg });
+  let allowAny = true;
+  const cfg = getRuntimeConfigSnapshot() ?? initialConfig;
+  if (cfg !== params.cfg) {
+    ({ provider: defaultProvider, model: defaultModel } = resolveDefaultModelForAgent({
+      cfg,
+      agentId: params.agentId,
+    }));
+    if (
+      provider === params.defaultProvider &&
+      model === params.defaultModel &&
+      !params.hasResolvedHeartbeatModelOverride
+    ) {
+      provider = defaultProvider;
+      model = defaultModel;
+    }
+  }
+  if (modelCatalog) {
     const allowed = buildAllowedModelSet({
       cfg,
       catalog: modelCatalog,
@@ -318,6 +326,7 @@ export async function createModelSelectionState(params: {
       defaultModel,
       agentId: params.agentId,
     });
+    allowAny = allowed.allowAny;
     allowedModelCatalog = allowed.allowedCatalog;
     allowedModelKeys = allowed.allowedKeys;
   }
@@ -326,21 +335,18 @@ export async function createModelSelectionState(params: {
     const overrideProvider = sessionEntry.providerOverride?.trim() || defaultProvider;
     const overrideModel = sessionEntry.modelOverride?.trim();
     if (overrideModel) {
-      const key = modelKey(overrideProvider, overrideModel);
-      if (allowedModelKeys.size > 0 && !allowedModelKeys.has(key)) {
-        const { updated } = applyModelOverrideToSessionEntry({
+      const ref = normalizeModelRef(overrideProvider, overrideModel);
+      if (!allowAny && !allowedModelKeys.has(modelKey(ref.provider, ref.model))) {
+        resetModelOverride = await resetDisallowedModelOverride({
+          cfg,
+          agentId: params.agentId,
           entry: sessionEntry,
-          selection: { provider: defaultProvider, model: defaultModel, isDefault: true },
+          sessionKey,
+          storePath,
         });
-        if (updated) {
+        if (resetModelOverride) {
           sessionStore[sessionKey] = sessionEntry;
-          if (storePath) {
-            await updateSessionStore(storePath, (store) => {
-              store[sessionKey] = sessionEntry;
-            });
-          }
         }
-        resetModelOverride = updated;
       }
     }
   }
@@ -356,11 +362,10 @@ export async function createModelSelectionState(params: {
   // the regular session/parent model override behavior.
   const skipStoredOverride = params.hasResolvedHeartbeatModelOverride === true;
   if (storedOverride?.model && !skipStoredOverride) {
-    const candidateProvider = storedOverride.provider || defaultProvider;
-    const key = modelKey(candidateProvider, storedOverride.model);
-    if (allowedModelKeys.size === 0 || allowedModelKeys.has(key)) {
-      provider = candidateProvider;
-      model = storedOverride.model;
+    const ref = normalizeModelRef(storedOverride.provider || defaultProvider, storedOverride.model);
+    if (allowAny || allowedModelKeys.has(modelKey(ref.provider, ref.model))) {
+      provider = ref.provider;
+      model = ref.model;
     }
   }
 

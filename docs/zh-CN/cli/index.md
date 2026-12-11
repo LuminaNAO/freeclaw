@@ -31,7 +31,6 @@ x-i18n:
 - [`message`](/cli/message)
 - [`agent`](/cli/agent)
 - [`agents`](/cli/agents)
-- [`acp`](/cli/acp)
 - [`status`](/cli/status)
 - [`health`](/cli/health)
 - [`sessions`](/cli/sessions)
@@ -136,7 +135,6 @@ openclaw [--dev] [--profile <name>] <command>
     list
     add
     delete
-  acp
   status
   health
   sessions
@@ -552,12 +550,6 @@ Gmail Pub/Sub 钩子设置 + 运行器。参见 [/automation/gmail-pubsub](/auto
 - `--force`
 - `--json`
 
-### `acp`
-
-运行连接 IDE 到 Gateway 网关的 ACP 桥接。
-
-完整选项和示例参见 [`acp`](/cli/acp)。
-
 ### `status`
 
 显示关联会话健康状况和最近的收件人。
@@ -670,7 +662,6 @@ Gmail Pub/Sub 钩子设置 + 运行器。参见 [/automation/gmail-pubsub](/auto
 - `--reset`（重置 dev 配置 + 凭证 + 会话 + 工作区）
 - `--force`（终止端口上的现有监听器）
 - `--verbose`
-- `--claude-cli-logs`
 - `--ws-log <auto|full|compact>`
 - `--compact`（`--ws-log compact` 的别名）
 - `--raw-stream`

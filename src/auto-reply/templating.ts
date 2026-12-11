@@ -124,6 +124,8 @@ export type MsgContext = {
   OwnerAllowFrom?: Array<string | number>;
   SenderName?: string;
   SenderId?: string;
+  /** Trusted Signal source device; never parsed from message text. */
+  SenderDeviceId?: number;
   SenderUsername?: string;
   SenderTag?: string;
   SenderE164?: string;
@@ -150,11 +152,6 @@ export type MsgContext = {
    */
   SlashCommandsDisabled?: boolean;
   CommandTargetSessionKey?: string;
-  /**
-   * Internal flag: command handling prepared trailing prompt text for ACP dispatch.
-   * Used for `/new <prompt>` and `/reset <prompt>` on ACP-bound sessions.
-   */
-  AcpDispatchTailAfterReset?: boolean;
   /** Gateway client scopes when the message originates from the gateway. */
   GatewayClientScopes?: string[];
   /** Thread identifier (Telegram topic id or Matrix thread event id). */
@@ -181,6 +178,12 @@ export type MsgContext = {
    * OriginatingChannel/OriginatingTo, rather than inheriting stale session route metadata.
    */
   ExplicitDeliverRoute?: boolean;
+  /**
+   * True for a heartbeat turn forced onto a session other than the heartbeat session:
+   * keep that session's stored route (lastChannel/lastTo/deliveryContext/origin) as is
+   * instead of recording OriginatingChannel/OriginatingTo as its new route.
+   */
+  PreserveSessionRoute?: boolean;
   /**
    * Provider-specific parent conversation id for threaded contexts.
    * For Discord threads, this is the parent channel id.

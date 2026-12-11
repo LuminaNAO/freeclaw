@@ -1,3 +1,4 @@
+import { resolveKeyDerivedAnnounceTarget } from "../agents/tools/key-derived-target.js";
 import { resolveAnnounceTargetFromKey } from "../agents/tools/sessions-send-helpers.js";
 import { normalizeChannelId } from "../channels/plugins/index.js";
 import type { CliDeps } from "../cli/deps.js";
@@ -34,7 +35,7 @@ export async function scheduleRestartSentinelWake(_params: { deps: CliDeps }) {
   const { baseSessionKey, threadId: sessionThreadId } = parseSessionThreadInfo(sessionKey);
 
   const { cfg, entry } = loadSessionEntry(sessionKey);
-  const parsedTarget = resolveAnnounceTargetFromKey(baseSessionKey ?? sessionKey);
+  let parsedTarget = resolveAnnounceTargetFromKey(baseSessionKey ?? sessionKey);
 
   // Prefer delivery context from sentinel (captured at restart) over session store
   // Handles race condition where store wasn't flushed before restart
@@ -43,6 +44,12 @@ export async function scheduleRestartSentinelWake(_params: { deps: CliDeps }) {
   if (!sessionDeliveryContext && baseSessionKey && baseSessionKey !== sessionKey) {
     const { entry: baseEntry } = loadSessionEntry(baseSessionKey);
     sessionDeliveryContext = deliveryContextFromSession(baseEntry);
+  }
+
+  // A group id read from the (lowercased) key is only a last resort: the recorded delivery
+  // target keeps the id's case. Without one, resolve it against the channel or drop it.
+  if (parsedTarget?.caseFoldedGroupId && !sentinelContext?.to && !sessionDeliveryContext?.to) {
+    parsedTarget = await resolveKeyDerivedAnnounceTarget({ cfg, target: parsedTarget });
   }
 
   const origin = mergeDeliveryContext(
@@ -81,7 +88,7 @@ export async function scheduleRestartSentinelWake(_params: { deps: CliDeps }) {
   // so we must convert here to ensure post-restart notifications land in
   // the originating Slack thread. See #17716.
   const isSlack = channel === "slack";
-  const replyToId = isSlack && threadId != null && threadId !== "" ? String(threadId) : undefined;
+  const replyToId = isSlack && threadId != null && threadId !== "" ? threadId : undefined;
   const resolvedThreadId = isSlack ? undefined : threadId;
   const outboundSession = buildOutboundSessionContext({
     cfg,

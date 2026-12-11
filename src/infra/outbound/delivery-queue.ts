@@ -50,6 +50,8 @@ export type RecoverySummary = {
   failed: number;
   skippedMaxRetries: number;
   deferredBackoff: number;
+  /** Entries left in the queue because their channel was not ready; no retry is counted. */
+  deferredNotReady: number;
 };
 
 function resolveQueueDir(stateDir?: string): string {
@@ -304,6 +306,15 @@ export type DeliverFn = (
     },
 ) => Promise<unknown>;
 
+/**
+ * Resolves true once the channel account can send (for example its daemon socket is up),
+ * false when it did not become ready within the caller's bound.
+ */
+export type WaitForChannelReadyFn = (params: {
+  channel: QueuedDelivery["channel"];
+  accountId?: string;
+}) => Promise<boolean>;
+
 export interface RecoveryLogger {
   info(msg: string): void;
   warn(msg: string): void;
@@ -321,10 +332,23 @@ export async function recoverPendingDeliveries(opts: {
   stateDir?: string;
   /** Maximum wall-clock time for recovery in ms. Remaining entries are deferred to next restart. Default: 60 000. */
   maxRecoveryMs?: number;
+  /**
+   * Wait (bounded by the callee) for an entry's channel account to be ready before replaying
+   * it, so recovery at gateway start does not race the channel. Time spent waiting does not
+   * count against maxRecoveryMs. An entry whose channel is not ready stays queued with its
+   * retry count unchanged.
+   */
+  waitForChannelReady?: WaitForChannelReadyFn;
 }): Promise<RecoverySummary> {
   const pending = await loadPendingDeliveries(opts.stateDir);
   if (pending.length === 0) {
-    return { recovered: 0, failed: 0, skippedMaxRetries: 0, deferredBackoff: 0 };
+    return {
+      recovered: 0,
+      failed: 0,
+      skippedMaxRetries: 0,
+      deferredBackoff: 0,
+      deferredNotReady: 0,
+    };
   }
 
   // Process oldest first.
@@ -332,17 +356,43 @@ export async function recoverPendingDeliveries(opts: {
 
   opts.log.info(`Found ${pending.length} pending delivery entries — starting recovery`);
 
-  const deadline = Date.now() + (opts.maxRecoveryMs ?? 60_000);
+  let deadline = Date.now() + (opts.maxRecoveryMs ?? 60_000);
 
   let recovered = 0;
   let failed = 0;
   let skippedMaxRetries = 0;
   let deferredBackoff = 0;
+  let deferredNotReady = 0;
+  // One bounded wait per channel account, shared by all of its entries.
+  const readiness = new Map<string, Promise<boolean>>();
+  const waitForReady = async (entry: QueuedDelivery): Promise<boolean> => {
+    const wait = opts.waitForChannelReady;
+    if (!wait) {
+      return true;
+    }
+    const key = `${entry.channel}\u0000${entry.accountId ?? ""}`;
+    let ready = readiness.get(key);
+    if (!ready) {
+      ready = wait({ channel: entry.channel, accountId: entry.accountId }).catch(() => false);
+      readiness.set(key, ready);
+    }
+    const started = Date.now();
+    const ok = await ready;
+    // Waiting for the channel is not recovery work; keep the time budget for deliveries.
+    deadline += Date.now() - started;
+    return ok;
+  };
 
   for (const entry of pending) {
     const now = Date.now();
     if (now >= deadline) {
-      const deferred = pending.length - recovered - failed - skippedMaxRetries - deferredBackoff;
+      const deferred =
+        pending.length -
+        recovered -
+        failed -
+        skippedMaxRetries -
+        deferredBackoff -
+        deferredNotReady;
       opts.log.warn(`Recovery time budget exceeded — ${deferred} entries deferred to next restart`);
       break;
     }
@@ -364,6 +414,14 @@ export async function recoverPendingDeliveries(opts: {
       deferredBackoff += 1;
       opts.log.info(
         `Delivery ${entry.id} not ready for retry yet — backoff ${retryEligibility.remainingBackoffMs}ms remaining`,
+      );
+      continue;
+    }
+
+    if (!(await waitForReady(entry))) {
+      deferredNotReady += 1;
+      opts.log.info(
+        `Delivery ${entry.id} deferred — ${entry.channel} not ready (retry count unchanged)`,
       );
       continue;
     }
@@ -409,9 +467,9 @@ export async function recoverPendingDeliveries(opts: {
   }
 
   opts.log.info(
-    `Delivery recovery complete: ${recovered} recovered, ${failed} failed, ${skippedMaxRetries} skipped (max retries), ${deferredBackoff} deferred (backoff)`,
+    `Delivery recovery complete: ${recovered} recovered, ${failed} failed, ${skippedMaxRetries} skipped (max retries), ${deferredBackoff} deferred (backoff), ${deferredNotReady} deferred (channel not ready)`,
   );
-  return { recovered, failed, skippedMaxRetries, deferredBackoff };
+  return { recovered, failed, skippedMaxRetries, deferredBackoff, deferredNotReady };
 }
 
 export { MAX_RETRIES };

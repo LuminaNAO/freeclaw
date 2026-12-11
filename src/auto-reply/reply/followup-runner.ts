@@ -5,12 +5,14 @@ import { lookupContextTokens } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { runWithModelFallback } from "../../agents/model-fallback.js";
 import { runEmbeddedPiAgent } from "../../agents/pi-embedded.js";
+import { toPlainFailurePayloads } from "../../agents/plain-failure.js";
 import { applySessionContextLimitToTokens } from "../../agents/session-context-limit.js";
 import { assertRunDeadline, createRunDeadline, runDeadlineParams } from "../../agents/timeout.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { TypingMode } from "../../config/types.js";
 import { logVerbose } from "../../globals.js";
 import { registerAgentRunContext } from "../../infra/agent-events.js";
+import { emitDesktopDelivery } from "../../infra/desktop-delivery-events.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { stripHeartbeatToken } from "../heartbeat.js";
@@ -73,7 +75,11 @@ export function createFollowupRunner(params: {
    * session's current dispatcher. This ensures replies go back to
    * where the message originated.
    */
-  const sendFollowupPayloads = async (payloads: ReplyPayload[], queued: FollowupRun) => {
+  const sendFollowupPayloads = async (
+    payloads: ReplyPayload[],
+    queued: FollowupRun,
+    runId?: string,
+  ) => {
     // Check if we should route to originating channel.
     const { originatingChannel, originatingTo } = queued;
     const shouldRouteToOriginating = isRoutableChannel(originatingChannel) && originatingTo;
@@ -107,6 +113,22 @@ export function createFollowupRunner(params: {
           threadId: queued.originatingThreadId,
           cfg: queued.run.config,
         });
+        // desktop-link §4 `delivered`: report the Signal timestamp of this run's reply.
+        if (
+          result.ok &&
+          runId &&
+          queued.run.sessionKey &&
+          originatingChannel === "signal" &&
+          result.messageId &&
+          /^\d+$/.test(result.messageId)
+        ) {
+          emitDesktopDelivery({
+            runId,
+            sessionKey: queued.run.sessionKey,
+            channel: "signal",
+            messageTimestamp: Number(result.messageId),
+          });
+        }
         if (!result.ok) {
           const errorMsg = result.error ?? "unknown error";
           logVerbose(`followup queue: route-reply failed: ${errorMsg}`);
@@ -190,6 +212,7 @@ export function createFollowupRunner(params: {
               groupChannel: queued.run.groupChannel,
               groupSpace: queued.run.groupSpace,
               senderId: queued.run.senderId,
+              senderDeviceId: queued.run.senderDeviceId,
               senderName: queued.run.senderName,
               senderUsername: queued.run.senderUsername,
               senderE164: queued.run.senderE164,
@@ -277,12 +300,22 @@ export function createFollowupRunner(params: {
       }
 
       // Quiet sessions ARCH §3.1: drop provider error text when `errorReplies: false`.
-      const payloadArray = await filterErrorPayloadsForQuietSession({
-        entry: (sessionKey ? sessionStore?.[sessionKey] : undefined) ?? sessionEntry,
-        sessionKey,
-        storePath,
-        payloads: runResult.payloads ?? [],
-      });
+      const payloadArray = toPlainFailurePayloads(
+        await filterErrorPayloadsForQuietSession({
+          entry: (sessionKey ? sessionStore?.[sessionKey] : undefined) ?? sessionEntry,
+          sessionKey,
+          storePath,
+          payloads: runResult.payloads ?? [],
+        }),
+        // gateway-plain-errors §1: one plain line on the channel, full error in the log.
+        {
+          runId,
+          sessionKey,
+          source: "followup run",
+          agent: { cfg: queued.run.config },
+          cause: runResult.meta?.failure,
+        },
+      );
       if (payloadArray.length === 0) {
         return;
       }
@@ -360,7 +393,7 @@ export function createFollowupRunner(params: {
         }
       }
 
-      await sendFollowupPayloads(finalPayloads, queued);
+      await sendFollowupPayloads(finalPayloads, queued, runId);
     } finally {
       // Both signals are required for the typing controller to clean up.
       // The main inbound dispatch path calls markDispatchIdle() from the
