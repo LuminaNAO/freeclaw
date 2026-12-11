@@ -299,3 +299,19 @@ full local log and hand it to the agent on request, over the link it already has
    reply reassembles byte-identical; redacting mode omits bodies and names but keeps structure and timings; startup
    summary arithmetic; a simulated crash mid-write leaves a parsable prefix; the manual export writes the same bytes
    the pull returns.
+
+## 14. Silent tokens never reach the desktop (operator, 11 Dec 2026)
+
+Found on the live desktop: control tokens appear as chat text (`NO_REPLY`, `ANNOUNCE_SKIP`, `REPLY_SKIP`,
+`HEARTBEAT_OK`). Signal never delivers them, but the desktop link streams the raw assistant text (hub `assistant`
+frames, §3) and any transcript or history it serves, so the desktop shows them.
+
+1. A run whose final text is a silent token (exact match, the same rule as `isSilentReplyText`, for every token above)
+   shows nothing on the desktop: no bubble, no streamed text left behind. Streamed deltas that turn out to be a silent
+   token are retracted when the run ends (the app gets an explicit "drop this streamed text" for that run).
+2. A substantive reply that carries a silent token at either edge has the token stripped, the same as the Signal path
+   (leading/trailing strip rules already used for outbound text).
+3. Every place the link sends assistant text obeys this: live stream, run end, transcript/history replies, reconnect
+   snapshot.
+4. Tests: each token as the whole reply (nothing shown), token at the start and at the end of a real reply (stripped),
+   a streamed reply that ends as NO_REPLY (retracted), history containing earlier silent replies (filtered).
