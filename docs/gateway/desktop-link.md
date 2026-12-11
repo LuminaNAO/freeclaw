@@ -77,6 +77,14 @@ stream: `run`, `assistant`, `tool`, `status`, `delivered` (shapes in the design,
 stream message also carries `sessionKey`, and `tool` carries `toolCallId`). `revoked` is sent
 before a revoked device is closed.
 
+`assistant` text never carries a silent control token (`NO_REPLY`, `ANNOUNCE_SKIP`, `REPLY_SKIP`,
+`HEARTBEAT_OK`; design section 14). A reply that is only a token sends no `assistant` at all, and a
+token at the start or end of a real reply is stripped by the same rules as Signal. While streaming,
+the start of a token (`NO`, `NO_RE`) is held back until the text shows what it is. When a run whose
+text was already streamed ends as a token (or with the `no_reply` tool), the gateway sends
+`assistant-retract { runId, sessionKey }` once, before that run's `run` end: drop the text streamed
+for that run. The link replays no history; a reconnect gets the state snapshot only.
+
 `status` also carries `collaboration: { on, source, since }` (see [Collaboration mode](/tools/collaboration));
 it is sent again when collaboration turns on or off. `status` carries `model` (`provider/model`) and `modelAlias`: the configured alias whose target
 equals the session's model (first match in `agents.defaults.models`), else null; show the alias
