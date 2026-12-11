@@ -138,7 +138,8 @@ describe("compaction hook wiring", () => {
     expect(emitAgentEvent).toHaveBeenCalledWith({
       runId: "r2",
       stream: "compaction",
-      data: { phase: "end", willRetry: false },
+      // desktop-link §8: a finished compaction also reports the estimated context left (contextUsed).
+      data: { phase: "end", willRetry: false, contextUsed: expect.any(Number) },
     });
   });
 
@@ -169,7 +170,8 @@ describe("compaction hook wiring", () => {
     expect(emitAgentEvent).toHaveBeenCalledWith({
       runId: "r3",
       stream: "compaction",
-      data: { phase: "end", willRetry: true },
+      // desktop-link §8: a finished compaction also reports the estimated context left (contextUsed).
+      data: { phase: "end", willRetry: true, contextUsed: expect.any(Number) },
     });
   });
 
