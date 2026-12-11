@@ -1,0 +1,526 @@
+import fs from "node:fs";
+import path from "node:path";
+import { formatCallSessionTurn, formatCallTranscriptPost, type SpeakingMark } from "./format.js";
+import { ensurePrivateDir, type CallRecorder, type StartCallRecorder } from "./recorder.js";
+import { transcribeCallTurns } from "./turns.js";
+import type {
+  CallConversation,
+  CallNotesTranscription,
+  CallSource,
+  CallSourceEvent,
+  CallSourceSink,
+} from "./types.js";
+
+/**
+ * signal-call-notes §6.1: the call notes core. It knows nothing about Signal: call sources feed
+ * it `offered / connected / participants / speaking / ended` and carry out `accept / decline /
+ * hangup`. The core owns everything else.
+ *
+ * Invariants (audited):
+ * - only allow-listed conversations are answered or joined (1:1: allowFrom peers; group:
+ *   allowGroups); everything else is declined;
+ * - one call at a time across every source; a second call is declined as busy;
+ * - the core never starts a call and never writes to an input device: it only records the
+ *   output device the source reports; a source that can send audio is refused at attach (§6.7);
+ * - who may be in a call with the agent is decided here, in one place (allowDirect/allowGroups);
+ * - ended, maxMinutes and stop always stop the recorder and end the call (hang up / leave);
+ * - audio lives in <audioRoot>/<callId>/ (dir 0700, files 0600) and is deleted after a
+ *   successful transcript unless keepAudio is set; it is kept when transcription fails.
+ */
+
+export const CALL_NOTES_DIRNAME = "call-notes";
+export const CALL_NOTES_STUCK_CHECK_MS = 5_000;
+/** Call ids name the audio directory: decimal (Signal 1:1) or a source-made token. */
+const CALL_ID_RE = /^-?[A-Za-z0-9_]{1,64}$/;
+
+export type CallNotesCoreDeps = {
+  /** Peer ids whose 1:1 calls are answered (lower-case). Empty = nobody. */
+  allowDirect: ReadonlySet<string>;
+  /** Group ids whose calls are joined. Empty = none. */
+  allowGroups: ReadonlySet<string>;
+  maxCallMs: number;
+  keepAudio: boolean;
+  /** <stateDir>/call-notes */
+  audioRoot: string;
+  userTimezone?: string;
+  /**
+   * §6.7 the audio-in stage: today it writes the call to a WAV that is transcribed at the end.
+   * The core only starts and stops it, so a stage that also delivers short chunks while the
+   * call runs (streaming speech-to-text) can replace it without touching the sources.
+   */
+  startRecorder: StartCallRecorder;
+  transcribe: (params: {
+    filePath: string;
+    conversation: CallConversation;
+  }) => Promise<CallNotesTranscription>;
+  /** Post text to the conversation (channel chunking applies). */
+  post: (conversation: CallConversation, text: string) => Promise<void>;
+  /** Hand text to the conversation's session as an inbound turn. */
+  handToSession: (conversation: CallConversation, text: string) => Promise<void>;
+  /** Optional extra gate (e.g. a channel trust gate); false = decline. */
+  isAllowed?: (conversation: CallConversation) => Promise<boolean>;
+  log: (message: string) => void;
+  error: (message: string) => void;
+  now?: () => number;
+  stuckCheckMs?: number;
+};
+
+type ActiveCall = {
+  source: CallSource;
+  callId: string;
+  conversation: CallConversation;
+  outputDevice?: string;
+  /** §6.7: kept for a later two-way mode; call notes never write to it. */
+  inputDevice?: string;
+  acceptedAt: number;
+  connectedAt?: number;
+  recorder?: CallRecorder;
+  recorderStarting?: Promise<void>;
+  filePath?: string;
+  failed: boolean;
+  maxTimer?: ReturnType<typeof setTimeout>;
+  hungUpByUs: boolean;
+  finishing?: Promise<void>;
+  /** Everyone seen in the call, in order of first appearance (id -> name). */
+  participants: Map<string, string | undefined>;
+  speaking: SpeakingMark[];
+};
+
+export type CallNotesCore = {
+  /** Register a source; returns the sink its events go to (handled in order, one at a time). */
+  attach: (source: CallSource) => CallSourceSink;
+  /** The source's event stream was (re)established: reconcile a call whose end was missed. */
+  reconcile: (source: CallSource) => void;
+  /** Channel stopping: end any call and stop the recorder (audio kept, nothing posted). */
+  stop: () => Promise<void>;
+  activeCallId: () => string | undefined;
+  /** Resolves once no event, call end or hang-up check is pending. */
+  idle: () => Promise<void>;
+};
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
+  const now = deps.now ?? Date.now;
+  const stuckCheckMs = deps.stuckCheckMs ?? CALL_NOTES_STUCK_CHECK_MS;
+  let active: ActiveCall | undefined;
+  let stopped = false;
+  const pending = new Set<Promise<unknown>>();
+
+  const track = <T>(promise: Promise<T>): Promise<T> => {
+    pending.add(promise);
+    void promise.finally(() => pending.delete(promise)).catch(() => {});
+    return promise;
+  };
+
+  const tag = (source: CallSource) => `call notes (${source.id})`;
+
+  const hangup = async (call: ActiveCall): Promise<boolean> => {
+    try {
+      await call.source.hangup(call.callId);
+      return true;
+    } catch (err) {
+      deps.error(`${tag(call.source)}: hang-up failed for call ${call.callId}: ${errorText(err)}`);
+      return false;
+    }
+  };
+
+  const isLive = async (source: CallSource, callId: string): Promise<boolean | undefined> => {
+    if (!source.isLive) {
+      return undefined;
+    }
+    try {
+      return await source.isLive(callId);
+    } catch (err) {
+      deps.error(`${tag(source)}: could not check call ${callId}: ${errorText(err)}`);
+      return undefined;
+    }
+  };
+
+  const postFailure = async (
+    source: CallSource,
+    conversation: CallConversation,
+    reason: string,
+  ) => {
+    deps.error(`${tag(source)}: ${reason}`);
+    try {
+      await deps.post(conversation, `Call notes failed: ${reason}`);
+    } catch (err) {
+      deps.error(`${tag(source)}: could not post the failure line: ${errorText(err)}`);
+    }
+  };
+
+  // §3 "Hang-up is absolute": end any call left, then log it as stuck if it is still up after
+  // the check delay.
+  const ensureCallGone = async (call: ActiveCall) => {
+    if (!call.hungUpByUs && (await isLive(call.source, call.callId)) !== false) {
+      await hangup(call);
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, stuckCheckMs));
+    if (await isLive(call.source, call.callId)) {
+      deps.error(
+        `${tag(call.source)}: call ${call.callId} is still listed ${Math.round(stuckCheckMs / 1000)}s after hang-up (stuck)`,
+      );
+    }
+  };
+
+  const callDir = (callId: string) => path.join(deps.audioRoot, callId);
+
+  const removeAudio = (call: ActiveCall) => {
+    if (!call.filePath) {
+      return;
+    }
+    try {
+      fs.rmSync(callDir(call.callId), { recursive: true, force: true });
+    } catch (err) {
+      deps.error(`${tag(call.source)}: could not delete call audio: ${errorText(err)}`);
+    }
+  };
+
+  const startRecording = async (call: ActiveCall) => {
+    if (!call.outputDevice) {
+      call.failed = true;
+      await postFailure(
+        call.source,
+        call.conversation,
+        "the call tunnel reported no output device to record",
+      );
+      call.hungUpByUs = await hangup(call);
+      return;
+    }
+    const filePath = path.join(callDir(call.callId), "call.wav");
+    try {
+      ensurePrivateDir(deps.audioRoot);
+      ensurePrivateDir(callDir(call.callId));
+      call.filePath = filePath;
+      const recorder = await deps.startRecorder({
+        outputDeviceName: call.outputDevice,
+        filePath,
+        log: deps.log,
+      });
+      call.recorder = recorder;
+      call.connectedAt = now();
+      deps.log(`${tag(call.source)}: recording call ${call.callId}`);
+      if (active !== call || call.finishing) {
+        // Ended while the recorder was starting.
+        await recorder.stop();
+      }
+    } catch (err) {
+      call.failed = true;
+      await postFailure(
+        call.source,
+        call.conversation,
+        `could not record the call (${errorText(err)})`,
+      );
+      call.hungUpByUs = await hangup(call);
+    }
+  };
+
+  const participantName = (call: ActiveCall, id: string) =>
+    call.participants.get(id)?.trim() || "Unknown";
+
+  const transcribeCall = (call: ActiveCall, filePath: string) =>
+    transcribeCallTurns({
+      filePath,
+      speaking: call.speaking,
+      transcribe: (segment) =>
+        deps.transcribe({ filePath: segment, conversation: call.conversation }),
+      speakerName: (id) => participantName(call, id),
+      log: (message) => deps.log(`${tag(call.source)}: ${message}`),
+    });
+
+  const finishCall = (call: ActiveCall, why: string): Promise<void> => {
+    if (call.finishing) {
+      return call.finishing;
+    }
+    call.finishing = track(
+      (async () => {
+        if (call.maxTimer) {
+          clearTimeout(call.maxTimer);
+          call.maxTimer = undefined;
+        }
+        const endedAt = now();
+        deps.log(`${tag(call.source)}: call ${call.callId} ended (${why})`);
+        try {
+          await call.recorderStarting;
+          if (call.recorder) {
+            await call.recorder.stop();
+          }
+          if (stopped) {
+            return;
+          }
+          // The call is ended in the background; transcription does not wait for it.
+          void track(ensureCallGone(call));
+          if (call.failed) {
+            // Accept or record failed: the line was posted; a partial file is not useful.
+            removeAudio(call);
+            return;
+          }
+          if (!call.recorder || !call.filePath || call.connectedAt === undefined) {
+            // Ended before it connected: nothing was said, nothing to post.
+            deps.log(`${tag(call.source)}: call ${call.callId} ended before it connected`);
+            removeAudio(call);
+            return;
+          }
+          const durationMs = endedAt - call.connectedAt;
+          const result = await transcribeCall(call, call.filePath);
+          const text = result.text?.trim();
+          const outcome = text ? "transcribed" : (result.outcome ?? "failed");
+          if (outcome === "failed") {
+            await postFailure(
+              call.source,
+              call.conversation,
+              `could not transcribe the call (${result.reason ?? "no transcript"})`,
+            );
+            deps.log(`${tag(call.source)}: audio kept at ${call.filePath}`);
+            return;
+          }
+          const names =
+            call.conversation.kind === "group"
+              ? [...call.participants.keys()].map((id) => participantName(call, id))
+              : undefined;
+          const post = formatCallTranscriptPost({
+            text,
+            turns: result.turns,
+            names,
+            startedAt: new Date(call.connectedAt),
+            durationMs,
+            timeZone: deps.userTimezone,
+          });
+          try {
+            await deps.post(call.conversation, post);
+          } catch (err) {
+            deps.error(`${tag(call.source)}: could not post the transcript: ${errorText(err)}`);
+          }
+          if (!deps.keepAudio) {
+            removeAudio(call);
+          }
+          // The line is free again before the agent's turn runs (it may take a while).
+          if (active === call) {
+            active = undefined;
+          }
+          try {
+            await deps.handToSession(
+              call.conversation,
+              formatCallSessionTurn(text, durationMs, {
+                label: call.source.turnLabel,
+                turns: result.turns,
+                names,
+              }),
+            );
+          } catch (err) {
+            deps.error(`${tag(call.source)}: session hand-off failed: ${errorText(err)}`);
+          }
+        } finally {
+          if (active === call) {
+            active = undefined;
+          }
+        }
+      })(),
+    );
+    return call.finishing;
+  };
+
+  const isConversationAllowed = (conversation: CallConversation): string | undefined => {
+    if (conversation.kind === "direct") {
+      const id = conversation.peer.id.toLowerCase();
+      return deps.allowDirect.has(id) ? undefined : "caller not in callNotes.allowFrom";
+    }
+    return deps.allowGroups.has(conversation.groupId) ? undefined : "group not in callNotes.groups";
+  };
+
+  const onOffered = async (
+    source: CallSource,
+    event: Extract<CallSourceEvent, { type: "offered" }>,
+  ) => {
+    const { callId, conversation } = event;
+    const decline = async (reason: "not-allowed" | "busy" | "stopping", text: string) => {
+      deps.log(`${tag(source)}: declining call ${callId}: ${text}`);
+      try {
+        await source.decline(callId, reason);
+      } catch (err) {
+        deps.error(`${tag(source)}: decline failed for call ${callId}: ${errorText(err)}`);
+      }
+    };
+    deps.log(`${tag(source)}: call ${callId} offered (${conversation.kind})`);
+    if (stopped) {
+      await decline("stopping", "channel stopping");
+      return;
+    }
+    if (event.outgoing === true) {
+      deps.log(`${tag(source)}: ignoring call ${callId}: outgoing (never answered by call notes)`);
+      return;
+    }
+    const notAllowed = isConversationAllowed(conversation);
+    if (notAllowed) {
+      await decline("not-allowed", notAllowed);
+      return;
+    }
+    if (active) {
+      // A repeated offer of the call we are on is not a second call.
+      if (!(active.source === source && active.callId === callId)) {
+        await decline(
+          "busy",
+          `busy with another call (${active.callId}${active.finishing ? ", still finishing" : ""})`,
+        );
+      } else {
+        deps.log(`${tag(source)}: ignoring repeated offer of call ${callId}: already on it`);
+      }
+      return;
+    }
+    const call: ActiveCall = {
+      source,
+      callId,
+      conversation,
+      outputDevice: event.outputDevice,
+      acceptedAt: now(),
+      failed: false,
+      hungUpByUs: false,
+      participants: new Map(),
+      speaking: [],
+    };
+    // Claim the slot before any await so a concurrent offer is busy.
+    active = call;
+    if (deps.isAllowed && !(await deps.isAllowed(conversation))) {
+      active = undefined;
+      await decline("not-allowed", "denied by the trust gate");
+      return;
+    }
+    let accepted: { outputDevice?: string; inputDevice?: string } | void;
+    try {
+      accepted = await source.accept(callId);
+    } catch (err) {
+      call.failed = true;
+      await postFailure(source, conversation, `could not answer the call (${errorText(err)})`);
+      call.hungUpByUs = await hangup(call);
+      void finishCall(call, "accept failed");
+      return;
+    }
+    if (accepted?.outputDevice?.trim()) {
+      call.outputDevice = accepted.outputDevice.trim();
+    }
+    call.inputDevice = accepted?.inputDevice?.trim() || undefined;
+    deps.log(`${tag(source)}: answered call ${callId}`);
+    call.maxTimer = setTimeout(() => {
+      if (active !== call || call.finishing) {
+        return;
+      }
+      deps.log(`${tag(source)}: call ${callId} reached maxMinutes; hanging up`);
+      void (async () => {
+        call.hungUpByUs = await hangup(call);
+        await finishCall(call, "maxMinutes");
+      })();
+    }, deps.maxCallMs);
+    call.maxTimer.unref?.();
+  };
+
+  /** `receivedAt`: when the source delivered the event (queueing must not skew the timeline). */
+  const handle = async (source: CallSource, event: CallSourceEvent, receivedAt: number) => {
+    if (!CALL_ID_RE.test(event.callId)) {
+      return;
+    }
+    if (event.type === "offered") {
+      await onOffered(source, event);
+      return;
+    }
+    const call = active;
+    if (!call || call.source !== source || call.callId !== event.callId) {
+      return;
+    }
+    switch (event.type) {
+      case "connected": {
+        if (call.failed || call.finishing) {
+          return;
+        }
+        if (event.outputDevice?.trim()) {
+          call.outputDevice = event.outputDevice.trim();
+        }
+        call.inputDevice = event.inputDevice?.trim() || call.inputDevice;
+        if (!call.recorder && !call.recorderStarting) {
+          call.recorderStarting = startRecording(call);
+          await call.recorderStarting;
+        }
+        return;
+      }
+      case "participants":
+        for (const participant of event.list) {
+          const known = call.participants.get(participant.id);
+          call.participants.set(participant.id, participant.name?.trim() || known);
+        }
+        return;
+      case "speaking":
+        if (call.connectedAt !== undefined && !call.finishing) {
+          if (!call.participants.has(event.participantId)) {
+            call.participants.set(event.participantId, undefined);
+          }
+          call.speaking.push({
+            atMs: receivedAt - call.connectedAt,
+            id: event.participantId,
+            speaking: event.speaking,
+          });
+        }
+        return;
+      case "ended":
+        // Not awaited: transcription and the agent's turn can take minutes and must not hold
+        // up later events (a new call in any source). finishCall is tracked and frees the
+        // slot itself; until then a new call is declined as busy, and that is logged.
+        void finishCall(call, event.reason ?? "ended");
+        return;
+      default:
+        return;
+    }
+  };
+
+  // Events are handled in order, one at a time, across all sources.
+  let chain: Promise<void> = Promise.resolve();
+
+  return {
+    attach: (source) => {
+      // §6.7: call notes never speak. A source that can send is refused outright.
+      if (source.capabilities?.send || !source.capabilities?.receive) {
+        throw new Error(
+          `call notes: source ${source.id} reports send capability; call notes are receive-only`,
+        );
+      }
+      return (event) => {
+        const receivedAt = now();
+        chain = chain
+          .then(() => handle(source, event, receivedAt))
+          .catch((err) => deps.error(`${tag(source)}: event failed: ${errorText(err)}`));
+        void track(chain);
+      };
+    },
+    reconcile: (source) => {
+      const call = active;
+      if (!call || call.source !== source || call.finishing) {
+        return;
+      }
+      void track(
+        (async () => {
+          if ((await isLive(source, call.callId)) === false) {
+            await finishCall(call, "not listed after reconnect");
+          }
+        })(),
+      );
+    },
+    stop: async () => {
+      stopped = true;
+      const call = active;
+      if (call && !call.finishing) {
+        call.hungUpByUs = await hangup(call);
+        await finishCall(call, "channel stopping");
+        if (call.filePath && fs.existsSync(call.filePath)) {
+          deps.log(`${tag(call.source)}: audio kept at ${call.filePath}`);
+        }
+      }
+    },
+    activeCallId: () => active?.callId,
+    idle: async () => {
+      while (pending.size > 0) {
+        await Promise.allSettled(pending);
+      }
+    },
+  };
+}

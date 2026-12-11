@@ -26,6 +26,31 @@ export type SignalArchiveRawConfig =
       portMax?: number;
     };
 
+/**
+ * Call notes (signal-call-notes design, milestone 1): the agent answers a 1:1 voice call from an
+ * allowed peer, records what the caller says, and posts the transcript to the same 1:1 chat.
+ * The agent never speaks and never starts a call. Off by default.
+ */
+export type SignalCallNotesConfig = {
+  /** Answer and transcribe 1:1 calls (default: false). */
+  enabled?: boolean;
+  /** Peers whose calls are answered: stable Signal uuids. Required when enabled; empty = nobody. */
+  allowFrom?: string[];
+  /** Hard cap on a call; the agent hangs up when it is reached (default: 60). */
+  maxMinutes?: number;
+  /** Keep the recording after a successful transcript (default: false). */
+  keepAudio?: boolean;
+  /** Absolute path of signal-call-tunnel (RingRTC >= 2.72.0). Required when enabled. */
+  tunnelBin?: string;
+  /**
+   * Group ids (signal-cli base64) whose group calls the agent joins silently. Absent or empty =
+   * no group calls.
+   */
+  groups?: string[];
+  /** Absolute path of signal-group-call-tunnel. Required when groups is non-empty. */
+  groupTunnelBin?: string;
+};
+
 export type SignalGroupConfig = {
   requireMention?: boolean;
   tools?: GroupToolPolicyConfig;
@@ -107,6 +132,8 @@ export type SignalAccountConfig = CommonChannelMessagingConfig & {
    * - "extensive": Agent can react liberally
    */
   reactionLevel?: SignalReactionLevel;
+  /** Answer 1:1 voice calls from allowed peers and post the transcript (default: off). */
+  callNotes?: SignalCallNotesConfig;
 };
 
 export type SignalConfig = {

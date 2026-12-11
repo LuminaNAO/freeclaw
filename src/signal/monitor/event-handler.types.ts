@@ -17,6 +17,27 @@ export type SignalEnvelope = {
   editMessage?: { dataMessage?: SignalDataMessage | null } | null;
   syncMessage?: unknown;
   reactionMessage?: SignalReactionMessage | null;
+  /** signal-call-notes §6.6: read-only RingRTC opaque call messages (group call media keys). */
+  callMessage?: {
+    opaqueMessage?: { opaque?: string | null; urgency?: string | null } | null;
+  } | null;
+};
+
+/** signal-call-notes §6: group call triggers and media keys, after the trust gate. */
+export type SignalCallNotesHooks = {
+  onGroupCallUpdate: (params: {
+    groupId: string;
+    groupName?: string;
+    eraId?: string;
+    starter: { uuid: string; name?: string };
+  }) => void;
+  onOpaqueCallMessage: (params: {
+    senderAci: string;
+    senderDeviceId: number;
+    opaque: string;
+    sentAt?: number;
+  }) => void;
+  noteName: (aci: string, name: string) => void;
 };
 
 export type SignalMention = {
@@ -39,6 +60,7 @@ export type SignalDataMessage = {
   } | null;
   quote?: { text?: string | null } | null;
   reaction?: SignalReactionMessage | null;
+  groupCallUpdate?: { eraId?: string | null } | null;
 };
 
 export type SignalReactionMessage = {
