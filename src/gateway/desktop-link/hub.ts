@@ -13,6 +13,7 @@ import type {
 } from "./protocol.js";
 import { redactDesktopValue } from "./redact.js";
 import { isDesktopSessionAllowed, type GroupRosterLookup } from "./scope.js";
+import { desktopReplyText } from "./silent.js";
 import { createStateFrames } from "./state-frames.js";
 
 /**
@@ -34,6 +35,10 @@ export type DesktopSubscriber = {
 type RunState = {
   sessionKey: string;
   toolStarts: Map<string, number>;
+  /** §14: the run's raw streamed answer so far (the newest `assistant` event's text). */
+  rawText?: string;
+  /** §14: the answer text last sent to devices ("" when none, or after a retract). */
+  shown: string;
 };
 
 export type DesktopLinkHubDeps = {
@@ -256,9 +261,55 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
         }
       }
     }
-    const state: RunState = { sessionKey, toolStarts: new Map() };
+    const state: RunState = { sessionKey, toolStarts: new Map(), shown: "" };
     runs.set(evt.runId, state);
     return state;
+  };
+
+  /**
+   * §14: send the run's answer as the desktop may show it. Control tokens at either edge are
+   * stripped as for Signal; a whole-reply token (or, while streaming, the start of one) is held
+   * back. `delta` is sent only when the shown text grows; a corrected text goes as `text` alone.
+   */
+  const sendAssistantText = (runId: string, run: RunState, seq: number, streaming: boolean) => {
+    if (run.rawText === undefined) {
+      return;
+    }
+    const visible = desktopReplyText(run.rawText, { streaming });
+    if (visible.kind !== "text" || visible.text === run.shown) {
+      return;
+    }
+    const delta = visible.text.startsWith(run.shown)
+      ? visible.text.slice(run.shown.length)
+      : undefined;
+    run.shown = visible.text;
+    fanOut(run.sessionKey, {
+      type: "assistant",
+      runId,
+      sessionKey: run.sessionKey,
+      seq,
+      text: redact(visible.text) as string,
+      ...(delta !== undefined ? { delta: redact(delta) as string } : {}),
+    });
+  };
+
+  /**
+   * §14 at run end: a final answer that is a control token shows nothing, so text already
+   * streamed for it is retracted; otherwise any held-back or corrected text goes out now.
+   */
+  const settleAssistantText = (runId: string, run: RunState, seq: number, endedSilent: boolean) => {
+    if (run.rawText === undefined || !hasAudience(run.sessionKey)) {
+      return;
+    }
+    // `silent` on the end: the run ended with the no_reply tool, which webchat shows as nothing too.
+    if (endedSilent || desktopReplyText(run.rawText).kind === "silent") {
+      if (run.shown) {
+        run.shown = "";
+        fanOut(run.sessionKey, { type: "assistant-retract", runId, sessionKey: run.sessionKey });
+      }
+      return;
+    }
+    sendAssistantText(runId, run, seq, false);
   };
 
   const finishRun = (runId: string) => {
@@ -323,6 +374,9 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
       if (phase === "start" || phase === "end" || phase === "error") {
         // Working state first, so the status read below already carries it.
         const changed = markWorking(evt.runId, sessionKey, phase === "start");
+        if (phase !== "start") {
+          settleAssistantText(evt.runId, run, evt.seq, data.silent === true);
+        }
         if (hasAudience(sessionKey)) {
           const status = readStatus(sessionKey);
           fanOut(sessionKey, {
@@ -352,17 +406,14 @@ export function createDesktopLinkHub(deps: DesktopLinkHubDeps) {
       sendStatus(sessionKey);
     }
     if (evt.stream === "assistant") {
-      if (typeof data.text !== "string" || !hasAudience(sessionKey)) {
+      if (typeof data.text !== "string") {
         return;
       }
-      fanOut(sessionKey, {
-        type: "assistant",
-        runId: evt.runId,
-        sessionKey,
-        seq: evt.seq,
-        text: redact(data.text) as string,
-        ...(typeof data.delta === "string" ? { delta: redact(data.delta) as string } : {}),
-      });
+      // Kept with nobody connected too: the run end decides on the whole answer (§14).
+      run.rawText = data.text;
+      if (hasAudience(sessionKey)) {
+        sendAssistantText(evt.runId, run, evt.seq, true);
+      }
       return;
     }
     if (evt.stream === "tool") {

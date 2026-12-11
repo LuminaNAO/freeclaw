@@ -39,6 +39,17 @@ export type DesktopAssistantMessage = {
   delta?: string;
 };
 
+/**
+ * docs/design/desktop-link.md §14: the run's answer turned out to be a silent control token
+ * (`NO_REPLY`, `ANNOUNCE_SKIP`, `REPLY_SKIP`, `HEARTBEAT_OK`): drop the text streamed for this
+ * run. Sent at most once per run, before its `run` end (or error).
+ */
+export type DesktopAssistantRetractMessage = {
+  type: "assistant-retract";
+  runId: string;
+  sessionKey: string;
+};
+
 export type DesktopToolMessage = {
   type: "tool";
   runId: string;
@@ -186,6 +197,7 @@ export type DesktopServerMessage =
   | { type: "error"; code: string; message: string }
   | DesktopRunMessage
   | DesktopAssistantMessage
+  | DesktopAssistantRetractMessage
   | DesktopToolMessage
   | DesktopStatusMessage
   | DesktopDeliveredMessage
