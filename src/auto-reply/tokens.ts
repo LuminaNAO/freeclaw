@@ -2,6 +2,17 @@ import { escapeRegExp } from "../utils.js";
 
 export const HEARTBEAT_TOKEN = "HEARTBEAT_OK";
 export const SILENT_REPLY_TOKEN = "NO_REPLY";
+/** Agent-to-agent: "stay silent" for the announce step (sessions_send). */
+export const ANNOUNCE_SKIP_TOKEN = "ANNOUNCE_SKIP";
+/** Agent-to-agent: "stop the ping-pong" (sessions_send). */
+export const REPLY_SKIP_TOKEN = "REPLY_SKIP";
+/** Every control token a reply may consist of instead of text; none is ever shown to a person. */
+export const SILENT_CONTROL_TOKENS = [
+  SILENT_REPLY_TOKEN,
+  ANNOUNCE_SKIP_TOKEN,
+  REPLY_SKIP_TOKEN,
+  HEARTBEAT_TOKEN,
+] as const;
 
 const silentExactRegexByToken = new Map<string, RegExp>();
 const silentTrailingRegexByToken = new Map<string, RegExp>();
