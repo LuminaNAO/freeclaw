@@ -57,6 +57,13 @@ export type SignalCallNotesOverrides = Partial<
   startRecorder?: StartCallRecorder;
   maxCallMs?: number;
   audioRoot?: string;
+  /** Where transcript files are written (default: beside the audio root). */
+  transcriptRoot?: string;
+  /** Post the transcript as a file with a short caption (operator, 12 Dec 2026). */
+  postFileToChat?: (
+    peer: CallNotesPeer,
+    file: { path: string; name: string; caption: string },
+  ) => Promise<void>;
   /** Group calls: transcriber for group recordings (default: the configured audio model). */
   transcribeGroup?: (params: {
     filePath: string;
@@ -152,6 +159,22 @@ export function startSignalCallNotes(params: {
       { baseUrl: params.baseUrl, timeoutMs: CALL_RPC_TIMEOUT_MS },
     );
 
+  // Operator (12 Dec 2026): group transcripts also go out as a file with a short caption.
+  const postFileToGroup = async (
+    groupId: string,
+    file: { path: string; name: string; caption: string },
+  ) => {
+    await sendMessageSignal(`signal:group:${groupId}`, file.caption, {
+      cfg,
+      baseUrl: params.baseUrl,
+      account: params.account,
+      accountId: params.accountId,
+      maxBytes: params.mediaMaxBytes,
+      mediaUrl: `file://${file.path}`,
+      mediaLocalRoots: [path.dirname(file.path)],
+    });
+  };
+
   const postToChat = async (peer: CallNotesPeer, text: string) => {
     for (const chunk of chunkTextWithMode(text, params.textLimit, params.chunkMode)) {
       await sendMessageSignal(`signal:${peer.uuid}`, chunk, {
@@ -162,6 +185,22 @@ export function startSignalCallNotes(params: {
         maxBytes: params.mediaMaxBytes,
       });
     }
+  };
+
+  // Operator (12 Dec 2026): the transcript goes out as a file, not as a raw chat dump.
+  const postFileToChat = async (
+    peer: CallNotesPeer,
+    file: { path: string; name: string; caption: string },
+  ) => {
+    await sendMessageSignal(`signal:${peer.uuid}`, file.caption, {
+      cfg,
+      baseUrl: params.baseUrl,
+      account: params.account,
+      accountId: params.accountId,
+      maxBytes: params.mediaMaxBytes,
+      mediaUrl: `file://${file.path}`,
+      mediaLocalRoots: [path.dirname(file.path)],
+    });
   };
 
   const transcribe: SignalCallNotesDeps["transcribe"] = async ({ filePath, peer }) => {
@@ -215,9 +254,13 @@ export function startSignalCallNotes(params: {
     });
   };
 
+  const transcriptRoot =
+    overrides?.transcriptRoot ?? path.join(audioRoot, "..", "call-transcripts");
   const direct = {
     transcribe: overrides?.transcribe ?? transcribe,
     postToChat: overrides?.postToChat ?? postToChat,
+    postFileToChat: overrides?.postFileToChat ?? postFileToChat,
+    transcriptRoot,
     handToSession:
       overrides?.handToSession ??
       (async (peer: CallNotesPeer, text: string) => {
@@ -276,6 +319,11 @@ export function startSignalCallNotes(params: {
       conversation.kind === "group"
         ? await postToGroup(conversation.groupId, text)
         : await direct.postToChat(requirePeer(conversation), text),
+    postFile: async (conversation, file) =>
+      conversation.kind === "group"
+        ? await postFileToGroup(conversation.groupId, file)
+        : await direct.postFileToChat(requirePeer(conversation), file),
+    transcriptRoot,
     handToSession: async (conversation, text) =>
       conversation.kind === "group"
         ? await group.handToSession(conversation, text)

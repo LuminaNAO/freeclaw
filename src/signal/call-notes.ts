@@ -42,6 +42,13 @@ export type SignalCallNotesDeps = {
   }) => Promise<CallNotesTranscription>;
   /** Post text to the peer's 1:1 chat (channel chunking applies). */
   postToChat: (peer: CallNotesPeer, text: string) => Promise<void>;
+  /** Post the transcript as a file with a short caption (operator, 12 Dec 2026). */
+  postFileToChat?: (
+    peer: CallNotesPeer,
+    file: { path: string; name: string; caption: string },
+  ) => Promise<void>;
+  /** Where transcript files are written (private, agent state dir). */
+  transcriptRoot?: string;
   /** Hand text to the peer's 1:1 session as an inbound turn. */
   handToSession: (peer: CallNotesPeer, text: string) => Promise<void>;
   /** Optional extra gate (the Signal trust gate); false = reject. */
@@ -104,6 +111,13 @@ export function createSignalCallNotes(deps: SignalCallNotesDeps): SignalCallNote
     transcribe: async ({ filePath, conversation }) =>
       await deps.transcribe({ filePath, peer: requirePeer(conversation) }),
     post: async (conversation, text) => await deps.postToChat(requirePeer(conversation), text),
+    ...(deps.postFileToChat
+      ? {
+          postFile: async (conversation, file) =>
+            await deps.postFileToChat!(requirePeer(conversation), file),
+        }
+      : {}),
+    transcriptRoot: deps.transcriptRoot,
     handToSession: async (conversation, text) =>
       await deps.handToSession(requirePeer(conversation), text),
     ...(deps.isPeerTrusted

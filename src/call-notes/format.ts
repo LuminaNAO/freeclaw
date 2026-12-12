@@ -11,9 +11,30 @@ export function formatCallDuration(ms: number): string {
 export type CallTranscriptTurn = { speaker: string; text: string };
 
 /**
- * The chat post. 1:1: `Call transcript (<date> <time>, <m:ss>):\n<text>`. Group (names given):
- * `Call transcript (<date> <time>, <m:ss>, <names>):` then either speaker turns
- * (`<name>: <text>` per line) or one block. No speech: `Call transcript: no speech detected (...)`.
+ * The transcript file. Operator (12 Dec 2026): the raw transcript is not pasted into the chat; it goes
+ * out as a file and the chat gets only a short summary. 1:1 and group alike carry the same header and
+ * the speaker turns, so the file is the record and the message is the digest.
+ */
+export function formatCallTranscriptDocument(params: {
+  text: string | undefined;
+  turns?: readonly CallTranscriptTurn[];
+  names?: readonly string[];
+  startedAt: Date;
+  durationMs: number;
+  timeZone?: string;
+}): string {
+  const duration = formatCallDuration(params.durationMs);
+  const names = params.names?.length ? `, ${params.names.join(", ")}` : "";
+  const body = formatCallTranscriptBody(params.text, params.turns) || "no speech detected";
+  const when =
+    formatZonedTimestamp(params.startedAt, { timeZone: params.timeZone }) ??
+    params.startedAt.toISOString();
+  return `Call transcript (${when}, ${duration}${names})\n\n${body}\n`;
+}
+
+/**
+ * The chat post. Operator (12 Dec 2026): a short header line only - the transcript itself is a file
+ * (`formatCallTranscriptDocument`). Kept as the fallback when no file could be written.
  */
 export function formatCallTranscriptPost(params: {
   text: string | undefined;
@@ -32,9 +53,17 @@ export function formatCallTranscriptPost(params: {
   const when =
     formatZonedTimestamp(params.startedAt, { timeZone: params.timeZone }) ??
     params.startedAt.toISOString();
-  return `Call transcript (${when}, ${duration}${names}):\n${body}`;
+  return `Call transcript (${when}, ${duration}${names})`;
 }
 
+/** The short chat line that accompanies the transcript file. */
+export function formatCallNotesNotice(params: {
+  durationMs: number;
+  names?: readonly string[];
+}): string {
+  const names = params.names?.length ? `, ${params.names.join(", ")}` : "";
+  return `Call notes (${formatCallDuration(params.durationMs)}${names}): transcript attached.`;
+}
 export function formatCallTranscriptBody(
   text: string | undefined,
   turns?: readonly CallTranscriptTurn[],

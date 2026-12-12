@@ -1,6 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import { formatCallSessionTurn, formatCallTranscriptPost, type SpeakingMark } from "./format.js";
+import {
+  formatCallNotesNotice,
+  formatCallSessionTurn,
+  formatCallTranscriptDocument,
+  formatCallTranscriptPost,
+  type SpeakingMark,
+} from "./format.js";
 import { ensurePrivateDir, type CallRecorder, type StartCallRecorder } from "./recorder.js";
 import { transcribeCallTurns } from "./turns.js";
 import type {
@@ -55,6 +61,16 @@ export type CallNotesCoreDeps = {
   }) => Promise<CallNotesTranscription>;
   /** Post text to the conversation (channel chunking applies). */
   post: (conversation: CallConversation, text: string) => Promise<void>;
+  /**
+   * Post a text file as an attachment with a short caption (operator, 12 Dec 2026: the transcript goes
+   * out as a file, never as a raw chat dump). Absent = fall back to the header line only.
+   */
+  postFile?: (
+    conversation: CallConversation,
+    file: { path: string; name: string; caption: string },
+  ) => Promise<void>;
+  /** Directory the transcript files are written to (private, under the agent state dir). */
+  transcriptRoot?: string;
   /** Hand text to the conversation's session as an inbound turn. */
   handToSession: (conversation: CallConversation, text: string) => Promise<void>;
   /** Optional extra gate (e.g. a channel trust gate); false = decline. */
@@ -163,6 +179,44 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
       deps.error(
         `${tag(call.source)}: call ${call.callId} is still listed ${Math.round(stuckCheckMs / 1000)}s after hang-up (stuck)`,
       );
+    }
+  };
+
+  /**
+   * Write the transcript file and post it with a one-line caption (operator, 12 Dec 2026). Returns false
+   * when no file could be written or posted, so the caller can fall back to the header line.
+   */
+  const postTranscriptFile = async (
+    call: ActiveCall,
+    params: { document: string; names: string[] | undefined; durationMs: number },
+  ): Promise<boolean> => {
+    const root = deps.transcriptRoot;
+    const postFile = deps.postFile;
+    if (!root || !postFile) {
+      return false;
+    }
+    ensurePrivateDir(root);
+    const stamp = new Date(call.connectedAt ?? now())
+      .toISOString()
+      .replace(/[:.]/g, "-")
+      .replace("T", "_")
+      .slice(0, 19);
+    const name = `call-transcript-${stamp}.txt`;
+    const filePath = path.join(root, name);
+    fs.writeFileSync(filePath, params.document, { encoding: "utf8", mode: 0o600 });
+    try {
+      await postFile(call.conversation, {
+        path: filePath,
+        name,
+        caption: formatCallNotesNotice({ durationMs: params.durationMs, names: params.names }),
+      });
+      return true;
+    } finally {
+      try {
+        fs.rmSync(filePath, { force: true });
+      } catch (err) {
+        deps.error(`${tag(call.source)}: could not remove the transcript file: ${errorText(err)}`);
+      }
     }
   };
 
@@ -281,6 +335,8 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
             call.conversation.kind === "group"
               ? [...call.participants.keys()].map((id) => participantName(call, id))
               : undefined;
+          // Operator (12 Dec 2026): the transcript is a file, and the chat gets one short line. A raw
+          // transcript dump straight into the chat is what he called out; keep that only as the fallback.
           const post = formatCallTranscriptPost({
             text,
             turns: result.turns,
@@ -289,10 +345,33 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
             durationMs,
             timeZone: deps.userTimezone,
           });
-          try {
-            await deps.post(call.conversation, post);
-          } catch (err) {
-            deps.error(`${tag(call.source)}: could not post the transcript: ${errorText(err)}`);
+          let postedFile = false;
+          if (deps.postFile && deps.transcriptRoot) {
+            try {
+              postedFile = await postTranscriptFile(call, {
+                document: formatCallTranscriptDocument({
+                  text,
+                  turns: result.turns,
+                  names,
+                  startedAt: new Date(call.connectedAt),
+                  durationMs,
+                  timeZone: deps.userTimezone,
+                }),
+                names,
+                durationMs,
+              });
+            } catch (err) {
+              deps.error(
+                `${tag(call.source)}: could not post the transcript file: ${errorText(err)}`,
+              );
+            }
+          }
+          if (!postedFile) {
+            try {
+              await deps.post(call.conversation, post);
+            } catch (err) {
+              deps.error(`${tag(call.source)}: could not post the transcript: ${errorText(err)}`);
+            }
           }
           if (!deps.keepAudio) {
             removeAudio(call);

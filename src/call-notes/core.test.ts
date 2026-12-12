@@ -109,6 +109,7 @@ const group = (groupId = GROUP): CallConversation => ({
 
 function setup(overrides: Partial<CallNotesCoreDeps> & { recorderSeconds?: number } = {}) {
   const posts: Array<{ to: CallConversation; text: string }> = [];
+  const files: Array<{ to: CallConversation; name: string; caption: string; body: string }> = [];
   const turns: Array<{ to: CallConversation; text: string }> = [];
   const errors: string[] = [];
   const recorder = fakeRecorder(overrides.recorderSeconds);
@@ -131,6 +132,15 @@ function setup(overrides: Partial<CallNotesCoreDeps> & { recorderSeconds?: numbe
     post: async (to, text) => {
       posts.push({ to, text });
     },
+    postFile: async (to, file) => {
+      files.push({
+        to,
+        name: file.name,
+        caption: file.caption,
+        body: fs.readFileSync(file.path, "utf8"),
+      });
+    },
+    transcriptRoot: path.join(root, "call-transcripts"),
     handToSession: async (to, text) => {
       turns.push({ to, text });
     },
@@ -143,6 +153,7 @@ function setup(overrides: Partial<CallNotesCoreDeps> & { recorderSeconds?: numbe
   return {
     core,
     posts,
+    files,
     postTexts: () => posts.map((p) => p.text),
     turns,
     turnTexts: () => turns.map((t) => t.text),
@@ -179,12 +190,11 @@ describe("call notes core: milestone 1 behaviour through a fake source", () => {
     expect(s.kinds()).toEqual(["accept"]);
     expect(t.recorder.running()).toBe(0);
     expect(t.transcribe).toHaveBeenCalledWith({ filePath: wav, conversation: direct() });
-    expect(t.posts).toEqual([
-      {
-        to: direct(),
-        text: "Call transcript (2023-11-14 22:13 UTC, 1:23):\nplease move the budget meeting to thursday",
-      },
-    ]);
+    expect(t.files).toHaveLength(1);
+    expect(t.files[0]?.to).toEqual(direct());
+    expect(t.files[0]?.caption).toBe("Call notes (1:23): transcript attached.");
+    expect(t.files[0]?.body).toContain("please move the budget meeting to thursday");
+    expect(t.posts).toEqual([]);
     expect(t.turns).toEqual([
       {
         to: direct(),
@@ -204,7 +214,7 @@ describe("call notes core: milestone 1 behaviour through a fake source", () => {
     sink({ type: "ended", callId: "5" });
     await t.core.idle();
     expect(fs.existsSync(t.recorder.started[0]?.filePath ?? "")).toBe(true);
-    expect(t.posts).toHaveLength(1);
+    expect(t.files).toHaveLength(1);
   });
 
   it("peer not allowed (or without an id): declined, never accepted, nothing recorded", async () => {
@@ -261,7 +271,7 @@ describe("call notes core: milestone 1 behaviour through a fake source", () => {
     sink({ type: "ended", callId: "2" });
     sink({ type: "ended", callId: "1" });
     await t.core.idle();
-    expect(t.posts).toHaveLength(1);
+    expect(t.files).toHaveLength(1);
   });
 
   it("maxMinutes: hang up, recorder stopped, transcript still posted once", async () => {
@@ -280,12 +290,10 @@ describe("call notes core: milestone 1 behaviour through a fake source", () => {
       await t.core.idle();
       expect(s.kinds()).toEqual(["accept", "hangup"]);
       expect(t.recorder.running()).toBe(0);
-      expect(t.postTexts()).toEqual([
-        "Call transcript (2023-11-14 22:13 UTC, 1:00):\nplease move the budget meeting to thursday",
-      ]);
+      expect(t.files[0]?.caption).toBe("Call notes (1:00): transcript attached.");
       sink({ type: "ended", callId: "11", reason: "local_hangup" });
       await t.core.idle();
-      expect(t.posts).toHaveLength(1);
+      expect(t.files).toHaveLength(1);
       expect(t.turns).toHaveLength(1);
     } finally {
       vi.useRealTimers();
@@ -301,7 +309,8 @@ describe("call notes core: milestone 1 behaviour through a fake source", () => {
     t.advance(4_000);
     sink({ type: "ended", callId: "12" });
     await t.core.idle();
-    expect(t.postTexts()).toEqual(["Call transcript: no speech detected (0:04)"]);
+    expect(t.files[0]?.caption).toBe("Call notes (0:04): transcript attached.");
+    expect(t.files[0]?.body).toContain("no speech detected");
     expect(t.turnTexts()).toEqual(["[Signal voice call, 0:04] no speech detected"]);
     expect(fs.existsSync(t.recorder.started[0]?.filePath ?? "")).toBe(false);
   });
@@ -357,7 +366,7 @@ describe("call notes core: milestone 1 behaviour through a fake source", () => {
     expect(s.kinds()).toContain("hangup");
     sink({ type: "ended", callId: "16" });
     await t.core.idle();
-    expect(t.posts).toHaveLength(1);
+    expect(t.files).toHaveLength(0);
   });
 
   it("a call that ends before connecting posts nothing and frees the line", async () => {
@@ -392,7 +401,7 @@ describe("call notes core: milestone 1 behaviour through a fake source", () => {
     t.core.reconcile(s.source);
     await t.core.idle();
     expect(t.recorder.running()).toBe(0);
-    expect(t.posts).toHaveLength(1);
+    expect(t.files).toHaveLength(1);
   });
 
   it("stop() hangs up, stops the recorder, posts nothing, keeps the audio, declines later offers", async () => {
@@ -485,7 +494,7 @@ describe("call notes core: receive-only (§6.7)", () => {
     await t.core.idle();
     expect(t.recorder.started.map((r) => r.outputDeviceName)).toEqual([OUT]);
     expect(JSON.stringify(t.recorder.started)).not.toContain("signal_input");
-    expect(t.posts).toHaveLength(1);
+    expect(t.files).toHaveLength(1);
   });
 });
 
@@ -513,12 +522,10 @@ describe("call notes core: group calls", () => {
       { action: "decline", callId: "g2", reason: "not-allowed" },
       { action: "accept", callId: "g1" },
     ]);
-    expect(t.posts).toEqual([
-      {
-        to: group(),
-        text: "Call transcript (2023-11-14 22:13 UTC, 1:05, Alice, Bob):\nplease move the budget meeting to thursday",
-      },
-    ]);
+    expect(t.files).toHaveLength(1);
+    expect(t.files[0]?.to).toEqual(group());
+    expect(t.files[0]?.caption).toBe("Call notes (1:05, Alice, Bob): transcript attached.");
+    expect(t.files[0]?.body).toContain("please move the budget meeting");
     expect(t.turnTexts()).toEqual([
       "[Signal group call, 1:05, Alice, Bob] please move the budget meeting to thursday",
     ]);
@@ -571,9 +578,8 @@ describe("call notes core: group calls", () => {
       { file: "turn-1.wav", seconds: 3 },
       { file: "turn-2.wav", seconds: 3 },
     ]);
-    expect(t.postTexts()).toEqual([
-      "Call transcript (2023-11-14 22:13 UTC, 0:09, Alice, Bob):\nAlice: hello everyone\nBob: hi alice\nAlice: let us start",
-    ]);
+    expect(t.files[0]?.caption).toBe("Call notes (0:09, Alice, Bob): transcript attached.");
+    expect(t.files[0]?.body).toContain("Alice: hello everyone");
     expect(t.turnTexts()).toEqual([
       "[Signal group call, 0:09, Alice, Bob] Alice: hello everyone\nBob: hi alice\nAlice: let us start",
     ]);
@@ -591,9 +597,8 @@ describe("call notes core: group calls", () => {
     sink({ type: "ended", callId: "g1" });
     await t.core.idle();
     expect(t.transcribe).toHaveBeenCalledTimes(1);
-    expect(t.postTexts()[0]).toBe(
-      "Call transcript (2023-11-14 22:13 UTC, 0:00, Alice, Unknown):\nplease move the budget meeting to thursday",
-    );
+    expect(t.files[0]?.caption).toBe("Call notes (0:00, Alice, Unknown): transcript attached.");
+    expect(t.files[0]?.body).toContain("please move the budget meeting to thursday");
   });
 
   it("one call at a time across sources; maxMinutes applies to group calls", async () => {
@@ -618,7 +623,7 @@ describe("call notes core: group calls", () => {
       await vi.runAllTimersAsync();
       await t.core.idle();
       expect(g.kinds()).toEqual(["accept", "hangup"]);
-      expect(t.posts).toHaveLength(1);
+      expect(t.files).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }

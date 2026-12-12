@@ -108,6 +108,7 @@ describe.skipIf(Boolean(skipReason))("signal call notes real audio", () => {
     const speech = path.join(root, "speech.wav");
     execFileSync("espeak-ng", ["-s", "150", "-w", speech, SENTENCE]);
     const posts: string[] = [];
+    const files: Array<{ caption: string; body: string }> = [];
     const turns: string[] = [];
     const errors: string[] = [];
     const rpcMethods: string[] = [];
@@ -152,6 +153,10 @@ describe.skipIf(Boolean(skipReason))("signal call notes real audio", () => {
       postToChat: async (_peer, text) => {
         posts.push(text);
       },
+      postFileToChat: async (_peer, file) => {
+        files.push({ caption: file.caption, body: fs.readFileSync(file.path, "utf8") });
+      },
+      transcriptRoot: path.join(root, "call-transcripts"),
       handToSession: async (_peer, text) => {
         turns.push(text);
       },
@@ -185,10 +190,10 @@ describe.skipIf(Boolean(skipReason))("signal call notes real audio", () => {
 
     expect(errors).toEqual([]);
     expect(rpcMethods).toEqual(["acceptCall", "listCalls", "listCalls"]);
-    expect(posts).toHaveLength(1);
-    const post = posts[0] ?? "";
-    expect(post).toMatch(/^Call transcript \([^)]*, 0:0\d\):\n/);
-    const heard = post.toLowerCase();
+    expect(posts).toHaveLength(0);
+    expect(files).toHaveLength(1);
+    expect(files[0]?.caption).toMatch(/^Call notes \(0:0\d\): transcript attached\.$/);
+    const heard = (files[0]?.body ?? "").toLowerCase();
     for (const word of KEY_WORDS) {
       expect(heard).toContain(word);
     }

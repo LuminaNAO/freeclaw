@@ -326,11 +326,15 @@ describe("signal call notes over a fake signal-cli socket daemon", () => {
       ]);
       // Transcriber ran on the WAV in the state dir.
       expect(fs.readFileSync(h.files.stt, "utf8").trim()).toBe(callWav(h));
-      const [post, reply] = h.sends();
+      const [post, reply] = h.sends() as Array<{
+        recipient?: string[];
+        message?: string;
+        attachments?: string[];
+      }>;
       expect(post?.recipient).toEqual([PEER]);
-      expect(post?.message).toMatch(
-        /^Call transcript \(\d{4}-\d{2}-\d{2} \d{2}:\d{2}[^,]*, 0:0\d\):\nplease move the budget meeting to thursday$/,
-      );
+      // Operator 12 Dec 2026: the transcript is a file with a one-line caption, not a chat dump.
+      expect(post?.message).toMatch(/^Call notes \(0:0\d\): transcript attached\.$/);
+      expect(post?.attachments?.[0]).toMatch(/call-transcript-.*\.txt$/);
       // The session turn: same inbound path, the transcript as the body.
       const ctx = replyMock.mock.calls[0]?.[0] as Record<string, unknown>;
       expect(ctx.BodyForAgent).toMatch(
@@ -389,7 +393,7 @@ describe("signal call notes over a fake signal-cli socket daemon", () => {
       expect(raw.filter((l) => l.includes('"acceptCall"'))).toHaveLength(1);
       expect(raw.find((l) => l.includes('"rejectCall"'))).toContain('"callId":88');
       expect(h.recorderRuns()).toHaveLength(1);
-      expect(h.sends()[0]?.message).toMatch(/^Call transcript \(/);
+      expect(h.sends()[0]?.message).toMatch(/^Call notes \(/);
     } finally {
       await h.stop();
     }
@@ -401,9 +405,7 @@ describe("signal call notes over a fake signal-cli socket daemon", () => {
       await waitFor(() => h.sends().length >= 1);
       expect(h.rawRpc().find((l) => l.includes('"hangupCall"'))).toContain(`"callId":${CALL_ID}`);
       expect(h.recorderStops()).toBe(1);
-      expect(h.sends()[0]?.message).toMatch(
-        /^Call transcript \([^)]*\):\nplease move the budget meeting to thursday$/,
-      );
+      expect(h.sends()[0]?.message).toMatch(/^Call notes \([^)]*\): transcript attached\.$/);
       await waitFor(() => replyMock.mock.calls.length > 0);
       expect(h.runtime.error).not.toHaveBeenCalledWith(expect.stringContaining("stuck"));
     } finally {
@@ -415,7 +417,7 @@ describe("signal call notes over a fake signal-cli socket daemon", () => {
     const h = await startHarness({ scenario: "empty", sttMode: "empty" });
     try {
       await waitFor(() => h.sends().length >= 1);
-      expect(h.sends()[0]?.message).toMatch(/^Call transcript: no speech detected \(0:0\d\)$/);
+      expect(h.sends()[0]?.message).toMatch(/^Call notes \(0:0\d\): transcript attached\.$/);
       await waitFor(() => !fs.existsSync(path.join(h.audioRoot, CALL_ID)));
     } finally {
       await h.stop();

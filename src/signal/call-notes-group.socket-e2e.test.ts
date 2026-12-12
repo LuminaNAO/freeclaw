@@ -346,7 +346,15 @@ async function startHarness(params: {
   const sends = () =>
     rpc()
       .filter((e) => e.method === "send")
-      .map((e) => e.params as { message?: string; recipient?: string[]; groupId?: string });
+      .map(
+        (e) =>
+          e.params as {
+            message?: string;
+            recipient?: string[];
+            groupId?: string;
+            attachments?: string[];
+          },
+      );
   const tunnelLog = () =>
     lines(files.tunnel).map(
       (l) => JSON.parse(l) as { argv?: string[]; stdin?: Record<string, unknown> },
@@ -428,8 +436,9 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
       expect(post?.groupId).toBe(GROUP);
       expect(post?.recipient).toBeUndefined();
       expect(post?.message).toMatch(
-        /^Call transcript \(\d{4}-\d{2}-\d{2} \d{2}:\d{2}[^,]*, 0:0\d, Alice Archer, Bob B\):\nAlice Archer: let us move the launch to friday\nBob B: friday works for me$/,
+        /^Call notes \(0:0\d, Alice Archer, Bob B\): transcript attached\.$/,
       );
+      expect(post?.attachments?.[0]).toMatch(/call-transcript-.*\.txt$/);
       // The session turn: the group's session, attributed to the member who started the call.
       const ctx = replyMock.mock.calls[0]?.[0] as Record<string, unknown>;
       expect(ctx.ChatType).toBe("group");
@@ -515,7 +524,7 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
       await waitFor(() => h.sends().length >= 1);
       expect(h.tunnelStdin().filter((m) => m.type === "leave")).toHaveLength(1);
       expect(h.sends()[0]?.groupId).toBe(GROUP);
-      expect(h.sends()[0]?.message).toMatch(/^Call transcript \([^)]*Alice Archer, Bob B\):\n/);
+      expect(h.sends()[0]?.message).toMatch(/^Call notes \([^)]*Alice Archer, Bob B\): transcript/);
       // The update for the same call after we left does not rejoin it.
       expect(h.rpc().filter((e) => e.method === "getGroupCallAuth")).toHaveLength(1);
     } finally {
@@ -528,7 +537,7 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
     try {
       await waitFor(() => h.sends().length >= 1);
       expect(h.sends()[0]?.message).toMatch(
-        /^Call transcript \([^)]*, Alice Archer, Bob B\):\nthe whole call in one block$/,
+        /^Call notes \([^)]*, Alice Archer, Bob B\): transcript attached\.$/,
       );
     } finally {
       await h.stop();
@@ -546,7 +555,7 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
       expect(h.methods().filter((m) => m === "subscribeReceive").length).toBeGreaterThanOrEqual(2);
       expect(h.tunnelLog().filter((e) => e.argv)).toHaveLength(2);
       expect(h.sends()[0]?.groupId).toBe(GROUP);
-      expect(h.sends()[0]?.message).toMatch(/^Call transcript \(/);
+      expect(h.sends()[0]?.message).toMatch(/^Call notes \(/);
       const logs = h.logLines();
       expect(logs.some((l) => /tunnel exited \(SIGSEGV\)/.test(l))).toBe(true);
       expect(

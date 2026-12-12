@@ -58,6 +58,7 @@ function fakeRecorder() {
 function setup(overrides: Partial<SignalCallNotesDeps> & { listed?: () => unknown[] } = {}) {
   const rpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
   const posts: string[] = [];
+  const files: Array<{ name: string; caption: string; body: string }> = [];
   const turns: string[] = [];
   const errors: string[] = [];
   const recorder = fakeRecorder();
@@ -89,6 +90,14 @@ function setup(overrides: Partial<SignalCallNotesDeps> & { listed?: () => unknow
     postToChat: async (_peer, text) => {
       posts.push(text);
     },
+    postFileToChat: async (_peer, file) => {
+      files.push({
+        name: file.name,
+        caption: file.caption,
+        body: fs.readFileSync(file.path, "utf8"),
+      });
+    },
+    transcriptRoot: path.join(root, "call-transcripts"),
     handToSession: async (_peer, text) => {
       turns.push(text);
     },
@@ -102,6 +111,7 @@ function setup(overrides: Partial<SignalCallNotesDeps> & { listed?: () => unknow
     notes,
     rpcCalls,
     posts,
+    files,
     turns,
     errors,
     recorder,
@@ -133,7 +143,7 @@ describe("call notes formatting", () => {
         durationMs: 75_000,
         timeZone: "UTC",
       }),
-    ).toBe("Call transcript (2026-12-01 03:04 UTC, 1:15):\nhello there");
+    ).toBe("Call transcript (2026-12-01 03:04 UTC, 1:15)");
     expect(
       formatCallTranscriptPost({ text: "  ", startedAt: new Date(0), durationMs: 9_000 }),
     ).toBe("Call transcript: no speech detected (0:09)");
@@ -169,9 +179,10 @@ describe("signal call notes", () => {
     expect(accept && rawCallId(accept)).toBe('{"id":9223372036854775807}');
     expect(t.recorder.running()).toBe(0);
     expect(t.transcribe).toHaveBeenCalledWith({ filePath: wav, peer: { uuid: PEER } });
-    expect(t.posts).toEqual([
-      "Call transcript (2023-11-14 22:13 UTC, 1:23):\nplease move the budget meeting to thursday",
-    ]);
+    expect(t.files).toHaveLength(1);
+    expect(t.files[0]?.caption).toBe("Call notes (1:23): transcript attached.");
+    expect(t.files[0]?.body).toContain("please move the budget meeting to thursday");
+    expect(t.posts).toEqual([]);
     expect(t.turns).toEqual([
       "[Signal voice call, 1:23] please move the budget meeting to thursday",
     ]);
@@ -189,7 +200,7 @@ describe("signal call notes", () => {
     t.notes.onCallEvent({ callId: "5", state: "ENDED" });
     await t.notes.idle();
     expect(fs.existsSync(t.recorder.started[0]?.filePath ?? "")).toBe(true);
-    expect(t.posts).toHaveLength(1);
+    expect(t.files).toHaveLength(1);
   });
 
   it("peer not in allowFrom: rejected, never accepted, nothing recorded or posted", async () => {
@@ -244,7 +255,7 @@ describe("signal call notes", () => {
     t.notes.onCallEvent({ callId: "1", state: "ENDED" });
     await t.notes.idle();
     expect(t.methods().filter((m) => m === "rejectCall")).toHaveLength(1);
-    expect(t.posts).toHaveLength(1);
+    expect(t.files).toHaveLength(1);
   });
 
   it("maxMinutes: hangupCall, recorder stopped, transcript still posted", async () => {
@@ -262,13 +273,11 @@ describe("signal call notes", () => {
       await t.notes.idle();
       expect(t.methods()).toContain("hangupCall");
       expect(t.recorder.running()).toBe(0);
-      expect(t.posts).toEqual([
-        "Call transcript (2023-11-14 22:13 UTC, 1:00):\nplease move the budget meeting to thursday",
-      ]);
+      expect(t.files[0]?.caption).toBe("Call notes (1:00): transcript attached.");
       // The ENDED that follows our hang-up does not post twice.
       t.notes.onCallEvent({ callId: "11", state: "ENDED", reason: "local_hangup" });
       await t.notes.idle();
-      expect(t.posts).toHaveLength(1);
+      expect(t.files).toHaveLength(1);
       expect(t.turns).toHaveLength(1);
     } finally {
       vi.useRealTimers();
@@ -283,7 +292,8 @@ describe("signal call notes", () => {
     t.advance(4_000);
     t.notes.onCallEvent({ callId: "12", state: "ENDED" });
     await t.notes.idle();
-    expect(t.posts).toEqual(["Call transcript: no speech detected (0:04)"]);
+    expect(t.files[0]?.caption).toBe("Call notes (0:04): transcript attached.");
+    expect(t.files[0]?.body).toContain("no speech detected");
     expect(t.turns).toEqual(["[Signal voice call, 0:04] no speech detected"]);
     expect(fs.existsSync(t.recorder.started[0]?.filePath ?? "")).toBe(false);
   });
@@ -383,7 +393,7 @@ describe("signal call notes", () => {
     t.notes.onSubscribed();
     await t.notes.idle();
     expect(t.recorder.running()).toBe(0);
-    expect(t.posts).toHaveLength(1);
+    expect(t.files).toHaveLength(1);
   });
 
   it("stop() hangs up, stops the recorder, posts nothing, keeps the audio", async () => {

@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   buildSpeakerSpans,
   formatCallDuration,
+  formatCallNotesNotice,
   formatCallSessionTurn,
+  formatCallTranscriptDocument,
   formatCallTranscriptPost,
 } from "./format.js";
 
@@ -14,6 +16,7 @@ describe("call notes formatting", () => {
   });
 
   it("formats the 1:1 post and session turn exactly as milestone 1", () => {
+    // Operator 12 Dec 2026: the chat gets a header line only; the transcript itself is a file.
     expect(
       formatCallTranscriptPost({
         text: " hello there ",
@@ -21,7 +24,18 @@ describe("call notes formatting", () => {
         durationMs: 75_000,
         timeZone: "UTC",
       }),
-    ).toBe("Call transcript (2026-12-01 03:04 UTC, 1:15):\nhello there");
+    ).toBe("Call transcript (2026-12-01 03:04 UTC, 1:15)");
+    expect(
+      formatCallTranscriptDocument({
+        text: " hello there ",
+        startedAt: new Date("2026-12-01T03:04:00Z"),
+        durationMs: 75_000,
+        timeZone: "UTC",
+      }),
+    ).toBe("Call transcript (2026-12-01 03:04 UTC, 1:15)\n\nhello there\n");
+    expect(formatCallNotesNotice({ durationMs: 75_000 })).toBe(
+      "Call notes (1:15): transcript attached.",
+    );
     expect(
       formatCallTranscriptPost({ text: "  ", startedAt: new Date(0), durationMs: 9_000 }),
     ).toBe("Call transcript: no speech detected (0:09)");
@@ -43,7 +57,21 @@ describe("call notes formatting", () => {
         durationMs: 75_000,
         timeZone: "UTC",
       }),
-    ).toBe("Call transcript (2026-12-01 03:04 UTC, 1:15, Alice, Bob):\nAlice: one\nBob: two");
+    ).toBe("Call transcript (2026-12-01 03:04 UTC, 1:15, Alice, Bob)");
+    expect(
+      formatCallTranscriptDocument({
+        text: "ignored",
+        turns: [
+          { speaker: "Alice", text: " one " },
+          { speaker: "Bob", text: "" },
+          { speaker: "Bob", text: "two" },
+        ],
+        names: ["Alice", "Bob"],
+        startedAt: new Date("2026-12-01T03:04:00Z"),
+        durationMs: 75_000,
+        timeZone: "UTC",
+      }),
+    ).toBe("Call transcript (2026-12-01 03:04 UTC, 1:15, Alice, Bob)\n\nAlice: one\nBob: two\n");
     expect(
       formatCallSessionTurn("x", 1_000, { label: "Signal group call", names: ["Alice"] }),
     ).toBe("[Signal group call, 0:01, Alice] x");
