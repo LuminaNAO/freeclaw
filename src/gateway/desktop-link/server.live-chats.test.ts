@@ -383,7 +383,7 @@ describe("desktop_canvas audience (the reported case)", () => {
 
 describe("desktop_logs: the agent pulls the client log (§13)", () => {
   const META = {
-    path: "/fake/home/.local/state/freeclaw-desktop/log/client.ndjson",
+    path: "/fake/user/.local/state/freeclaw-desktop/log/client.ndjson",
     size: 0,
     lines: 0,
     version: "0.9.0",
