@@ -573,6 +573,69 @@ describe("subagent announce formatting", () => {
     expect(call?.params?.message).toContain("final summary from prior completion");
   });
 
+  it("suppresses completion delivery when NO_REPLY appears anywhere in the subagent reply", async () => {
+    for (const [index, reply] of [
+      "Status line one\nNO_REPLY\nStatus line two",
+      "line\nNO_REPLY\nline",
+      "Done, nothing new. NO_REPLY",
+    ].entries()) {
+      sendSpy.mockClear();
+      agentSpy.mockClear();
+      const didAnnounce = await runSubagentAnnounceFlow({
+        childSessionKey: "agent:main:subagent:test",
+        childRunId: `run-direct-completion-no-reply-anywhere-${index}`,
+        requesterSessionKey: "agent:main:main",
+        requesterDisplayKey: "main",
+        requesterOrigin: { channel: "signal", to: "+15550001111", accountId: "default" },
+        ...defaultOutcomeAnnounce,
+        expectsCompletionMessage: true,
+        roundOneReply: reply,
+      });
+
+      expect(didAnnounce, reply).toBe(true);
+      expect(sendSpy, reply).not.toHaveBeenCalled();
+      expect(agentSpy, reply).not.toHaveBeenCalled();
+    }
+  });
+
+  it("uses the fallback reply when the wake reply carries NO_REPLY anywhere", async () => {
+    const didAnnounce = await runSubagentAnnounceFlow({
+      childSessionKey: "agent:main:subagent:test",
+      childRunId: "run-direct-completion-no-reply-anywhere:wake",
+      requesterSessionKey: "agent:main:main",
+      requesterDisplayKey: "main",
+      requesterOrigin: { channel: "slack", to: "channel:C123", accountId: "acct-1" },
+      ...defaultOutcomeAnnounce,
+      expectsCompletionMessage: true,
+      roundOneReply: "Nothing changed\nNO_REPLY",
+      fallbackReply: "final summary from prior completion",
+    });
+
+    expect(didAnnounce).toBe(true);
+    expect(agentSpy).toHaveBeenCalledTimes(1);
+    const call = agentSpy.mock.calls[0]?.[0] as { params?: { message?: string } };
+    expect(call?.params?.message).toContain("final summary from prior completion");
+    expect(call?.params?.message).not.toContain("Nothing changed");
+  });
+
+  it("still announces a reply where the token is only part of a word", async () => {
+    const didAnnounce = await runSubagentAnnounceFlow({
+      childSessionKey: "agent:main:subagent:test",
+      childRunId: "run-direct-completion-no-replying",
+      requesterSessionKey: "agent:main:main",
+      requesterDisplayKey: "main",
+      requesterOrigin: { channel: "slack", to: "channel:C123", accountId: "acct-1" },
+      ...defaultOutcomeAnnounce,
+      expectsCompletionMessage: true,
+      roundOneReply: "NO_REPLYing is not a word, final answer here",
+    });
+
+    expect(didAnnounce).toBe(true);
+    expect(agentSpy).toHaveBeenCalledTimes(1);
+    const call = agentSpy.mock.calls[0]?.[0] as { params?: { message?: string } };
+    expect(call?.params?.message).toContain("final answer here");
+  });
+
   it("retries completion direct agent announce on transient channel-unavailable errors", async () => {
     agentSpy
       .mockRejectedValueOnce(new Error("Error: No active WhatsApp Web listener (account: default)"))

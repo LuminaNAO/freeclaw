@@ -1,5 +1,5 @@
 import { resolveQueueSettings } from "../auto-reply/reply/queue.js";
-import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
+import { containsSilentToken, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH } from "../config/agent-limits.js";
 import { loadConfig } from "../config/config.js";
 import {
@@ -1295,7 +1295,7 @@ export async function runSubagentAnnounceFlow(params: {
       const fallbackReply = params.fallbackReply?.trim() ? params.fallbackReply.trim() : undefined;
       const fallbackIsSilent =
         Boolean(fallbackReply) &&
-        (isAnnounceSkip(fallbackReply) || isSilentReplyText(fallbackReply, SILENT_REPLY_TOKEN));
+        (isAnnounceSkip(fallbackReply) || containsSilentToken(fallbackReply, SILENT_REPLY_TOKEN));
 
       if (!reply) {
         reply = await readLatestSubagentOutput(params.childSessionKey);
@@ -1322,7 +1322,9 @@ export async function runSubagentAnnounceFlow(params: {
         return false;
       }
 
-      if (isAnnounceSkip(reply) || isSilentReplyText(reply, SILENT_REPLY_TOKEN)) {
+      // NO_REPLY anywhere in the child's reply (not only the whole text) is silent:
+      // a status line written next to it must not be announced.
+      if (isAnnounceSkip(reply) || containsSilentToken(reply, SILENT_REPLY_TOKEN)) {
         if (fallbackReply && !fallbackIsSilent) {
           reply = fallbackReply;
         } else {

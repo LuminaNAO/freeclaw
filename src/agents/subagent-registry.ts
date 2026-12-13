@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
+import { containsSilentToken, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { loadConfig } from "../config/config.js";
 import {
   loadSessionStore,
@@ -434,7 +434,7 @@ async function refreshFrozenResultFromSession(sessionKey: string): Promise<boole
     return false;
   }
   const trimmed = captured?.trim();
-  if (!trimmed || isSilentReplyText(trimmed, SILENT_REPLY_TOKEN)) {
+  if (!trimmed || containsSilentToken(trimmed, SILENT_REPLY_TOKEN)) {
     return false;
   }
 

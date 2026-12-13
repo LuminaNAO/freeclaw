@@ -309,6 +309,30 @@ describe("subagent registry lifecycle error grace", () => {
     expect(captureCompletionReplySpy).toHaveBeenCalledTimes(2);
   });
 
+  it("ignores follow-up turns with NO_REPLY anywhere when refreshing frozen completion output", async () => {
+    registerCompletionRun("run-refresh-anywhere", "refresh-anywhere", "refresh anywhere test");
+    captureCompletionReplySpy.mockResolvedValueOnce("All work complete, final summary");
+    announceSpy.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+
+    const endedAt = Date.now();
+    emitLifecycleEvent("run-refresh-anywhere", { phase: "end", endedAt });
+    await flushAsync();
+    await waitForCleanupHandledFalse("run-refresh-anywhere");
+
+    captureCompletionReplySpy.mockResolvedValueOnce("Status line one\nNO_REPLY\nStatus line two");
+    emitLifecycleEvent(
+      "run-refresh-anywhere-followup-turn",
+      { phase: "end", endedAt: endedAt + 200 },
+      { sessionKey: "agent:main:subagent:refresh-anywhere" },
+    );
+    await flushAsync();
+
+    const runAfterSilent = mod
+      .listSubagentRunsForRequester(MAIN_REQUESTER_SESSION_KEY)
+      .find((candidate) => candidate.runId === "run-refresh-anywhere");
+    expect(runAfterSilent?.frozenResultText).toBe("All work complete, final summary");
+  });
+
   it("regression, captures frozen completion output with 100KB cap and retains it for keep-mode cleanup", async () => {
     registerCompletionRun("run-capped", "capped", "capped result test");
     captureCompletionReplySpy.mockResolvedValueOnce("x".repeat(120 * 1024));
