@@ -330,18 +330,24 @@ recording or transcribing fails, the chat gets one line, `Call notes failed: <re
 
 With group ids in `callNotes.groups`, the agent joins a Signal group call in one of those groups as a silent
 note-taker. When the call ends it posts the transcript to the group and hands it to the group's session as a turn from
-the member who started the call:
+the member who started the call. The chat gets one line
+(`Call notes (12:04, Alice Archer, Bob B): transcript attached.`) and the transcript as a file:
 
 ```
-Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B):
-Alice Archer: let us move the launch to friday
-Bob B: friday works for me
+Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
+
+[0:00] Alice Archer: let us move the launch to friday
+[0:07] Bob B: friday works for me
 ```
 
 - **Trigger:** signal-cli's `groupCallUpdate` in an allowed group. Other groups are never joined; `[]` or no `groups`
   joins none.
-- **Speakers:** turns are cut from the speaking timeline the call reports and labelled with the member's profile
-  name. When there is no timeline, the post is one block plus the list of who was in the call.
+- **Speakers:** every transcript line names its speaker. The group tunnel reports who is speaking, from Signal's
+  audio levels, debounced. The recording is cut into turns by that timeline, and each line of the transcript file
+  reads `[m:ss] Name: text`, where `m:ss` is when the turn started in the call. Names come from the group's member
+  list (profile name, then contact name). A speaker with no known name is `Unknown`. When the call reported no
+  speaking at all, the file is one block, its header lists who was in the call, and a warning line says that
+  speaker attribution was unavailable and why. The agent's session turn carries the same warning.
 - **Never speaks:** `signal-group-call-tunnel` runs with `--receive-only`. It sends no audio, no video and no
   signaling, not even its own media key. The other members' media keys, which arrive as opaque call messages, are
   passed to it only from members of the group whose call is running.
@@ -358,9 +364,12 @@ Bob B: friday works for me
   left that call, an offer still pending), declined by the core with the reason, and how the
   call ended. Lines carry short hashes of the group and era, never ids, names or message text.
 - **Needs:**
-  - the forked signal-cli with `getGroupCallAuth` and the `callMessage.opaqueMessage` envelope field;
-  - `signal-group-call-tunnel` (RingRTC 2.72.0 or newer) at `callNotes.groupTunnelBin` (absolute path);
+  - the forked signal-cli with `getGroupCallAuth` and the `callMessage.opaqueMessage` envelope field. A stock
+    signal-cli answers `getGroupCallAuth` with `-32601 Method not implemented`, and then no group call is ever
+    joined;
+  - `signal-group-call-tunnel` (RingRTC 2.76.0) at `callNotes.groupTunnelBin` (absolute path);
   - the SFU is `https://sfu.voip.signal.org`.
+  - Build both as described in the next section, never by hand.
 
 ```json5
 {
@@ -377,6 +386,89 @@ Bob B: friday works for me
   },
 }
 ```
+
+### Building the call tunnels and the signal-cli fork (runbook)
+
+Call notes need three binaries that are not part of freeclaw:
+
+- `signal-call-tunnel` for 1:1 calls;
+- `signal-group-call-tunnel` for group calls;
+- the signal-cli fork with `getGroupCallAuth`.
+
+Two scripts in this repo build each of them from a pinned commit and install it into a per-user directory, with a
+`BUILD-INFO` file. Never copy a binary by hand: the `BUILD-INFO` is how you know what is running. Both scripts build
+in a temporary clean worktree of the source checkout you give them and never touch your checkout's files.
+
+**1. Check the plan** (builds nothing; prints the pinned commits, the install paths and the `BUILD-INFO` fields):
+
+```bash
+scripts/build-call-tunnels.sh --dry-run
+scripts/build-signal-cli-fork.sh --dry-run
+```
+
+**2. Build and install.** `--src` is a clone of the call tunnel repo or of the signal-cli fork that contains the
+pinned commit (fetch it first). Set `FREECLAW_CALL_TUNNEL_SRC` and `FREECLAW_SIGNAL_CLI_SRC` to skip `--src`.
+
+```bash
+scripts/build-call-tunnels.sh --src <call tunnel checkout>
+scripts/build-signal-cli-fork.sh --src <signal-cli fork checkout> --verify
+```
+
+- **Tunnels:**
+  - RingRTC is exactly v2.76.0 (the tag is checked against the pinned commit). WebRTC is RingRTC's prebuilt
+    artifact, checked against RingRTC's own sha256 pin.
+  - Needs `cargo`, `python3`, and the PulseAudio development files. The first build downloads the WebRTC artifact
+    (about 16 MB) once; later builds are incremental (`${XDG_CACHE_HOME:-~/.cache}/freeclaw/call-tunnels-build`).
+- **Fork:**
+  - Built by the fork's own `reproducible-builds/fc-build.sh`; needs a JDK 25 or newer.
+  - `--verify` builds twice and fails unless every jar is byte-identical.
+
+**3. Where it goes** (`--prefix DIR` overrides):
+
+| What    | Default install directory                                                                 |
+| ------- | ----------------------------------------------------------------------------------------- |
+| tunnels | `${XDG_DATA_HOME:-~/.local/share}/freeclaw/call-tunnels/<tunnel commit, 12 chars>/`       |
+| fork    | `${XDG_DATA_HOME:-~/.local/share}/freeclaw/signal-cli/<version>-<fork commit, 10 chars>/` |
+
+**4. `BUILD-INFO`** (`key=value`, one per line):
+
+- tunnels:
+  - `tunnelCommit`, `pinned`;
+  - `ringrtcTag`, `ringrtcCommit`;
+  - `webrtcVersion`, `webrtcArtifact`, `webrtcArtifactSha256`;
+  - `rustc`, `builtAt`;
+  - `sha256.signal-call-tunnel`, `sha256.signal-group-call-tunnel`.
+- fork:
+  - `version`, `upstreamTag`, `forkCommit`, `forkDirty`, `pinned`;
+  - `sourceDateEpoch`, `java`, `builtAt`;
+  - one `jar.<file>=<sha256>` per jar.
+
+To check what an agent runs, compare the sha256 of the binary its config points at with the `BUILD-INFO` next to
+it.
+
+**5. Point freeclaw at it** (absolute paths; the scripts print them):
+
+```json5
+{
+  channels: {
+    signal: {
+      cliPath: "<fork dir>/bin/signal-cli",
+      callNotes: {
+        enabled: true,
+        tunnelBin: "<tunnels dir>/bin/signal-call-tunnel",
+        groupTunnelBin: "<tunnels dir>/bin/signal-group-call-tunnel",
+        groups: ["<group id>"],
+      },
+    },
+  },
+}
+```
+
+- `cliPath` takes effect when the gateway starts its own signal-cli daemon. An external daemon (`autoStart: false`)
+  must be started from the fork's `bin/signal-cli` yourself.
+- A changed `cliPath` needs a channel restart; the tunnels are read at every call.
+- To move to a new pin, build it, then switch the paths. The old directory stays until you remove it, so going back
+  is just switching the paths back.
 
 ## Media + limits
 
