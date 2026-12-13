@@ -35,6 +35,7 @@ vi.mock("../../cli/outbound-send-deps.js", () => ({
 }));
 
 vi.mock("../../logger.js", () => ({
+  logInfo: vi.fn(),
   logWarn: vi.fn(),
 }));
 

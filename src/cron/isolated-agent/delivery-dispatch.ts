@@ -1,5 +1,4 @@
 import { countActiveDescendantRuns } from "../../agents/subagent-registry.js";
-import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import { createOutboundSendDeps, type CliDeps } from "../../cli/outbound-send-deps.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -11,11 +10,12 @@ import {
 } from "../../infra/outbound/deliver.js";
 import { resolveAgentOutboundIdentity } from "../../infra/outbound/identity.js";
 import { buildOutboundSessionContext } from "../../infra/outbound/session-context.js";
-import { logWarn } from "../../logger.js";
+import { logInfo, logWarn } from "../../logger.js";
 import type { CronJob, CronRunTelemetry } from "../types.js";
 import type { DeliveryTargetResolution } from "./delivery-target.js";
 import { pickSummaryFromOutput } from "./helpers.js";
 import type { RunCronAgentTurnResult } from "./run.js";
+import { isSilentCronReply } from "./silent-reply.js";
 import {
   expectsSubagentFollowup,
   isLikelyInterimCronMessage,
@@ -68,6 +68,12 @@ export function resolveCronDeliveryBestEffort(job: CronJob): boolean {
     return job.payload.bestEffortDeliver;
   }
   return false;
+}
+
+function isSilentTextOnlyPayload(payload: ReplyPayload): boolean {
+  const hasMedia = Boolean(payload.mediaUrl) || (payload.mediaUrls?.length ?? 0) > 0;
+  const hasChannelData = Object.keys(payload.channelData ?? {}).length > 0;
+  return !hasMedia && !hasChannelData && isSilentCronReply(payload.text);
 }
 
 export type SuccessfulDeliveryTarget = Extract<DeliveryTargetResolution, { ok: true }>;
@@ -304,6 +310,19 @@ export async function dispatchCronDelivery(
       ...params.telemetry,
     });
 
+  // A silent reply (NO_REPLY alone or anywhere in the text) delivers nothing and,
+  // like a no_reply run, counts as handled: no main-session summary fallback.
+  const silentRunResult = (): RunCronAgentTurnResult => {
+    logInfo(`[cron:${params.job.id}] reply is silent (NO_REPLY); nothing delivered`);
+    return params.withRunSession({
+      status: "ok",
+      summary,
+      outputText,
+      delivered: true,
+      ...params.telemetry,
+    });
+  };
+
   const deliverViaDirect = async (
     delivery: SuccessfulDeliveryTarget,
     options?: { retryTransient?: boolean },
@@ -322,6 +341,9 @@ export async function dispatchCronDelivery(
             : [];
       if (payloadsForDelivery.length === 0) {
         return null;
+      }
+      if (payloadsForDelivery.every(isSilentTextOnlyPayload)) {
+        return silentRunResult();
       }
       if (params.isAborted()) {
         return params.withRunSession({
@@ -476,7 +498,7 @@ export async function dispatchCronDelivery(
       hadDescendants &&
       synthesizedText.trim() === initialSynthesizedText &&
       isLikelyInterimCronMessage(initialSynthesizedText) &&
-      initialSynthesizedText.toUpperCase() !== SILENT_REPLY_TOKEN.toUpperCase()
+      !isSilentCronReply(initialSynthesizedText)
     ) {
       // Descendants existed but no post-orchestration synthesis arrived AND
       // no descendant fallback reply was available. Suppress stale parent
@@ -491,14 +513,8 @@ export async function dispatchCronDelivery(
         ...params.telemetry,
       });
     }
-    if (synthesizedText.toUpperCase() === SILENT_REPLY_TOKEN.toUpperCase()) {
-      return params.withRunSession({
-        status: "ok",
-        summary,
-        outputText,
-        delivered: true,
-        ...params.telemetry,
-      });
+    if (isSilentCronReply(synthesizedText)) {
+      return silentRunResult();
     }
     if (params.isAborted()) {
       return params.withRunSession({

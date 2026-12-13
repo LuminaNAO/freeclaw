@@ -1,7 +1,7 @@
 import { listDescendantRunsForRequester } from "../../agents/subagent-registry.js";
 import { readLatestAssistantReply } from "../../agents/tools/agent-step.js";
-import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import { callGateway } from "../../gateway/call.js";
+import { isSilentCronReply } from "./silent-reply.js";
 
 const FAST_TEST_MODE = process.env.OPENCLAW_TEST_FAST === "1";
 
@@ -41,10 +41,11 @@ function normalizeHintText(value: string): string {
 
 export function isLikelyInterimCronMessage(value: string): boolean {
   const normalized = normalizeHintText(value);
-  if (!normalized) {
+  if (!normalized || isSilentCronReply(value)) {
     // Empty text after payload filtering means the agent either returned
     // NO_REPLY (deliberately silent) or produced no deliverable content.
-    // Do not treat this as an interim acknowledgement that needs a rerun.
+    // Text carrying NO_REPLY is silent too. Neither is an interim
+    // acknowledgement that needs a rerun.
     return false;
   }
   const words = normalized.split(" ").filter(Boolean).length;
@@ -95,7 +96,7 @@ export async function readDescendantSubagentFallbackReply(params: {
     if (!reply && typeof entry.frozenResultText === "string" && entry.frozenResultText.trim()) {
       reply = entry.frozenResultText.trim();
     }
-    if (!reply || reply.toUpperCase() === SILENT_REPLY_TOKEN.toUpperCase()) {
+    if (!reply || isSilentCronReply(reply)) {
       continue;
     }
     replies.push(reply);
@@ -173,7 +174,7 @@ export async function waitForDescendantSubagentSummary(params: {
     const latest = (await readLatestAssistantReply({ sessionKey: params.sessionKey }))?.trim();
     if (
       latest &&
-      latest.toUpperCase() !== SILENT_REPLY_TOKEN.toUpperCase() &&
+      !isSilentCronReply(latest) &&
       (latest !== initialReply || !isLikelyInterimCronMessage(latest))
     ) {
       return latest;

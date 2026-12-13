@@ -5,6 +5,7 @@ vi.hoisted(() => {
   process.env.OPENCLAW_TEST_FAST = "1";
 });
 
+import { isSilentCronReply } from "./silent-reply.js";
 import {
   expectsSubagentFollowup,
   isLikelyInterimCronMessage,
@@ -76,6 +77,28 @@ describe("isLikelyInterimCronMessage", () => {
 
   it("does not treat whitespace-only as interim", () => {
     expect(isLikelyInterimCronMessage("   ")).toBe(false);
+  });
+});
+
+describe("isSilentCronReply", () => {
+  it("matches the bare token in any case", () => {
+    expect(isSilentCronReply("NO_REPLY")).toBe(true);
+    expect(isSilentCronReply("  no_reply  ")).toBe(true);
+  });
+  it("matches a standalone token anywhere in the text", () => {
+    expect(isSilentCronReply("Status line one\nNO_REPLY\nStatus line two")).toBe(true);
+    expect(isSilentCronReply("All done. NO_REPLY")).toBe(true);
+    expect(isSilentCronReply("NO_REPLY\nAll done.")).toBe(true);
+    expect(isSilentCronReply("All done. **NO_REPLY**")).toBe(true);
+  });
+  it("does not match word-joined forms or plain text", () => {
+    expect(isSilentCronReply("NO_REPLYing is not a word")).toBe(false);
+    expect(isSilentCronReply("Here are your results")).toBe(false);
+    expect(isSilentCronReply("")).toBe(false);
+    expect(isSilentCronReply(undefined)).toBe(false);
+  });
+  it("is never an interim message", () => {
+    expect(isLikelyInterimCronMessage("on it\nNO_REPLY")).toBe(false);
   });
 });
 
@@ -177,6 +200,30 @@ describe("readDescendantSubagentFallbackReply", () => {
     vi.mocked(readLatestAssistantReply).mockImplementation(async (params) => {
       if (params.sessionKey === "child-1") {
         return "NO_REPLY";
+      }
+      return undefined;
+    });
+    const result = await readDescendantSubagentFallbackReply({
+      sessionKey: "test-session",
+      runStartedAt,
+    });
+    expect(result).toBe("useful output");
+  });
+
+  it("skips descendants whose reply carries NO_REPLY anywhere", async () => {
+    vi.mocked(listDescendantRunsForRequester).mockReturnValue([
+      createDescendantRun(),
+      createDescendantRun({
+        runId: "run-2",
+        childSessionKey: "child-2",
+        task: "task-2",
+        endedAt: 3000,
+        frozenResultText: "useful output",
+      }),
+    ]);
+    vi.mocked(readLatestAssistantReply).mockImplementation(async (params) => {
+      if (params.sessionKey === "child-1") {
+        return "Status line one\nNO_REPLY\nStatus line two";
       }
       return undefined;
     });
@@ -454,6 +501,23 @@ describe("waitForDescendantSubagentSummary", () => {
     vi.useFakeTimers();
     vi.mocked(listDescendantRunsForRequester).mockReturnValue([]);
     vi.mocked(readLatestAssistantReply).mockResolvedValue("NO_REPLY");
+
+    const resultPromise = waitForDescendantSubagentSummary({
+      sessionKey: "cron-session",
+      initialReply: "on it",
+      timeoutMs: 100,
+      observedActiveDescendants: true,
+    });
+
+    const result = await resolveAfterAdvancingTimers(resultPromise);
+
+    expect(result).toBeUndefined();
+  });
+
+  it("skips a synthesis that carries NO_REPLY anywhere", async () => {
+    vi.useFakeTimers();
+    vi.mocked(listDescendantRunsForRequester).mockReturnValue([]);
+    vi.mocked(readLatestAssistantReply).mockResolvedValue("line\nNO_REPLY\nline");
 
     const resultPromise = waitForDescendantSubagentSummary({
       sessionKey: "cron-session",
