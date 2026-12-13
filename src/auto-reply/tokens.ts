@@ -63,6 +63,38 @@ export function stripSilentTokenEdges(text: string, token: string = SILENT_REPLY
   return stripSilentToken(text.replace(leading, ""), token);
 }
 
+const silentAnywhereRegexByToken = new Map<string, RegExp>();
+
+function getSilentAnywhereRegex(token: string): RegExp {
+  const cached = silentAnywhereRegexByToken.get(token);
+  if (cached) {
+    return cached;
+  }
+  const escaped = escapeRegExp(token);
+  // Standalone token: not glued to a word character on either side, so
+  // "NO_REPLYing" / "MY_NO_REPLY" never match. Markdown bold ("**NO_REPLY**")
+  // matches because "*" is not a word character.
+  const regex = new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`);
+  silentAnywhereRegexByToken.set(token, regex);
+  return regex;
+}
+
+/**
+ * True when the silent token appears as a standalone token anywhere in the
+ * text (any line, any position). A reply that contains it is silent as a
+ * whole: smaller models write a status line and then NO_REPLY, and the status
+ * line must not reach the user.
+ */
+export function containsSilentToken(
+  text: string | undefined,
+  token: string = SILENT_REPLY_TOKEN,
+): boolean {
+  if (!text || !text.includes(token)) {
+    return false;
+  }
+  return getSilentAnywhereRegex(token).test(text);
+}
+
 export function isSilentReplyPrefixText(
   text: string | undefined,
   token: string = SILENT_REPLY_TOKEN,

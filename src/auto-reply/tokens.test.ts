@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  containsSilentToken,
   isSilentReplyPrefixText,
   isSilentReplyText,
   stripSilentToken,
@@ -135,5 +136,48 @@ describe("stripSilentTokenEdges", () => {
 
   it("works with a custom token", () => {
     expect(stripSilentTokenEdges("HEARTBEAT_OK all quiet", "HEARTBEAT_OK")).toBe("all quiet");
+  });
+});
+
+describe("containsSilentToken", () => {
+  it("matches a standalone token on its own line after a status line", () => {
+    expect(containsSilentToken("Architect check 15:10: 2 open\nNO_REPLY")).toBe(true);
+  });
+
+  it("matches a standalone token between lines", () => {
+    expect(containsSilentToken("line one\nNO_REPLY\nline two")).toBe(true);
+  });
+
+  it("matches a standalone token mid-sentence", () => {
+    expect(containsSilentToken("hi NO_REPLY there")).toBe(true);
+  });
+
+  it("matches a bold-wrapped token mid-text", () => {
+    expect(containsSilentToken("status ok **NO_REPLY** done")).toBe(true);
+    expect(containsSilentToken("status ok\n**NO_REPLY**")).toBe(true);
+  });
+
+  it("matches the exact token and edge forms", () => {
+    expect(containsSilentToken("NO_REPLY")).toBe(true);
+    expect(containsSilentToken("NO_REPLY: ok")).toBe(true);
+    expect(containsSilentToken("Done. NO_REPLY.")).toBe(true);
+  });
+
+  it("never matches inside a word", () => {
+    expect(containsSilentToken("NO_REPLYING is a word")).toBe(false);
+    expect(containsSilentToken("NO_REPLYing is fun")).toBe(false);
+    expect(containsSilentToken("see MY_NO_REPLY flag")).toBe(false);
+    expect(containsSilentToken("NO_REPLY2 is not it")).toBe(false);
+  });
+
+  it("returns false for undefined, empty or token-free text", () => {
+    expect(containsSilentToken(undefined)).toBe(false);
+    expect(containsSilentToken("")).toBe(false);
+    expect(containsSilentToken("No reply needed")).toBe(false);
+  });
+
+  it("works with a custom token", () => {
+    expect(containsSilentToken("a\nHEARTBEAT_OK\nb", "HEARTBEAT_OK")).toBe(true);
+    expect(containsSilentToken("a\nNO_REPLY\nb", "HEARTBEAT_OK")).toBe(false);
   });
 });
