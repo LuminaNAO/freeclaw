@@ -63,3 +63,23 @@ describe("heartbeat ack via no_reply", () => {
     expect(viaTool.sends).toBe(viaToken.sends);
   });
 });
+
+describe("heartbeat reply with NO_REPLY anywhere", () => {
+  it("sends nothing and counts as an ack when NO_REPLY appears anywhere in the reply", async () => {
+    for (const text of [
+      "Status line one\nNO_REPLY\nStatus line two",
+      "line\nNO_REPLY\nline",
+      "Checked inbox, nothing new. NO_REPLY",
+    ]) {
+      const result = await runWith({ text });
+      expect(result.sends, text).toBe(0);
+      expect(result.event?.status, text).toBe("ok-token");
+    }
+  });
+
+  it("still sends a reply where the token is only part of a word", async () => {
+    const result = await runWith({ text: "NO_REPLYing is not a word, inbox has 2 new mails" });
+    expect(result.sends).toBe(1);
+    expect(result.event?.status).toBe("sent");
+  });
+});
