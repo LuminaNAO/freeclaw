@@ -162,6 +162,12 @@ export type AgentDefaultsConfig = {
   timeoutSeconds?: number;
   /** Abort after this many seconds without progress (default 600; 0 disables). */
   idleTimeoutSeconds?: number;
+  /**
+   * Provider retry waits (a 429/5xx with retry-after): one wait at most maxWaitSeconds (default 30),
+   * all waits of a turn at most maxTotalSeconds (default 120). Past a cap the turn does not wait:
+   * the configured model fallbacks, else one plain "unavailable" line.
+   */
+  providerRetry?: { maxWaitSeconds?: number; maxTotalSeconds?: number };
   /** Max inbound media size in MB for agent-visible attachments (text note or future image attach). */
   mediaMaxMb?: number;
   /**

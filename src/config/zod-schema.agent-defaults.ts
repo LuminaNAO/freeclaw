@@ -167,6 +167,13 @@ export const AgentDefaultsSchema = z
     humanDelay: HumanDelaySchema.optional(),
     timeoutSeconds: z.number().int().nonnegative().optional(),
     idleTimeoutSeconds: z.number().int().nonnegative().optional(),
+    providerRetry: z
+      .object({
+        maxWaitSeconds: z.number().int().nonnegative().optional(),
+        maxTotalSeconds: z.number().int().nonnegative().optional(),
+      })
+      .strict()
+      .optional(),
     mediaMaxMb: z.number().positive().optional(),
     imageMaxDimensionPx: z.number().int().positive().optional(),
     typingIntervalSeconds: z.number().int().positive().optional(),

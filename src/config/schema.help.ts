@@ -994,6 +994,12 @@ export const FIELD_HELP: Record<string, string> = {
     "Optional whole-run wall-clock cap in seconds. Unset (default) or 0 means no cap; stalled runs are caught by agents.defaults.idleTimeoutSeconds instead.",
   "agents.defaults.idleTimeoutSeconds":
     "Stall watchdog: abort a run only after this many seconds with no progress (streamed tokens, tool start/finish/output, or a live tool process). Default: 600. Set 0 to disable.",
+  "agents.defaults.providerRetry":
+    "Bounds on provider retry waits (a 429 or 5xx answer with retry-after). Past a cap the turn does not wait: it moves to the configured model fallbacks, else ends with one plain unavailable line, and the session is free again.",
+  "agents.defaults.providerRetry.maxWaitSeconds":
+    "Longest single retry-after wait a model request may make (default: 30). A longer retry-after counts as unavailable now.",
+  "agents.defaults.providerRetry.maxTotalSeconds":
+    "Total retry-after waiting allowed in one turn across all its model requests (default: 120).",
   "agents.defaults.compaction":
     "Compaction tuning for when context nears token limits, including history share, reserve headroom, and pre-compaction memory flush behavior. Use this when long-running sessions need stable continuity under tight context windows.",
   "agents.defaults.compaction.mode":
