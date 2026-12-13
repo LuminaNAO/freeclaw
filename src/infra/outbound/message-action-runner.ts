@@ -6,6 +6,7 @@ import {
   readStringParam,
 } from "../../agents/tools/common.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
+import { containsSilentToken } from "../../auto-reply/tokens.js";
 import { dispatchChannelMessageAction } from "../../channels/plugins/message-actions.js";
 import type {
   ChannelId,
@@ -444,7 +445,23 @@ async function handleSendAction(ctx: ResolvedActionContext): Promise<MessageActi
   mergedMediaUrls.length = 0;
   mergedMediaUrls.push(...normalizedMediaUrls);
 
-  message = parsed.text;
+  // Same guard as the shared outbound layer, applied before plugin and core
+  // dispatch alike: a standalone NO_REPLY anywhere silences the text as a whole.
+  // Media, cards and components still go out without it; with nothing else to
+  // send, nothing is sent.
+  const silentText = containsSilentToken(parsed.text);
+  message = silentText ? "" : parsed.text;
+  if (silentText && mergedMediaUrls.length === 0 && !hasCard && !hasComponents) {
+    return {
+      kind: "send",
+      channel,
+      action,
+      to,
+      handledBy: "core",
+      payload: { ok: true, suppressed: "silent-token" },
+      dryRun,
+    };
+  }
   params.message = message;
   if (!params.replyTo && parsed.replyToId) {
     params.replyTo = parsed.replyToId;

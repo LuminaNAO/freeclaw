@@ -76,6 +76,110 @@ describe("runMessageAction plugin dispatch", () => {
     });
   });
 
+  describe("NO_REPLY anywhere in a message send", () => {
+    const handleAction = vi.fn(async ({ params }: { params: Record<string, unknown> }) =>
+      jsonResult({ ok: true, message: params.message ?? null }),
+    );
+    const sendText = vi.fn().mockResolvedValue({ channel: "testchat", messageId: "t1" });
+    const sendMedia = vi.fn().mockResolvedValue({ channel: "testchat", messageId: "m1" });
+    const pluginChat: ChannelPlugin = {
+      id: "pluginchat",
+      meta: {
+        id: "pluginchat",
+        label: "Plugin Chat",
+        selectionLabel: "Plugin Chat",
+        docsPath: "/channels/pluginchat",
+        blurb: "Plugin send test plugin.",
+      },
+      capabilities: { chatTypes: ["direct"] },
+      config: createAlwaysConfiguredPluginConfig(),
+      actions: {
+        listActions: () => ["send"],
+        supportsAction: ({ action }) => action === "send",
+        handleAction,
+      },
+    };
+    const cfg = {
+      channels: { pluginchat: { enabled: true }, testchat: { enabled: true } },
+    } as OpenClawConfig;
+
+    beforeEach(() => {
+      setActivePluginRegistry(
+        createTestRegistry([
+          { pluginId: "pluginchat", source: "test", plugin: pluginChat },
+          {
+            pluginId: "testchat",
+            source: "test",
+            plugin: createOutboundTestPlugin({
+              id: "testchat",
+              outbound: { deliveryMode: "direct", sendText, sendMedia },
+            }),
+          },
+        ]),
+      );
+    });
+
+    afterEach(() => {
+      setActivePluginRegistry(createTestRegistry([]));
+      vi.clearAllMocks();
+    });
+
+    it("sends nothing through a plugin send action", async () => {
+      const result = await runMessageAction({
+        cfg,
+        action: "send",
+        params: {
+          channel: "pluginchat",
+          target: "channel:abc",
+          message: "Status line one\nNO_REPLY\nStatus line two",
+        },
+        dryRun: false,
+      });
+      expect(result.kind).toBe("send");
+      expect(handleAction).not.toHaveBeenCalled();
+    });
+
+    it("sends nothing through the core outbound send", async () => {
+      await runMessageAction({
+        cfg,
+        action: "send",
+        params: { channel: "testchat", target: "channel:abc", message: "line\nNO_REPLY\nline" },
+        dryRun: false,
+      });
+      expect(sendText).not.toHaveBeenCalled();
+      expect(sendMedia).not.toHaveBeenCalled();
+    });
+
+    it("sends media without the text", async () => {
+      await runMessageAction({
+        cfg,
+        action: "send",
+        params: {
+          channel: "testchat",
+          target: "channel:abc",
+          message: "caption NO_REPLY",
+          media: "https://example.com/cat.png",
+        },
+        dryRun: false,
+      });
+      expect(sendText).not.toHaveBeenCalled();
+      expect(sendMedia).toHaveBeenCalledWith(
+        expect.objectContaining({ text: "", mediaUrl: "https://example.com/cat.png" }),
+      );
+    });
+
+    it("still sends text where the token is only part of a word", async () => {
+      await runMessageAction({
+        cfg,
+        action: "send",
+        params: { channel: "pluginchat", target: "channel:abc", message: "NO_REPLYing is fine" },
+        dryRun: false,
+      });
+      expect(handleAction).toHaveBeenCalledTimes(1);
+      expect(handleAction.mock.calls[0]?.[0]?.params?.message).toBe("NO_REPLYing is fine");
+    });
+  });
+
   describe("card-only send behavior", () => {
     const handleAction = vi.fn(async ({ params }: { params: Record<string, unknown> }) =>
       jsonResult({
