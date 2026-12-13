@@ -223,3 +223,15 @@ Merge mode precedence for matching provider IDs:
 
 Marker persistence is source-authoritative: OpenClaw writes markers from the active source config snapshot (pre-resolution), not from resolved runtime secret values.
 This applies whenever OpenClaw regenerates `models.json`, including command-driven paths like `openclaw agent`.
+
+### Removing or replacing a provider (hot reload)
+
+Editing `models.providers` (or anything under `models`, or `agents.defaults.models`) in `openclaw.json` takes effect without a gateway restart:
+
+- `/models`, `/model` and the model catalog are rebuilt on the next use after the reload: a removed provider disappears and a new one appears.
+- `models.json` is regenerated on the next turn or `/models`. In merge mode, a provider the config no longer defines is **dropped** from `models.json` when it has no auth profile and either:
+  - `models.json` records it as written from config (OpenClaw keeps the list of config providers it wrote under the `openclaw.configProviders` key), or
+  - the file has no such record yet (written by an older version) and the provider's `baseUrl` is a local endpoint (loopback or private network) that no configured provider uses, which is a local provider removed from config or moved to another port.
+- Providers you added to `models.json` by hand (not in the record) and remote providers in a file without the record are kept, as are providers set up through an auth profile (`auth-profiles.json`). Use `models.mode: "replace"` to keep only the config providers.
+- Running sessions resolve the provider's `baseUrl` and `apiKey` from the current config on their next turn, even when the channel that started them still holds the config from before the reload.
+- A chat pinned to a model of a removed provider (with `/model`) goes back to the agent default on its next message, with one line saying so. It is never left failing on an unknown model.

@@ -222,6 +222,30 @@ describe("runEmbeddedPiAgent after a models.providers hot reload", () => {
     expect(await runTurn(after, "turn-2")).toEqual({ baseUrl: URL_B, apiKey: KEY_2 });
   });
 
+  it("a turn after a provider is removed fails with a structured model_not_found, not a crash", async () => {
+    const before = providerConfig({ baseUrl: URL_A, apiKey: KEY_1 });
+    applyHotReload(before);
+    expect(await runTurn(before, "turn-1")).toEqual({ baseUrl: URL_A, apiKey: KEY_1 });
+
+    // The provider is removed from config; a caller still holds the pre-reload config with it.
+    applyHotReload({ models: { mode: "merge", providers: {} } });
+    const failure = await runTurn(before, "turn-2").then(
+      () => undefined,
+      (err: unknown) => err,
+    );
+    expect(failure).toMatchObject({
+      name: "FailoverError",
+      reason: "model_not_found",
+      provider: PROVIDER,
+      model: MODEL,
+    });
+    // Nothing was sent to the removed provider's old endpoint.
+    expect(captured.turns).toHaveLength(1);
+    // The chat gets the plain line, never the raw error.
+    const { toPlainFailureText, PLAIN_FAILURE_TEXT } = await import("../plain-failure.js");
+    expect(toPlainFailureText(failure)).toBe(PLAIN_FAILURE_TEXT);
+  });
+
   it("keeps the stored auth profile key when config does not set an apiKey", async () => {
     await writeAuthProfiles(KEY_1);
     const cfg = providerConfig({ baseUrl: URL_A });

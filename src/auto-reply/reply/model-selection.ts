@@ -15,7 +15,11 @@ import {
 } from "../../agents/model-selection.js";
 import { getRuntimeConfigSnapshot, type OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
-import { resetDisallowedModelOverride } from "../../sessions/reset-disallowed-model.js";
+import {
+  formatRemovedModelNotice,
+  resetDisallowedModelOverride,
+  resetRemovedProviderOverride,
+} from "../../sessions/reset-disallowed-model.js";
 import { resolveThreadParentSessionKey } from "../../sessions/session-key-utils.js";
 import type { ThinkLevel } from "./directives.js";
 
@@ -34,6 +38,11 @@ type ModelSelectionState = {
   allowedModelKeys: Set<string>;
   allowedModelCatalog: ModelCatalog;
   resetModelOverride: boolean;
+  /**
+   * Set when the session was pinned to a model whose provider is no longer configured: the
+   * override was reset to the default and this one line tells the chat why.
+   */
+  removedModelNotice?: string;
   resolveDefaultThinkingLevel: () => Promise<ThinkLevel>;
   /** Default reasoning level from model capability: "on" if model has reasoning, else "off". */
   resolveDefaultReasoningLevel: () => Promise<"on" | "off">;
@@ -351,6 +360,31 @@ export async function createModelSelectionState(params: {
     }
   }
 
+  // A provider removed from config by hot reload: a session pinned to one of its models goes back
+  // to the default with one plain line, instead of failing every turn on an unknown model.
+  let removedModelNotice: string | undefined;
+  if (
+    sessionEntry &&
+    sessionStore &&
+    sessionKey &&
+    !resetModelOverride &&
+    sessionEntry.modelOverride?.trim()
+  ) {
+    const removed = await resetRemovedProviderOverride({
+      cfg,
+      agentId: params.agentId,
+      entry: sessionEntry,
+      sessionKey,
+      storePath,
+      catalog: modelCatalog,
+    });
+    if (removed) {
+      resetModelOverride = true;
+      sessionStore[sessionKey] = sessionEntry;
+      removedModelNotice = formatRemovedModelNotice({ removed, defaultProvider, defaultModel });
+    }
+  }
+
   const storedOverride = resolveStoredModelOverride({
     sessionEntry,
     sessionStore,
@@ -426,6 +460,7 @@ export async function createModelSelectionState(params: {
     allowedModelKeys,
     allowedModelCatalog,
     resetModelOverride,
+    ...(removedModelNotice ? { removedModelNotice } : {}),
     resolveDefaultThinkingLevel,
     resolveDefaultReasoningLevel,
     needsModelCatalog,

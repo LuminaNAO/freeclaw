@@ -73,7 +73,10 @@ import { getRemoteSkillEligibility } from "../infra/skills-remote.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { applyVerboseOverride } from "../sessions/level-overrides.js";
-import { resetDisallowedModelOverride } from "../sessions/reset-disallowed-model.js";
+import {
+  resetDisallowedModelOverride,
+  resetRemovedProviderOverride,
+} from "../sessions/reset-disallowed-model.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { resolveMessageChannel } from "../utils/message-channel.js";
 import { deliverAgentCommandResult } from "./agent/delivery.js";
@@ -537,6 +540,17 @@ async function agentCommandInternal(
             storePath,
           });
         }
+      }
+      // Provider removed from config while this session was pinned to one of its models.
+      if (entry.modelOverride?.trim()) {
+        await resetRemovedProviderOverride({
+          cfg: modelConfig,
+          agentId: sessionAgentId,
+          entry,
+          sessionKey,
+          storePath,
+          catalog: modelCatalog,
+        });
       }
     }
 

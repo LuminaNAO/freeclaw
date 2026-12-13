@@ -207,7 +207,8 @@ export async function loadModelCatalog(params?: {
 }): Promise<ModelCatalogEntry[]> {
   const cfg = getRuntimeConfigSnapshot() ?? params?.config ?? loadConfig();
   const configKey = createHash("sha256")
-    .update(JSON.stringify([cfg.models?.providers, cfg.agents?.defaults?.models]))
+    // The whole `models` section (providers, mode, discovery) shapes models.json and so the catalog.
+    .update(JSON.stringify([cfg.models, cfg.agents?.defaults?.models]))
     .digest("hex");
   if (params?.useCache === false || modelCatalogConfigKey !== configKey) {
     invalidateModelCatalogCache();

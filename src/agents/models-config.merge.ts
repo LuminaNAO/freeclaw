@@ -1,3 +1,4 @@
+import { isPrivateOrLoopbackIpAddress } from "../shared/net/ip.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 import type { ProviderConfig } from "./models-config.providers.js";
 
@@ -218,19 +219,108 @@ function shouldPreserveExistingBaseUrl(params: {
   return !existingApi || !nextApi || existingApi === nextApi;
 }
 
+/** True for a base URL on this machine or the local network (loopback, private, link-local). */
+export function isLocalProviderBaseUrl(baseUrl: unknown): boolean {
+  if (typeof baseUrl !== "string" || !baseUrl.trim()) {
+    return false;
+  }
+  let host: string;
+  try {
+    host = new URL(baseUrl.trim()).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  host = host.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (host === "localhost" || host.endsWith(".localhost")) {
+    return true;
+  }
+  return isPrivateOrLoopbackIpAddress(host);
+}
+
+function normalizeBaseUrlForCompare(baseUrl: unknown): string | undefined {
+  if (typeof baseUrl !== "string" || !baseUrl.trim()) {
+    return undefined;
+  }
+  try {
+    const url = new URL(baseUrl.trim());
+    return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}`.toLowerCase();
+  } catch {
+    return baseUrl.trim().replace(/\/+$/, "").toLowerCase();
+  }
+}
+
+/**
+ * Merge mode keeps providers that are only in the agent models.json (hand-added ones). A provider
+ * the config no longer defines is dropped instead when it has no auth profile and:
+ * - models.json records it as written from config `models.providers` (removed from config), or
+ * - models.json has no record yet (written by an older version) and the provider's base URL is a
+ *   local endpoint (loopback or private network) that no current provider uses: a local provider
+ *   removed from config or moved to another port before the record existed.
+ * Keeping it would leave /models listing it and sessions calling a dead endpoint until someone
+ * edits models.json. Once the record exists, a provider outside it (hand-added) is never dropped,
+ * and a remote provider is never dropped from a file without a record.
+ */
+export function isStaleProvider(params: {
+  providerKey: string;
+  existing: ExistingProviderConfig | undefined;
+  nextProviders: Record<string, ProviderConfig>;
+  /**
+   * Providers models.json records as written from config models.providers; undefined when the file
+   * has no record (written by an older version).
+   */
+  previouslyConfigured?: ReadonlySet<string>;
+  /** A provider with an auth profile was set up through auth, not config: always kept. */
+  hasAuthProfile?: (providerKey: string) => boolean;
+}): boolean {
+  const providerKey = params.providerKey.trim();
+  if (params.nextProviders[providerKey] || params.hasAuthProfile?.(providerKey)) {
+    return false;
+  }
+  if (params.previouslyConfigured) {
+    return params.previouslyConfigured.has(providerKey);
+  }
+  if (!isLocalProviderBaseUrl(params.existing?.baseUrl)) {
+    return false;
+  }
+  const existingUrl = normalizeBaseUrlForCompare(params.existing?.baseUrl);
+  return !Object.values(params.nextProviders).some(
+    (entry) => normalizeBaseUrlForCompare(entry?.baseUrl) === existingUrl,
+  );
+}
+
 export function mergeWithExistingProviderSecrets(params: {
   nextProviders: Record<string, ProviderConfig>;
   existingProviders: Record<string, ExistingProviderConfig>;
   secretRefManagedProviders: ReadonlySet<string>;
   explicitBaseUrlProviders: ReadonlySet<string>;
   explicitApiKeyProviders?: ReadonlySet<string>;
+  /** Receives the ids of existing providers left out as stale (see isStaleProvider). */
+  onDropped?: (providerKeys: string[]) => void;
+  previouslyConfigured?: ReadonlySet<string>;
+  hasAuthProfile?: (providerKey: string) => boolean;
 }): Record<string, ProviderConfig> {
   const { nextProviders, existingProviders, secretRefManagedProviders, explicitBaseUrlProviders } =
     params;
   const explicitApiKeyProviders = params.explicitApiKeyProviders ?? new Set<string>();
   const mergedProviders: Record<string, ProviderConfig> = {};
+  const dropped: string[] = [];
   for (const [key, entry] of Object.entries(existingProviders)) {
+    if (
+      isStaleProvider({
+        providerKey: key,
+        existing: entry,
+        nextProviders,
+        previouslyConfigured: params.previouslyConfigured,
+        hasAuthProfile: params.hasAuthProfile,
+      })
+    ) {
+      dropped.push(key);
+      continue;
+    }
     mergedProviders[key] = entry;
+  }
+  if (dropped.length > 0) {
+    params.onDropped?.(dropped);
   }
   for (const [key, newEntry] of Object.entries(nextProviders)) {
     const existing = existingProviders[key];

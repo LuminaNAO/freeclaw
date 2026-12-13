@@ -495,7 +495,18 @@ export async function resolveReplyDirectives(params: {
     applyResult.contextTokens,
     sessionEntry?.contextLimit,
   );
-  const { directiveAck, perMessageQueueMode, perMessageQueueOptions } = applyResult;
+  const { perMessageQueueMode, perMessageQueueOptions } = applyResult;
+  // A pinned model whose provider was removed from config: the chat gets one plain line before
+  // the reply (never on heartbeats, which have no person to read it).
+  const removedNotice = opts?.isHeartbeat === true ? undefined : modelState.removedModelNotice;
+  const directiveAck = removedNotice
+    ? {
+        ...applyResult.directiveAck,
+        text: applyResult.directiveAck?.text
+          ? `${removedNotice}\n${applyResult.directiveAck.text}`
+          : removedNotice,
+      }
+    : applyResult.directiveAck;
   const execOverrides = resolveExecOverrides({ directives, sessionEntry });
 
   return {

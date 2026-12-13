@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/config.js";
 import { isRecord } from "../utils.js";
+import { ensureAuthProfileStore, listProfilesForProvider } from "./auth-profiles.js";
 import {
   mergeProviders,
   mergeWithExistingProviderSecrets,
@@ -13,6 +14,31 @@ import {
 } from "./models-config.providers.js";
 
 type ModelsConfig = NonNullable<OpenClawConfig["models"]>;
+
+/**
+ * models.json records which providers it wrote from config `models.providers`, so a later merge can
+ * tell a provider removed from config from one added to models.json by hand. The model registry
+ * ignores unknown top-level keys.
+ */
+const MODELS_JSON_META_KEY = "openclaw";
+
+function resolveConfiguredProviderKeys(models: OpenClawConfig["models"] | undefined): string[] {
+  return Object.keys(models?.providers ?? {})
+    .map((key) => key.trim())
+    .filter(Boolean)
+    .toSorted();
+}
+
+function readPreviouslyConfiguredProviders(existing: unknown): ReadonlySet<string> | undefined {
+  const meta = isRecord(existing) ? existing[MODELS_JSON_META_KEY] : undefined;
+  const keys = isRecord(meta) ? meta.configProviders : undefined;
+  if (!Array.isArray(keys)) {
+    return undefined;
+  }
+  return new Set(
+    keys.filter((key): key is string => typeof key === "string").map((key) => key.trim()),
+  );
+}
 
 export type ModelsJsonPlan =
   | {
@@ -84,6 +110,8 @@ async function resolveProvidersForMode(params: {
   secretRefManagedProviders: ReadonlySet<string>;
   explicitBaseUrlProviders: ReadonlySet<string>;
   explicitApiKeyProviders: ReadonlySet<string>;
+  onDropped?: (providerKeys: string[]) => void;
+  agentDir: string;
 }): Promise<Record<string, ProviderConfig>> {
   if (params.mode !== "merge") {
     return params.providers;
@@ -102,6 +130,12 @@ async function resolveProvidersForMode(params: {
     secretRefManagedProviders: params.secretRefManagedProviders,
     explicitBaseUrlProviders: params.explicitBaseUrlProviders,
     explicitApiKeyProviders: params.explicitApiKeyProviders,
+    onDropped: params.onDropped,
+    previouslyConfigured: readPreviouslyConfiguredProviders(existing),
+    hasAuthProfile: (providerKey) => {
+      const store = ensureAuthProfileStore(params.agentDir, { allowKeychainPrompt: false });
+      return listProfilesForProvider(store, providerKey).length > 0;
+    },
   });
 }
 
@@ -112,15 +146,23 @@ export async function planOpenClawModelsJson(params: {
   env: NodeJS.ProcessEnv;
   existingRaw: string;
   existingParsed: unknown;
+  /** Receives the ids of providers dropped because config no longer defines them. */
+  onDroppedProviders?: (providerKeys: string[]) => void;
 }): Promise<ModelsJsonPlan> {
   const { cfg, agentDir, env } = params;
   const providers = await resolveProvidersForModelsJson({ cfg, agentDir, env });
 
-  if (Object.keys(providers).length === 0) {
+  const mode = cfg.models?.mode ?? "merge";
+  // No providers at all: nothing to write, unless an existing models.json still has providers the
+  // config no longer defines (the last configured provider was removed) and merge mode must drop them.
+  const existingHasProviders =
+    isRecord(params.existingParsed) &&
+    isRecord(params.existingParsed.providers) &&
+    Object.keys(params.existingParsed.providers).length > 0;
+  if (Object.keys(providers).length === 0 && !(mode === "merge" && existingHasProviders)) {
     return { action: "skip" };
   }
 
-  const mode = cfg.models?.mode ?? "merge";
   const secretRefManagedProviders = new Set<string>();
   const normalizedProviders =
     normalizeProviders({
@@ -139,6 +181,8 @@ export async function planOpenClawModelsJson(params: {
     secretRefManagedProviders,
     explicitBaseUrlProviders: resolveExplicitBaseUrlProviders(cfg.models),
     explicitApiKeyProviders: resolveExplicitApiKeyProviders(cfg.models),
+    onDropped: params.onDroppedProviders,
+    agentDir,
   });
   const secretEnforcedProviders =
     enforceSourceManagedProviderSecrets({
@@ -147,7 +191,14 @@ export async function planOpenClawModelsJson(params: {
       sourceSecretDefaults: params.sourceConfigForSecrets?.secrets?.defaults,
       secretRefManagedProviders,
     }) ?? mergedProviders;
-  const nextContents = `${JSON.stringify({ providers: secretEnforcedProviders }, null, 2)}\n`;
+  const nextContents = `${JSON.stringify(
+    {
+      providers: secretEnforcedProviders,
+      [MODELS_JSON_META_KEY]: { configProviders: resolveConfiguredProviderKeys(cfg.models) },
+    },
+    null,
+    2,
+  )}\n`;
 
   if (params.existingRaw === nextContents) {
     return { action: "noop" };

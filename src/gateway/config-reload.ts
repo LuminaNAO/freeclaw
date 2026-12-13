@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import chokidar from "chokidar";
 import { invalidateModelCatalogCache } from "../agents/model-catalog.js";
+import { recordModelProviderChanges } from "../agents/removed-model-providers.js";
 import type { OpenClawConfig, ConfigFileSnapshot, GatewayReloadMode } from "../config/config.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import { isPlainObject } from "../utils.js";
@@ -184,6 +185,7 @@ export function startGatewayConfigReloader(opts: {
   };
 
   const applySnapshot = async (nextConfig: OpenClawConfig) => {
+    const previousConfig = currentConfig;
     const changedPaths = diffConfigPaths(currentConfig, nextConfig);
     currentConfig = nextConfig;
     settings = resolveGatewayReloadSettings(nextConfig);
@@ -216,13 +218,14 @@ export function startGatewayConfigReloader(opts: {
 
     if (
       changedPaths.some((path) =>
-        ["models.providers", "agents.defaults.models"].some(
+        ["models", "agents.defaults.models"].some(
           (prefix) =>
             path === prefix || path.startsWith(`${prefix}.`) || prefix.startsWith(`${path}.`),
         ),
       )
     ) {
       invalidateModelCatalogCache();
+      recordModelProviderChanges(previousConfig, nextConfig);
     }
     await opts.onHotReload(plan, nextConfig);
   };

@@ -338,7 +338,9 @@ describe("models-config", () => {
       await writeAgentModelsJson({
         providers: {
           existing: {
-            baseUrl: "http://localhost:1234/v1",
+            // A remote hand-added provider: kept (a local one the config does not have is dropped,
+            // see models-config.removed-provider.test.ts).
+            baseUrl: "https://existing.example/v1",
             apiKey: "EXISTING_KEY", // pragma: allowlist secret
             api: "openai-completions",
             models: [
@@ -363,7 +365,7 @@ describe("models-config", () => {
         providers: Record<string, { baseUrl?: string }>;
       }>();
 
-      expect(parsed.providers.existing?.baseUrl).toBe("http://localhost:1234/v1");
+      expect(parsed.providers.existing?.baseUrl).toBe("https://existing.example/v1");
       expect(parsed.providers["custom-proxy"]?.baseUrl).toBe("http://localhost:4000/v1");
     });
   });

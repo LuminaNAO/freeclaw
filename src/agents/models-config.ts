@@ -7,8 +7,11 @@ import {
   loadConfig,
 } from "../config/config.js";
 import { createConfigRuntimeEnv } from "../config/env-vars.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveOpenClawAgentDir } from "./agent-paths.js";
 import { planOpenClawModelsJson } from "./models-config.plan.js";
+
+const log = createSubsystemLogger("agents/models-config");
 
 const MODELS_JSON_WRITE_LOCKS = new Map<string, Promise<void>>();
 
@@ -109,6 +112,8 @@ export async function ensureOpenClawModelsJson(
       env,
       existingRaw: existingModelsFile.raw,
       existingParsed: existingModelsFile.parsed,
+      onDroppedProviders: (keys) =>
+        log.info(`dropping providers no longer in config from ${targetPath}: ${keys.join(", ")}`),
     });
 
     if (plan.action === "skip") {

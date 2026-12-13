@@ -2001,6 +2001,7 @@ OpenClaw uses the pi-coding-agent model catalog. Add custom providers via `model
   - SecretRef-managed provider header values are refreshed from source markers (`secretref-env:ENV_VAR_NAME` for env refs, `secretref-managed` for file/exec refs).
   - Empty or missing agent `apiKey`/`baseUrl` fall back to `models.providers` in config.
   - Matching model `contextWindow`/`maxTokens` use the higher value between explicit config and implicit catalog values.
+  - A provider the config no longer defines is dropped from `models.json` in merge mode when `models.json` records it as written from config, or (files without the record) when its `baseUrl` is a local endpoint no configured provider uses; hand-added remote providers and providers with an auth profile are kept. See [Models](/concepts/models#removing-or-replacing-a-provider-hot-reload).
   - Use `models.mode: "replace"` when you want config to fully rewrite `models.json`.
   - Marker persistence is source-authoritative: markers are written from the active source config snapshot (pre-resolution), not from resolved runtime secret values.
 
