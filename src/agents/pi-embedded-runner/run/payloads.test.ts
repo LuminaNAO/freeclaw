@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildPayloads, expectSingleToolErrorPayload } from "./payloads.test-helpers.js";
+import {
+  buildPayloads,
+  expectSinglePayloadText,
+  expectSingleToolErrorPayload,
+} from "./payloads.test-helpers.js";
 
 describe("buildEmbeddedRunPayloads tool-error warnings", () => {
   it("suppresses exec tool errors when verbose mode is off", () => {
@@ -220,5 +224,34 @@ describe("buildEmbeddedRunPayloads messaging fallback reconciliation", () => {
     });
 
     expect(payloads.some((p) => p.isError)).toBe(false);
+  });
+});
+
+describe("buildEmbeddedRunPayloads NO_REPLY anywhere", () => {
+  it("drops assistant text with a standalone NO_REPLY anywhere", () => {
+    for (const text of [
+      "NO_REPLY",
+      "Status line one\nNO_REPLY\nStatus line two",
+      "All quiet. NO_REPLY",
+      "NO_REPLY\nAll quiet.",
+    ]) {
+      expect(buildPayloads({ assistantTexts: [text] }), text).toEqual([]);
+    }
+  });
+
+  it("keeps media and drops the text when the caption carries NO_REPLY", () => {
+    const payloads = buildPayloads({
+      assistantTexts: ["chart\nNO_REPLY\nMEDIA:https://example.com/chart.png"],
+    });
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0]?.text).toBeUndefined();
+    expect(payloads[0]?.mediaUrls).toEqual(["https://example.com/chart.png"]);
+  });
+
+  it("keeps text where the token is only part of a word", () => {
+    expectSinglePayloadText(
+      buildPayloads({ assistantTexts: ["NO_REPLYing is not a word"] }),
+      "NO_REPLYing is not a word",
+    );
   });
 });

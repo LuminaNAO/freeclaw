@@ -2,7 +2,7 @@ import type { AssistantMessage } from "@mariozechner/pi-ai";
 import { parseReplyDirectives } from "../../../auto-reply/reply/reply-directives.js";
 import { shouldSuppressMessagingToolReplies } from "../../../auto-reply/reply/reply-payloads.js";
 import type { ReasoningLevel, VerboseLevel } from "../../../auto-reply/thinking.js";
-import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
+import { containsSilentToken, SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import { formatToolAggregate } from "../../../auto-reply/tool-meta.js";
 import type { OpenClawConfig } from "../../../config/config.js";
 import {
@@ -328,13 +328,16 @@ export function buildEmbeddedRunPayloads(params: {
   let hasUserFacingAssistantReply = false;
   for (const text of answerTexts) {
     const {
-      text: cleanedText,
+      text: parsedText,
       mediaUrls,
       audioAsVoice,
       replyToId,
       replyToTag,
       replyToCurrent,
     } = parseReplyDirectives(text);
+    // A reply with NO_REPLY anywhere is silent like an exact NO_REPLY: no text,
+    // and it does not count as a user-facing reply.
+    const cleanedText = containsSilentToken(parsedText, SILENT_REPLY_TOKEN) ? "" : parsedText;
     if (!cleanedText && (!mediaUrls || mediaUrls.length === 0) && !audioAsVoice) {
       continue;
     }
@@ -400,7 +403,12 @@ export function buildEmbeddedRunPayloads(params: {
   const hasAudioAsVoiceTag = replyItems.some((item) => item.audioAsVoice);
   return replyItems
     .map((item) => ({
-      text: item.text?.trim() ? item.text.trim() : undefined,
+      // NO_REPLY as a standalone token anywhere silences the text as a whole (a
+      // status line next to it must not reach the user); media still goes out.
+      text:
+        item.text?.trim() && !containsSilentToken(item.text, SILENT_REPLY_TOKEN)
+          ? item.text.trim()
+          : undefined,
       mediaUrls: item.media?.length ? item.media : undefined,
       mediaUrl: item.media?.[0],
       isError: item.isError,
@@ -412,9 +420,6 @@ export function buildEmbeddedRunPayloads(params: {
     }))
     .filter((p) => {
       if (!p.text && !p.mediaUrl && (!p.mediaUrls || p.mediaUrls.length === 0)) {
-        return false;
-      }
-      if (p.text && isSilentReplyText(p.text, SILENT_REPLY_TOKEN)) {
         return false;
       }
       return true;
