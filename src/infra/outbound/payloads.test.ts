@@ -52,6 +52,44 @@ describe("normalizeReplyPayloadsForDelivery", () => {
     ]);
   });
 
+  it("drops a text payload with a standalone NO_REPLY anywhere in the text", () => {
+    for (const text of [
+      "Status line one\nNO_REPLY\nStatus line two",
+      "line\nNO_REPLY\nline",
+      "Checked everything. NO_REPLY",
+      "NO_REPLY\nHere is a status line",
+      "All quiet **NO_REPLY**",
+    ]) {
+      expect(normalizeReplyPayloadsForDelivery([{ text }]), text).toEqual([]);
+    }
+  });
+
+  it("removes the text but keeps media and channelData when NO_REPLY appears anywhere", () => {
+    const [withMedia] = normalizeReplyPayloadsForDelivery([
+      { text: "caption\nNO_REPLY\nmore", mediaUrl: "https://x.test/a.png" },
+    ]);
+    expect(withMedia).toMatchObject({ text: "", mediaUrls: ["https://x.test/a.png"] });
+
+    const channelData = { line: { flexMessage: { altText: "Card", contents: {} } } };
+    const [withChannelData] = normalizeReplyPayloadsForDelivery([
+      { text: "status\nNO_REPLY", channelData },
+    ]);
+    expect(withChannelData).toMatchObject({ text: "", channelData });
+  });
+
+  it("still delivers text where the token is only part of a word", () => {
+    const delivered = normalizeReplyPayloadsForDelivery([
+      { text: "NO_REPLYing is not a thing" },
+      { text: "see MY_NO_REPLY_FLAG" },
+      { text: "No reply needed, all good" },
+    ]);
+    expect(delivered.map((payload) => payload.text)).toEqual([
+      "NO_REPLYing is not a thing",
+      "see MY_NO_REPLY_FLAG",
+      "No reply needed, all good",
+    ]);
+  });
+
   it("keeps renderable channel-data payloads and reply-to-current markers", () => {
     expect(
       normalizeReplyPayloadsForDelivery([

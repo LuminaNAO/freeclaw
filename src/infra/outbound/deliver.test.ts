@@ -658,6 +658,60 @@ describe("deliverOutboundPayloads", () => {
     );
   });
 
+  it("sends nothing to the channel when NO_REPLY appears anywhere in a direct message", async () => {
+    const sendTelegram = vi.fn().mockResolvedValue({ messageId: "m1", chatId: "c1" });
+    const sendSignal = vi.fn().mockResolvedValue({ messageId: "s1", timestamp: 1 });
+    await withEnvAsync({ TELEGRAM_BOT_TOKEN: "" }, async () => {
+      const telegramResults = await deliverOutboundPayloads({
+        cfg: { channels: { telegram: { botToken: "tok-1" } } },
+        channel: "telegram",
+        to: "123",
+        payloads: [{ text: "Status line one\nNO_REPLY\nStatus line two" }],
+        deps: { sendTelegram },
+      });
+      expect(telegramResults).toEqual([]);
+    });
+    const signalResults = await deliverOutboundPayloads({
+      cfg: { channels: { signal: {} } },
+      channel: "signal",
+      to: "+1555",
+      payloads: [{ text: "line\nNO_REPLY\nline" }],
+      deps: { sendSignal },
+    });
+    expect(signalResults).toEqual([]);
+    expect(sendTelegram).not.toHaveBeenCalled();
+    expect(sendSignal).not.toHaveBeenCalled();
+  });
+
+  it("sends media without the text when NO_REPLY appears anywhere in its caption", async () => {
+    const sendSignal = vi.fn().mockResolvedValue({ messageId: "s1", timestamp: 1 });
+    await deliverOutboundPayloads({
+      cfg: { channels: { signal: {} } },
+      channel: "signal",
+      to: "+1555",
+      payloads: [{ text: "caption\nNO_REPLY", mediaUrl: "https://x.test/a.png" }],
+      deps: { sendSignal },
+    });
+    expect(sendSignal).toHaveBeenCalledTimes(1);
+    expect(sendSignal.mock.calls[0]?.[1]).toBe("");
+    expect(sendSignal.mock.calls[0]?.[2]).toEqual(
+      expect.objectContaining({ mediaUrl: "https://x.test/a.png" }),
+    );
+  });
+
+  it("still sends a direct message where the token is only part of a word", async () => {
+    const sendSignal = vi.fn().mockResolvedValue({ messageId: "s1", timestamp: 1 });
+    await deliverOutboundPayloads({
+      cfg: { channels: { signal: {} } },
+      channel: "signal",
+      to: "+1555",
+      payloads: [{ text: "NO_REPLYing is not a word" }],
+      deps: { sendSignal },
+    });
+    expect(sendSignal).toHaveBeenCalledTimes(1);
+    expect(sendSignal.mock.calls[0]?.[1]).toBe("NO_REPLYing is not a word");
+  });
+
   it("normalizes payloads and drops empty entries", () => {
     const normalized = normalizeOutboundPayloads([
       { text: "hi" },

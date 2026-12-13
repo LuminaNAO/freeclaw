@@ -4,6 +4,7 @@ import {
   isRenderablePayload,
   shouldSuppressReasoningPayload,
 } from "../../auto-reply/reply/reply-payloads.js";
+import { containsSilentToken } from "../../auto-reply/tokens.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 
 export type NormalizedOutboundPayload = {
@@ -63,9 +64,21 @@ export function normalizeReplyPayloadsForDelivery(
     );
     const hasMultipleMedia = (explicitMediaUrls?.length ?? 0) > 1;
     const resolvedMediaUrl = hasMultipleMedia ? undefined : explicitMediaUrl;
+    // Shared outbound guard: no channel send may carry the silent token. A
+    // standalone NO_REPLY anywhere in the text (any line, leading, trailing or
+    // mid-text, optionally **bold**) silences the text as a whole, so a status
+    // line written next to it never reaches the user. Media and channelData
+    // still go out without the text; word-joined forms ("NO_REPLYing") pass.
+    const silentAnywhere = containsSilentToken(parsed.text);
+    const hasChannelData = Boolean(
+      payload.channelData && Object.keys(payload.channelData).length > 0,
+    );
+    if (silentAnywhere && mergedMedia.length === 0 && !hasChannelData) {
+      continue;
+    }
     const next: ReplyPayload = {
       ...payload,
-      text: parsed.text ?? "",
+      text: silentAnywhere ? "" : (parsed.text ?? ""),
       mediaUrls: mergedMedia.length ? mergedMedia : undefined,
       mediaUrl: resolvedMediaUrl,
       replyToId: payload.replyToId ?? parsed.replyToId,
