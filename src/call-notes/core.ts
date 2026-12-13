@@ -5,6 +5,8 @@ import {
   formatCallSessionTurn,
   formatCallTranscriptDocument,
   formatCallTranscriptPost,
+  formatSpeakerAttributionWarning,
+  UNKNOWN_SPEAKER,
   type SpeakingMark,
 } from "./format.js";
 import { ensurePrivateDir, type CallRecorder, type StartCallRecorder } from "./recorder.js";
@@ -273,7 +275,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
   };
 
   const participantName = (call: ActiveCall, id: string) =>
-    call.participants.get(id)?.trim() || "Unknown";
+    call.participants.get(id)?.trim() || UNKNOWN_SPEAKER;
 
   const transcribeCall = (call: ActiveCall, filePath: string) =>
     transcribeCallTurns({
@@ -335,6 +337,17 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
             call.conversation.kind === "group"
               ? [...call.participants.keys()].map((id) => participantName(call, id))
               : undefined;
+          // §6.8: a group transcript is labelled by speaker; when it cannot be, it says so (a
+          // 1:1 call has one other speaker and is never split).
+          const speakerWarning =
+            call.conversation.kind === "group" && result.attribution
+              ? formatSpeakerAttributionWarning(result.attribution.unavailable)
+              : undefined;
+          if (speakerWarning) {
+            deps.log(
+              `${tag(call.source)}: call ${call.callId}: speaker attribution unavailable (${result.attribution?.unavailable})`,
+            );
+          }
           // Operator (12 Dec 2026): the transcript is a file, and the chat gets one short line. A raw
           // transcript dump straight into the chat is what he called out; keep that only as the fallback.
           const post = formatCallTranscriptPost({
@@ -356,6 +369,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
                   startedAt: new Date(call.connectedAt),
                   durationMs,
                   timeZone: deps.userTimezone,
+                  speakerWarning,
                 }),
                 names,
                 durationMs,
@@ -387,6 +401,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
                 label: call.source.turnLabel,
                 turns: result.turns,
                 names,
+                speakerWarning,
               }),
             );
           } catch (err) {
@@ -535,7 +550,9 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
             call.participants.set(event.participantId, undefined);
           }
           call.speaking.push({
-            atMs: receivedAt - call.connectedAt,
+            // The source may know the edge happened earlier than it was delivered (a debounced
+            // start is confirmed a few hundred ms late): place it where it really was.
+            atMs: receivedAt - Math.max(0, event.agoMs ?? 0) - call.connectedAt,
             id: event.participantId,
             speaking: event.speaking,
           });

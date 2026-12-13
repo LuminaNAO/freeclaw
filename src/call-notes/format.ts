@@ -8,7 +8,19 @@ export function formatCallDuration(ms: number): string {
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
 
-export type CallTranscriptTurn = { speaker: string; text: string };
+/** One speaker turn; `startMs` is where it starts in the call (§6.8: `[m:ss] Name: text`). */
+export type CallTranscriptTurn = { speaker: string; text: string; startMs?: number };
+
+/** The name of a speaker the core cannot name (§6.8). */
+export const UNKNOWN_SPEAKER = "Unknown";
+
+/**
+ * §6.8: the warning line a group transcript carries when it could not be split by speaker. The
+ * transcript is then one block; the header already lists who was in the call.
+ */
+export function formatSpeakerAttributionWarning(reason: string): string {
+  return `Warning: speaker attribution unavailable (${reason}); the transcript is one block.`;
+}
 
 /**
  * The transcript file. Operator (12 Dec 2026): the raw transcript is not pasted into the chat; it goes
@@ -22,14 +34,19 @@ export function formatCallTranscriptDocument(params: {
   startedAt: Date;
   durationMs: number;
   timeZone?: string;
+  /** §6.8: a group call that could not be split by speaker says so in one line. */
+  speakerWarning?: string;
 }): string {
   const duration = formatCallDuration(params.durationMs);
   const names = params.names?.length ? `, ${params.names.join(", ")}` : "";
-  const body = formatCallTranscriptBody(params.text, params.turns) || "no speech detected";
+  const body =
+    formatCallTranscriptBody(params.text, params.turns, { timestamps: true }) ||
+    "no speech detected";
   const when =
     formatZonedTimestamp(params.startedAt, { timeZone: params.timeZone }) ??
     params.startedAt.toISOString();
-  return `Call transcript (${when}, ${duration}${names})\n\n${body}\n`;
+  const warning = params.speakerWarning ? `${params.speakerWarning}\n\n` : "";
+  return `Call transcript (${when}, ${duration}${names})\n\n${warning}${body}\n`;
 }
 
 /**
@@ -64,15 +81,31 @@ export function formatCallNotesNotice(params: {
   const names = params.names?.length ? `, ${params.names.join(", ")}` : "";
   return `Call notes (${formatCallDuration(params.durationMs)}${names}): transcript attached.`;
 }
+/**
+ * The transcript text: one line per speaker turn (`Name: text`; with `timestamps`, §6.8's
+ * `[m:ss] Name: text` where m:ss is the turn's start in the call), or the plain text without
+ * turns. A turn with no name is `Unknown`, never an unlabelled line.
+ */
 export function formatCallTranscriptBody(
   text: string | undefined,
   turns?: readonly CallTranscriptTurn[],
+  options: { timestamps?: boolean } = {},
 ): string {
   if (turns?.length) {
     return turns
-      .map((turn) => ({ speaker: turn.speaker, text: turn.text.trim() }))
+      .map((turn) => ({
+        ...turn,
+        speaker: turn.speaker.trim() || UNKNOWN_SPEAKER,
+        text: turn.text.trim(),
+      }))
       .filter((turn) => turn.text)
-      .map((turn) => `${turn.speaker}: ${turn.text}`)
+      .map((turn) => {
+        const at =
+          options.timestamps && typeof turn.startMs === "number"
+            ? `[${formatCallDuration(turn.startMs)}] `
+            : "";
+        return `${at}${turn.speaker}: ${turn.text}`;
+      })
       .join("\n");
   }
   return text?.trim() ?? "";
@@ -86,12 +119,15 @@ export function formatCallSessionTurn(
     label?: string;
     turns?: readonly CallTranscriptTurn[];
     names?: readonly string[];
+    /** §6.8: the agent is told when the speakers are unknown, so it does not guess. */
+    speakerWarning?: string;
   } = {},
 ): string {
   const label = options.label ?? "Signal voice call";
   const names = options.names?.length ? `, ${options.names.join(", ")}` : "";
   const body = formatCallTranscriptBody(text, options.turns) || "no speech detected";
-  return `[${label}, ${formatCallDuration(durationMs)}${names}] ${body}`;
+  const warning = options.speakerWarning ? `${options.speakerWarning}\n` : "";
+  return `[${label}, ${formatCallDuration(durationMs)}${names}] ${warning}${body}`;
 }
 
 export type SpeakingMark = { atMs: number; id: string; speaking: boolean };

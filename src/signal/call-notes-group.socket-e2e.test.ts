@@ -42,6 +42,7 @@ const SELF = "99999999-9999-4999-8999-999999999999";
 const ALICE = "a1a1a1a1-0000-4000-8000-000000000001";
 const BOB = "b2b2b2b2-0000-4000-8000-000000000002";
 const MALLORY = "c3c3c3c3-0000-4000-8000-000000000003";
+const CAROL = "c4c4c4c4-0000-4000-8000-000000000004";
 const GROUP = "Z3JvdXAtZW5hYmxlZC0wMDAwMDAwMDAwMDAwMDAwMDA=";
 const OTHER_GROUP = "Z3JvdXAtb3RoZXItMDAwMDAwMDAwMDAwMDAwMDAwMDA=";
 
@@ -103,7 +104,7 @@ const server = net.createServer((c) => {
         }
         // An opaque message before any call runs: ignored.
         play(50, () => opaque("${ALICE}", 2, "RUFSTFk="));
-        if (scenario === "join" || scenario === "maxMinutes" || scenario === "noSpeaking") {
+        if (scenario === "join" || scenario === "maxMinutes" || scenario === "noSpeaking" || scenario === "threeSpeakers") {
           play(150, () => groupCallUpdate("${OTHER_GROUP}", "${BOB}", "Bob"));
           play(250, () => groupCallUpdate("${GROUP}", "${ALICE}", "Alice"));
           // Media keys once the call runs: a member's, a non-member's.
@@ -122,14 +123,19 @@ const server = net.createServer((c) => {
             { aci: "${ALICE}", memberId: "QUxJQ0U=" },
             { aci: "${BOB}", memberId: "Qk9C" },
             { aci: "${SELF}", memberId: "U0VMRg==" },
-          ],
+          ].concat(scenario === "threeSpeakers" ? [{ aci: "${CAROL}", memberId: "Q0FST0w=" }] : []),
         }, id: req.id });
       } else if (req.method === "listContacts") {
         send({ result: [
           { uuid: "${ALICE}", profile: { givenName: "Alice", familyName: "Archer" } },
           { uuid: "${BOB}", name: "Bob B" },
+          { uuid: "${CAROL}", profile: { givenName: "Carol" } },
         ], id: req.id });
       } else if (req.method === "send") {
+        // The transcript file is removed once posted: keep a copy to check what was sent.
+        for (const a of (req.params && req.params.attachments) || []) {
+          try { fs.appendFileSync(process.env.FAKE_ATTACH_LOG, JSON.stringify({ path: a, body: fs.readFileSync(a, "utf8") }) + "\n"); } catch {}
+        }
         send({ result: { timestamp: 42 }, id: req.id });
       } else {
         send({ result: {}, id: req.id });
@@ -173,6 +179,20 @@ rl.on("line", (line) => {
     setTimeout(() => out({ type: "joined" }), 50);
     setTimeout(() => out({ type: "participants", participants: [
       { aci: "${ALICE}", demuxId: 32 }, { aci: "${BOB}", demuxId: 64 }, { aci: "${SELF}", demuxId: 96 } ] }), 80);
+    if (mode === "threeSpeakers") {
+      // §6.8 tunnel events: participants with joined/left, speaking with demuxId and agoMs.
+      const p = (aci, demuxId) => ({ aci, demuxId });
+      setTimeout(() => out({ type: "participants", participants: [p("${ALICE}", 32), p("${BOB}", 64), p("${SELF}", 96), p("${CAROL}", 128)],
+        joined: [p("${CAROL}", 128)], left: [] }), 100);
+      const say = (at, aci, demuxId, state) => setTimeout(() => out({ type: "speaking", aci, demuxId, state, agoMs: 200 }), at);
+      say(250, "${ALICE}", 32, "start"); say(2200, "${ALICE}", 32, "stop");
+      say(2300, "${BOB}", 64, "start"); say(4200, "${BOB}", 64, "stop");
+      say(4300, "${CAROL}", 128, "start"); say(6200, "${CAROL}", 128, "stop");
+      setTimeout(() => out({ type: "participants", participants: [p("${SELF}", 96)], joined: [],
+        left: [p("${ALICE}", 32), p("${BOB}", 64), p("${CAROL}", 128)] }), 6400);
+      setTimeout(() => end("empty"), 6500);
+      return;
+    }
     if (mode !== "noSpeaking") {
       setTimeout(() => out({ type: "speaking", aci: "${ALICE}", state: "start" }), 150);
       setTimeout(() => out({ type: "speaking", aci: "${ALICE}", state: "stop" }), 2200);
@@ -214,7 +234,7 @@ const fs = require("fs");
 const file = process.argv[2];
 fs.appendFileSync(process.env.FAKE_STT_LOG, file + "\n");
 const m = /turn-(\d+)\.wav$/.exec(file);
-const said = ["let us move the launch to friday", "friday works for me"];
+const said = ["let us move the launch to friday", "friday works for me", "then I will book the room"];
 process.stdout.write((m ? said[Number(m[1])] ?? "and more" : "the whole call in one block") + "\n");
 `;
 
@@ -268,6 +288,7 @@ async function startHarness(params: {
     recorder: path.join(root, "recorder.log"),
     stt: path.join(root, "stt.log"),
     tunnelCount: path.join(root, "tunnel.count"),
+    attach: path.join(root, "attachments.log"),
   };
   for (const f of Object.values(files)) {
     fs.writeFileSync(f, "");
@@ -280,6 +301,7 @@ async function startHarness(params: {
     FAKE_TUNNEL_MODE: params.tunnelMode ?? params.scenario,
     FAKE_RECORDER_LOG: files.recorder,
     FAKE_STT_LOG: files.stt,
+    FAKE_ATTACH_LOG: files.attach,
   });
   const audioRoot = path.join(root, "state", "call-notes");
   const callNotes =
@@ -383,6 +405,9 @@ async function startHarness(params: {
     }
   };
   const logLines = () => runtime.log.mock.calls.map((c) => String(c[0]));
+  /** The transcript files as signal-cli was asked to send them. */
+  const attachments = () =>
+    lines(files.attach).map((l) => JSON.parse(l) as { path: string; body: string });
   return {
     root,
     audioRoot,
@@ -395,6 +420,7 @@ async function startHarness(params: {
     tunnelLog,
     tunnelStdin,
     recorderRuns,
+    attachments,
     stop,
   };
 }
@@ -532,13 +558,53 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
     }
   }, 30_000);
 
-  it("without speaking events: one block plus who was in the call", async () => {
+  it("without speaking events: one block plus who was in the call, and a warning line", async () => {
     const h = await startHarness({ scenario: "noSpeaking" });
     try {
       await waitFor(() => h.sends().length >= 1);
       expect(h.sends()[0]?.message).toMatch(
         /^Call notes \([^)]*, Alice Archer, Bob B\): transcript attached\.$/,
       );
+      const [file] = h.attachments();
+      expect(file?.body).toMatch(
+        /^Call transcript \([^)]*, Alice Archer, Bob B\)\n\nWarning: speaker attribution unavailable \(the call reported no speaking events\); the transcript is one block\.\n\nthe whole call in one block\n$/,
+      );
+    } finally {
+      await h.stop();
+    }
+  }, 30_000);
+
+  it("§6.8: three members speaking: every transcript line is `[m:ss] Name: text` with names from the member list", async () => {
+    const h = await startHarness({ scenario: "threeSpeakers" });
+    try {
+      await waitFor(() => h.sends().length >= 1);
+      // getGroupCallAuth answered by the fake signal-cli; every member looked up by name.
+      expect(h.rpc().filter((e) => e.method === "getGroupCallAuth")).toHaveLength(1);
+      const lookups = h
+        .rpc()
+        .filter((e) => e.method === "listContacts")
+        .flatMap((e) => (e.params?.recipient as string[]) ?? []);
+      expect(new Set(lookups)).toEqual(new Set([ALICE, BOB, CAROL]));
+      expect(h.sends()[0]?.message).toMatch(
+        /^Call notes \([^)]*, Alice Archer, Bob B, Carol\): transcript attached\.$/,
+      );
+      const [file] = h.attachments();
+      const [header, body] = (file?.body ?? "").split("\n\n");
+      expect(header).toMatch(/^Call transcript \([^)]*, Alice Archer, Bob B, Carol\)$/);
+      const lines = (body ?? "").trim().split("\n");
+      expect(lines.map((l) => l.replace(/^\[\d+:\d{2}\] /, ""))).toEqual([
+        "Alice Archer: let us move the launch to friday",
+        "Bob B: friday works for me",
+        "Carol: then I will book the room",
+      ]);
+      // Every line is labelled with a time and a speaker; none is Unknown here.
+      for (const line of lines) {
+        expect(line).toMatch(/^\[\d+:\d{2}\] (Alice Archer|Bob B|Carol): \S/);
+      }
+      expect(file?.body).not.toContain("Warning");
+      // The session turn carries the same labelled turns.
+      const ctx = replyMock.mock.calls[0]?.[0] as Record<string, unknown>;
+      expect(String(ctx.BodyForAgent)).toContain("Carol: then I will book the room");
     } finally {
       await h.stop();
     }

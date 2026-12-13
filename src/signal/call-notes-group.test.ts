@@ -8,6 +8,7 @@ import { createSignalGroupCallSource, type GroupTunnelProcess } from "./call-not
 
 const ALICE = "a1a1a1a1-0000-4000-8000-000000000001";
 const MALLORY = "c3c3c3c3-0000-4000-8000-000000000003";
+const SELF = "99999999-9999-4999-8999-999999999999";
 const GROUP = "Z3JvdXAtZW5hYmxlZC0wMDAwMDAwMDAwMDAwMDAwMDA=";
 
 function fakeTunnel(opts: { ready?: boolean; ignoreLeave?: boolean } = {}) {
@@ -128,6 +129,56 @@ describe("signal-group source", () => {
     ]);
     expect(t.written.filter((m) => m.type === "leave")).toHaveLength(1);
     expect(events.at(-1)).toEqual({ type: "ended", callId, reason: "leave" });
+  });
+
+  it("§6.8: speaking events carry agoMs (capped) and ignore our own ACI; every member is looked up by name at join", async () => {
+    const t = fakeTunnel();
+    const rpc = vi.fn(async (method: string) =>
+      method === "getGroupCallAuth"
+        ? {
+            membershipProof: "cHJvb2Y=",
+            groupId: "AAEC",
+            members: [
+              { aci: ALICE, memberId: "QQ==" },
+              { aci: MALLORY, memberId: "Qg==" },
+              { aci: SELF, memberId: "Qw==" },
+            ],
+          }
+        : [],
+    );
+    const events: CallSourceEvent[] = [];
+    const source = createSignalGroupCallSource({
+      groupTunnelBin: "/opt/tunnel/signal-group-call-tunnel",
+      rpc,
+      selfAci: SELF,
+      sink: () => (e) => events.push(e),
+      spawnTunnel: () => t.proc,
+      log: () => {},
+      error: () => {},
+      exitGraceMs: 50,
+      readyTimeoutMs: 100,
+    });
+    source.onGroupCallUpdate({ groupId: GROUP, starter: { uuid: ALICE } });
+    const callId = offeredId(events);
+    await source.accept(callId);
+    // Names for every member but ourselves, before the call is reported joined.
+    expect(rpc).toHaveBeenCalledWith("listContacts", { recipient: [ALICE, MALLORY] });
+    const out = (o: Record<string, unknown>) =>
+      (t.proc.stdout as PassThrough).write(`${JSON.stringify(o)}\n`);
+    out({ type: "speaking", aci: ALICE, demuxId: 32, state: "start", agoMs: 400 });
+    out({ type: "speaking", aci: ALICE, demuxId: 32, state: "stop", agoMs: 999_999 });
+    out({ type: "speaking", aci: ALICE, demuxId: 32, state: "start" });
+    out({ type: "speaking", aci: ALICE, demuxId: 32, state: "start", agoMs: -5 });
+    out({ type: "speaking", aci: SELF, demuxId: 96, state: "start", agoMs: 200 });
+    await new Promise((r) => setTimeout(r, 20));
+    const speaking = events.filter((e) => e.type === "speaking");
+    expect(speaking).toEqual([
+      { type: "speaking", callId, participantId: ALICE, speaking: true, agoMs: 400 },
+      { type: "speaking", callId, participantId: ALICE, speaking: false, agoMs: 5_000 },
+      { type: "speaking", callId, participantId: ALICE, speaking: true },
+      { type: "speaking", callId, participantId: ALICE, speaking: true },
+    ]);
+    await source.dispose();
   });
 
   it("a tunnel that never reports ready fails the join and is stopped", async () => {

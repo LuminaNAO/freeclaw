@@ -6,6 +6,7 @@ import {
   formatCallSessionTurn,
   formatCallTranscriptDocument,
   formatCallTranscriptPost,
+  formatSpeakerAttributionWarning,
 } from "./format.js";
 
 describe("call notes formatting", () => {
@@ -72,6 +73,45 @@ describe("call notes formatting", () => {
         timeZone: "UTC",
       }),
     ).toBe("Call transcript (2026-12-01 03:04 UTC, 1:15, Alice, Bob)\n\nAlice: one\nBob: two\n");
+    // §6.8: turns with their start in the call get `[m:ss] Name: text`; a blank name is Unknown.
+    expect(
+      formatCallTranscriptDocument({
+        text: "ignored",
+        turns: [
+          { speaker: "Alice", text: "one", startMs: 0 },
+          { speaker: " ", text: "two", startMs: 65_400 },
+        ],
+        names: ["Alice"],
+        startedAt: new Date("2026-12-01T03:04:00Z"),
+        durationMs: 75_000,
+        timeZone: "UTC",
+      }),
+    ).toBe(
+      "Call transcript (2026-12-01 03:04 UTC, 1:15, Alice)\n\n[0:00] Alice: one\n[1:05] Unknown: two\n",
+    );
+    // The session turn keeps `Name: text` (no times) and carries the warning when given.
+    expect(
+      formatCallSessionTurn("all of it", 9_000, {
+        label: "Signal group call",
+        names: ["Alice", "Bob"],
+        speakerWarning: formatSpeakerAttributionWarning("no speaking events"),
+      }),
+    ).toBe(
+      "[Signal group call, 0:09, Alice, Bob] Warning: speaker attribution unavailable (no speaking events); the transcript is one block.\nall of it",
+    );
+    expect(
+      formatCallTranscriptDocument({
+        text: "all of it",
+        names: ["Alice", "Bob"],
+        startedAt: new Date("2026-12-01T03:04:00Z"),
+        durationMs: 9_000,
+        timeZone: "UTC",
+        speakerWarning: formatSpeakerAttributionWarning("no speaking events"),
+      }),
+    ).toBe(
+      "Call transcript (2026-12-01 03:04 UTC, 0:09, Alice, Bob)\n\n" +
+        "Warning: speaker attribution unavailable (no speaking events); the transcript is one block.\n\nall of it\n",
+    );
     expect(
       formatCallSessionTurn("x", 1_000, { label: "Signal group call", names: ["Alice"] }),
     ).toBe("[Signal group call, 0:01, Alice] x");

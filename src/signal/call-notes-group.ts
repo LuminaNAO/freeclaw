@@ -25,6 +25,8 @@ export const SIGNAL_SFU_URL = "https://sfu.voip.signal.org";
 const TUNNEL_EXIT_GRACE_MS = 5_000;
 const TUNNEL_READY_TIMEOUT_MS = 30_000;
 const MAX_TUNNEL_LINE = 64 * 1024;
+/** The most a tunnel's `speaking.agoMs` may move an edge back (its debounce is 1 s at most). */
+const MAX_SPEAKING_AGO_MS = 5_000;
 /** An offer the core has not answered within this time is stale and never blocks the group. */
 const OFFER_STALE_MS = 60_000;
 
@@ -249,11 +251,18 @@ export function createSignalGroupCallSource(params: {
           aci !== selfAci &&
           (msg.state === "start" || msg.state === "stop")
         ) {
+          // §6.8: the tunnel dates a debounced edge `agoMs` before its line (capped: a stale or
+          // bogus value must not move a turn by more than the debounce can explain).
+          const ago =
+            typeof msg.agoMs === "number" && Number.isFinite(msg.agoMs)
+              ? Math.min(Math.max(0, msg.agoMs), MAX_SPEAKING_AGO_MS)
+              : 0;
           sink({
             type: "speaking",
             callId: call.callId,
             participantId: aci,
             speaking: msg.state === "start",
+            ...(ago > 0 ? { agoMs: ago } : {}),
           });
         }
         return;
@@ -325,6 +334,11 @@ export function createSignalGroupCallSource(params: {
       throw new Error("a group call is already running");
     }
     const auth = parseAuth(await params.rpc("getGroupCallAuth", { groupId }));
+    // §6.8: speaker names come from the group member list. Look every member up now, while the
+    // tunnel starts, so a member who speaks has a name by the time the transcript is written.
+    const memberNames = lookupNames(
+      auth.members.map((m) => m.aci).filter((aci) => aci !== selfAci),
+    );
     const call: Running = {
       callId,
       groupId,
@@ -393,8 +407,10 @@ export function createSignalGroupCallSource(params: {
       await stopTunnel(call);
       throw new Error("the group call tunnel did not report an output device");
     }
+    await memberNames;
+    const named = auth.members.filter((m) => profileNames.has(m.aci) || seenNames.has(m.aci));
     params.log(
-      `call notes (signal-group): joining the group call (${auth.members.length} members)`,
+      `call notes (signal-group): joining the group call (${auth.members.length} members, ${named.length} with a name)`,
     );
     return { outputDevice };
   };

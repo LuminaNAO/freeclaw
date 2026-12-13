@@ -38,7 +38,14 @@ export type CallSourceEvent =
       inputDevice?: string;
     }
   | { type: "participants"; callId: string; list: CallParticipant[] }
-  | { type: "speaking"; callId: string; participantId: string; speaking: boolean }
+  | {
+      type: "speaking";
+      callId: string;
+      participantId: string;
+      speaking: boolean;
+      /** How long before delivery the edge really happened (a debounced detector's delay). */
+      agoMs?: number;
+    }
   | { type: "ended"; callId: string; reason?: string };
 
 export type CallDeclineReason = "not-allowed" | "busy" | "stopping";

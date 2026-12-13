@@ -526,8 +526,9 @@ describe("call notes core: group calls", () => {
     expect(t.files[0]?.to).toEqual(group());
     expect(t.files[0]?.caption).toBe("Call notes (1:05, Alice, Bob): transcript attached.");
     expect(t.files[0]?.body).toContain("please move the budget meeting");
+    // §6.8: no speaking events, so the turn says the speakers are unknown.
     expect(t.turnTexts()).toEqual([
-      "[Signal group call, 1:05, Alice, Bob] please move the budget meeting to thursday",
+      "[Signal group call, 1:05, Alice, Bob] Warning: speaker attribution unavailable (the call reported no speaking events); the transcript is one block.\nplease move the budget meeting to thursday",
     ]);
   });
 
@@ -579,7 +580,11 @@ describe("call notes core: group calls", () => {
       { file: "turn-2.wav", seconds: 3 },
     ]);
     expect(t.files[0]?.caption).toBe("Call notes (0:09, Alice, Bob): transcript attached.");
-    expect(t.files[0]?.body).toContain("Alice: hello everyone");
+    // §6.8: the file has one line per turn, `[m:ss] Name: text`, and no warning.
+    expect(t.files[0]?.body).toBe(
+      "Call transcript (2023-11-14 22:13 UTC, 0:09, Alice, Bob)\n\n" +
+        "[0:00] Alice: hello everyone\n[0:03] Bob: hi alice\n[0:06] Alice: let us start\n",
+    );
     expect(t.turnTexts()).toEqual([
       "[Signal group call, 0:09, Alice, Bob] Alice: hello everyone\nBob: hi alice\nAlice: let us start",
     ]);
@@ -587,7 +592,7 @@ describe("call notes core: group calls", () => {
     expect(fs.existsSync(path.join(root, "call-notes", "g1"))).toBe(false);
   });
 
-  it("without speaking events: one block plus who was in the call", async () => {
+  it("without speaking events: one block plus who was in the call, and a warning line", async () => {
     const t = setup();
     const sink = t.core.attach(fakeSource("group").source);
     sink(offered("g1", group()));
@@ -598,7 +603,75 @@ describe("call notes core: group calls", () => {
     await t.core.idle();
     expect(t.transcribe).toHaveBeenCalledTimes(1);
     expect(t.files[0]?.caption).toBe("Call notes (0:00, Alice, Unknown): transcript attached.");
-    expect(t.files[0]?.body).toContain("please move the budget meeting to thursday");
+    // §6.8: who was in the call (header), the warning, then the one block.
+    expect(t.files[0]?.body).toBe(
+      "Call transcript (2023-11-14 22:13 UTC, 0:00, Alice, Unknown)\n\n" +
+        "Warning: speaker attribution unavailable (the call reported no speaking events); the transcript is one block.\n\n" +
+        "please move the budget meeting to thursday\n",
+    );
+  });
+
+  it("a 1:1 call is never split and never carries the attribution warning", async () => {
+    const t = setup();
+    const sink = t.core.attach(fakeSource("direct").source);
+    sink(offered("7"));
+    sink({ type: "connected", callId: "7" });
+    sink({ type: "ended", callId: "7" });
+    await t.core.idle();
+    expect(t.files[0]?.body).not.toContain("Warning");
+    expect(t.turnTexts()[0]).not.toContain("Warning");
+  });
+
+  it("§6.8: three members' turns are labelled; a speaker with no name is Unknown; agoMs dates the edge", async () => {
+    const said = ["good morning", "morning", "who is that", "just me"];
+    let index = 0;
+    const cuts: number[] = [];
+    const t = setup({
+      recorderSeconds: 12,
+      transcribe: async ({ filePath }) => {
+        cuts.push((fs.statSync(filePath).size - 44) / 96_000);
+        return { text: said[index++], outcome: "transcribed" };
+      },
+    });
+    const CAROL = "c4c4c4c4-0000-4000-8000-000000000004";
+    const STRANGER = "d5d5d5d5-0000-4000-8000-000000000005";
+    const sink = t.core.attach(fakeSource("group").source);
+    sink(offered("g1", group()));
+    sink({ type: "connected", callId: "g1" });
+    sink({
+      type: "participants",
+      callId: "g1",
+      list: [
+        { id: ALICE, name: "Alice" },
+        { id: BOB, name: "Bob" },
+        { id: CAROL, name: "Carol" },
+      ],
+    });
+    await t.core.idle();
+    const speak = (id: string, on: boolean, agoMs?: number) =>
+      sink({ type: "speaking", callId: "g1", participantId: id, speaking: on, agoMs });
+    speak(ALICE, true);
+    t.advance(3_400);
+    // Bob started 400 ms before the line (the tunnel's debounce): his turn starts at 3 s.
+    speak(BOB, true, 400);
+    t.advance(2_600);
+    speak(CAROL, true);
+    t.advance(3_000);
+    // Never named by the source: Unknown, never an unlabelled line.
+    speak(STRANGER, true);
+    t.advance(3_000);
+    sink({ type: "ended", callId: "g1" });
+    await t.core.idle();
+    expect(cuts).toEqual([3, 3, 3, 3]);
+    expect(t.files[0]?.body).toBe(
+      "Call transcript (2023-11-14 22:13 UTC, 0:12, Alice, Bob, Carol, Unknown)\n\n" +
+        "[0:00] Alice: good morning\n[0:03] Bob: morning\n[0:06] Carol: who is that\n[0:09] Unknown: just me\n",
+    );
+    // Every transcript line is labelled.
+    const body = (t.files[0]?.body ?? "").split("\n\n")[1] ?? "";
+    for (const line of body.trim().split("\n")) {
+      expect(line).toMatch(/^\[\d+:\d{2}\] (Alice|Bob|Carol|Unknown): \S/);
+    }
   });
 
   it("one call at a time across sources; maxMinutes applies to group calls", async () => {
