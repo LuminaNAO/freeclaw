@@ -99,6 +99,18 @@ describe("deliverAgentCommandResult", () => {
     );
   });
 
+  it("hands no text to the channel when NO_REPLY appears anywhere in the reply", async () => {
+    await runDelivery({
+      opts: { message: "hello", deliver: true, channel: "signal", to: "+15551234567" },
+      resultText: "Status line one\nNO_REPLY\nStatus line two",
+    });
+
+    const call = mocks.deliverOutboundPayloads.mock.calls.at(-1) as unknown as
+      | [{ payloads: Array<{ text?: string }> }]
+      | undefined;
+    expect(call?.[0]?.payloads ?? []).toEqual([]);
+  });
+
   it("falls back to session accountId for implicit delivery", async () => {
     await runDelivery({
       opts: {

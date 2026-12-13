@@ -46,11 +46,6 @@ import {
   type ThinkLevel,
   type VerboseLevel,
 } from "../auto-reply/thinking.js";
-import {
-  isSilentReplyText,
-  SILENT_REPLY_TOKEN,
-  stripSilentTokenEdges,
-} from "../auto-reply/tokens.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveCommandSecretRefsViaGateway } from "../cli/command-secret-gateway.js";
 import { getAgentRuntimeCommandSecretTargetIds } from "../cli/command-secret-targets.js";
@@ -782,16 +777,11 @@ async function agentCommandInternal(
       });
     }
 
-    // Same rule as channel delivery (normalizeReplyPayload): a NO_REPLY bundled
-    // with real text is stripped from either edge, never printed or dropped.
-    // An exact NO_REPLY is left alone here — the CLI shows what the model said.
-    const payloads = (result.payloads ?? []).map((payload) =>
-      payload.text &&
-      payload.text.includes(SILENT_REPLY_TOKEN) &&
-      !isSilentReplyText(payload.text, SILENT_REPLY_TOKEN)
-        ? { ...payload, text: stripSilentTokenEdges(payload.text, SILENT_REPLY_TOKEN) }
-        : payload,
-    );
+    // NO_REPLY is handled by the shared outbound layer (normalizeOutboundPayloads /
+    // deliverOutboundPayloads): a payload with the token anywhere has its text
+    // dropped as a whole. Stripping the token here first would turn
+    // "status NO_REPLY" into "status" and let it through, so pass payloads as is.
+    const payloads = result.payloads ?? [];
     return await deliverAgentCommandResult({
       cfg,
       deps,
