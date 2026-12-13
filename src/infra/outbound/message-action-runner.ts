@@ -511,9 +511,11 @@ async function handleSendAction(ctx: ResolvedActionContext): Promise<MessageActi
     });
   }
   if (outboundRoute && !dryRun) {
+    // oxlint-disable-next-line no-underscore-dangle
     params.__sessionKey = outboundRoute.sessionKey;
   }
   if (agentId) {
+    // oxlint-disable-next-line no-underscore-dangle
     params.__agentId = agentId;
   }
   const mirrorMediaUrls =
