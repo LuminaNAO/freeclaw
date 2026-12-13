@@ -84,6 +84,11 @@ import { createPreparedEmbeddedPiSettingsManager } from "../../pi-project-settin
 import { applyPiAutoCompactionGuard } from "../../pi-settings.js";
 import { toClientToolDefinitions } from "../../pi-tool-definition-adapter.js";
 import { createOpenClawCodingTools, resolveToolLoopDetectionConfig } from "../../pi-tools.js";
+import {
+  beginProviderRetryAttempt,
+  currentProviderRetryBudget,
+  ensureProviderRetryFetchGuard,
+} from "../../provider-retry-guard.js";
 import { resolveSandboxContext } from "../../sandbox.js";
 import { resolveSandboxRuntimeStatus } from "../../sandbox/runtime-status.js";
 import { isXaiProvider } from "../../schema/clean-for-xai.js";
@@ -1443,6 +1448,16 @@ export async function runEmbeddedAttempt(
   ensureGlobalUndiciStreamTimeouts(
     isLocalInferenceProvider(params.provider) ? { timeoutMs: 2_147_000_000 } : undefined,
   );
+  // A long retry-after never holds the session: the run's provider retry budget caps every wait
+  // the SDKs would make for this model's requests (provider-retry-guard.ts).
+  ensureProviderRetryFetchGuard();
+  const retryBudget = currentProviderRetryBudget();
+  if (retryBudget) {
+    beginProviderRetryAttempt(retryBudget, {
+      provider: params.provider,
+      baseUrl: params.model.baseUrl,
+    });
+  }
 
   const runStartMs = Date.now();
   logAttemptStart({
@@ -1916,6 +1931,11 @@ export async function runEmbeddedAttempt(
         settingsManager,
         contextEngineInfo: params.contextEngine?.info,
       });
+      // Once a provider wait was refused (over the retry-after cap), the session's own auto-retry
+      // must not try the same request again: the run decides (fallbacks, else the plain error).
+      if (retryBudget) {
+        retryBudget.onGiveUp = () => settingsManager.applyOverrides({ retry: { enabled: false } });
+      }
 
       // Sets compaction/pruning runtime state and returns extension factories
       // that must be passed to the resource loader for the safeguard to be active.

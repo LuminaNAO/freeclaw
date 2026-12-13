@@ -60,7 +60,13 @@ import {
   pickFallbackThinkingLevel,
   type FailoverReason,
 } from "../pi-embedded-helpers.js";
+import { PLAIN_UNAVAILABLE_TEXT as PROVIDER_UNAVAILABLE_TEXT } from "../plain-failure.js";
 import { markProviderQuotaExhausted, shouldOpenQuotaWindow } from "../provider-quota-window.js";
+import {
+  createProviderRetryBudget,
+  runWithProviderRetryBudget,
+  type ProviderRetryGiveUp,
+} from "../provider-retry-guard.js";
 import { ensureRuntimePluginsLoaded } from "../runtime-plugins.js";
 import { isAgentTimeoutCapped, resolveAgentIdleTimeoutMs } from "../timeout.js";
 import { derivePromptTokens, normalizeUsage, type UsageLike } from "../usage.js";
@@ -808,6 +814,12 @@ export async function runEmbeddedPiAgent(
       let autoCompactionCount = 0;
       let runLoopIterations = 0;
       let overloadFailoverAttempts = 0;
+      // One budget for the whole turn: every provider wait of every attempt counts against it.
+      const providerRetryBudget = createProviderRetryBudget({
+        cfg: params.config,
+        provider,
+        fallbackConfigured,
+      });
       const maybeMarkAuthProfileFailure = async (failure: {
         profileId?: string;
         reason?: AuthProfileFailureReason | null;
@@ -945,92 +957,94 @@ export async function runEmbeddedPiAgent(
 
           const attempt = await raceAttemptSetup(
             (onWatchdogArmed, setupAbortSignal) =>
-              runEmbeddedAttempt({
-                onWatchdogArmed,
-                setupAbortSignal,
-                sessionId: params.sessionId,
-                sessionKey: params.sessionKey,
-                trigger: params.trigger,
-                memoryFlushWritePath: params.memoryFlushWritePath,
-                messageChannel: params.messageChannel,
-                messageProvider: params.messageProvider,
-                agentAccountId: params.agentAccountId,
-                messageTo: params.messageTo,
-                messageThreadId: params.messageThreadId,
-                groupId: params.groupId,
-                groupChannel: params.groupChannel,
-                groupSpace: params.groupSpace,
-                spawnedBy: params.spawnedBy,
-                senderId: params.senderId,
-                senderDeviceId: params.senderDeviceId,
-                senderName: params.senderName,
-                senderUsername: params.senderUsername,
-                senderE164: params.senderE164,
-                senderIsOwner: params.senderIsOwner,
-                currentChannelId: params.currentChannelId,
-                currentThreadTs: params.currentThreadTs,
-                currentMessageId: params.currentMessageId,
-                replyToMode: params.replyToMode,
-                hasRepliedRef: params.hasRepliedRef,
-                sessionFile: params.sessionFile,
-                workspaceDir: resolvedWorkspace,
-                agentDir,
-                config: params.config,
-                contextEngine,
-                contextTokenBudget: ctxInfo.tokens,
-                sessionContextLimit,
-                skillsSnapshot: params.skillsSnapshot,
-                prompt,
-                images: params.images,
-                disableTools: params.disableTools,
-                provider,
-                modelId,
-                model: applyLocalNoAuthHeaderOverride(effectiveModel, apiKeyInfo),
-                authProfileId: lastProfileId,
-                authProfileIdSource: lockedProfileId ? "user" : "auto",
-                authStorage,
-                modelRegistry,
-                agentId: workspaceResolution.agentId,
-                legacyBeforeAgentStartResult,
-                thinkLevel,
-                fastMode: params.fastMode,
-                verboseLevel: params.verboseLevel,
-                reasoningLevel: params.reasoningLevel,
-                toolResultFormat: resolvedToolResultFormat,
-                execOverrides: params.execOverrides,
-                bashElevated: params.bashElevated,
-                // The configured limit is a whole-run deadline: retries/fallback attempts get what is left.
-                timeoutMs: runCapped ? Math.max(1, remainingRunMs()) : params.timeoutMs,
-                runLimitMs: params.runLimitMs ?? params.timeoutMs,
-                idleTimeoutMs: params.idleTimeoutMs,
-                runId: params.runId,
-                abortSignal: params.abortSignal,
-                shouldEmitToolResult: params.shouldEmitToolResult,
-                shouldEmitToolOutput: params.shouldEmitToolOutput,
-                onPartialReply: params.onPartialReply,
-                onAssistantMessageStart: params.onAssistantMessageStart,
-                onBlockReply: params.onBlockReply,
-                onBlockReplyFlush: params.onBlockReplyFlush,
-                blockReplyBreak: params.blockReplyBreak,
-                blockReplyChunking: params.blockReplyChunking,
-                blockStreaming: params.blockStreaming,
-                hasReplyTarget: params.hasReplyTarget,
-                onSilentReply: params.onSilentReply,
-                onReasoningStream: params.onReasoningStream,
-                onReasoningEnd: params.onReasoningEnd,
-                onToolResult: params.onToolResult,
-                onAgentEvent: params.onAgentEvent,
-                extraSystemPrompt: params.extraSystemPrompt,
-                inputProvenance: params.inputProvenance,
-                streamParams: params.streamParams,
-                ownerNumbers: params.ownerNumbers,
-                enforceFinalTag: params.enforceFinalTag,
-                bootstrapPromptWarningSignaturesSeen,
-                bootstrapPromptWarningSignature:
-                  bootstrapPromptWarningSignaturesSeen[
-                    bootstrapPromptWarningSignaturesSeen.length - 1
-                  ],
-              }),
+              runWithProviderRetryBudget(providerRetryBudget, () =>
+                runEmbeddedAttempt({
+                  onWatchdogArmed,
+                  setupAbortSignal,
+                  sessionId: params.sessionId,
+                  sessionKey: params.sessionKey,
+                  trigger: params.trigger,
+                  memoryFlushWritePath: params.memoryFlushWritePath,
+                  messageChannel: params.messageChannel,
+                  messageProvider: params.messageProvider,
+                  agentAccountId: params.agentAccountId,
+                  messageTo: params.messageTo,
+                  messageThreadId: params.messageThreadId,
+                  groupId: params.groupId,
+                  groupChannel: params.groupChannel,
+                  groupSpace: params.groupSpace,
+                  spawnedBy: params.spawnedBy,
+                  senderId: params.senderId,
+                  senderDeviceId: params.senderDeviceId,
+                  senderName: params.senderName,
+                  senderUsername: params.senderUsername,
+                  senderE164: params.senderE164,
+                  senderIsOwner: params.senderIsOwner,
+                  currentChannelId: params.currentChannelId,
+                  currentThreadTs: params.currentThreadTs,
+                  currentMessageId: params.currentMessageId,
+                  replyToMode: params.replyToMode,
+                  hasRepliedRef: params.hasRepliedRef,
+                  sessionFile: params.sessionFile,
+                  workspaceDir: resolvedWorkspace,
+                  agentDir,
+                  config: params.config,
+                  contextEngine,
+                  contextTokenBudget: ctxInfo.tokens,
+                  sessionContextLimit,
+                  skillsSnapshot: params.skillsSnapshot,
+                  prompt,
+                  images: params.images,
+                  disableTools: params.disableTools,
+                  provider,
+                  modelId,
+                  model: applyLocalNoAuthHeaderOverride(effectiveModel, apiKeyInfo),
+                  authProfileId: lastProfileId,
+                  authProfileIdSource: lockedProfileId ? "user" : "auto",
+                  authStorage,
+                  modelRegistry,
+                  agentId: workspaceResolution.agentId,
+                  legacyBeforeAgentStartResult,
+                  thinkLevel,
+                  fastMode: params.fastMode,
+                  verboseLevel: params.verboseLevel,
+                  reasoningLevel: params.reasoningLevel,
+                  toolResultFormat: resolvedToolResultFormat,
+                  execOverrides: params.execOverrides,
+                  bashElevated: params.bashElevated,
+                  // The configured limit is a whole-run deadline: retries/fallback attempts get what is left.
+                  timeoutMs: runCapped ? Math.max(1, remainingRunMs()) : params.timeoutMs,
+                  runLimitMs: params.runLimitMs ?? params.timeoutMs,
+                  idleTimeoutMs: params.idleTimeoutMs,
+                  runId: params.runId,
+                  abortSignal: params.abortSignal,
+                  shouldEmitToolResult: params.shouldEmitToolResult,
+                  shouldEmitToolOutput: params.shouldEmitToolOutput,
+                  onPartialReply: params.onPartialReply,
+                  onAssistantMessageStart: params.onAssistantMessageStart,
+                  onBlockReply: params.onBlockReply,
+                  onBlockReplyFlush: params.onBlockReplyFlush,
+                  blockReplyBreak: params.blockReplyBreak,
+                  blockReplyChunking: params.blockReplyChunking,
+                  blockStreaming: params.blockStreaming,
+                  hasReplyTarget: params.hasReplyTarget,
+                  onSilentReply: params.onSilentReply,
+                  onReasoningStream: params.onReasoningStream,
+                  onReasoningEnd: params.onReasoningEnd,
+                  onToolResult: params.onToolResult,
+                  onAgentEvent: params.onAgentEvent,
+                  extraSystemPrompt: params.extraSystemPrompt,
+                  inputProvenance: params.inputProvenance,
+                  streamParams: params.streamParams,
+                  ownerNumbers: params.ownerNumbers,
+                  enforceFinalTag: params.enforceFinalTag,
+                  bootstrapPromptWarningSignaturesSeen,
+                  bootstrapPromptWarningSignature:
+                    bootstrapPromptWarningSignaturesSeen[
+                      bootstrapPromptWarningSignaturesSeen.length - 1
+                    ],
+                }),
+              ),
             {
               capped: runCapped,
               remainingMs: remainingRunMs(),
@@ -1038,6 +1052,11 @@ export async function runEmbeddedPiAgent(
               idleTimeoutMs: recoveryIdleTimeoutMs,
             },
           );
+          // A provider wait over the retry-after cap: the upstream is unavailable now. No
+          // profile rotation (the same upstream would answer the same), no retry; the configured
+          // fallbacks, else the plain unavailable error.
+          const retryGiveUp: ProviderRetryGiveUp | undefined =
+            providerRetryBudget.attemptGiveUps.at(-1);
 
           const {
             aborted,
@@ -1558,6 +1577,57 @@ export async function runEmbeddedPiAgent(
             log.warn(
               `Profile ${lastProfileId} rejected image payload${details ? ` (${details})` : ""}.`,
             );
+          }
+
+          // A long retry-after (over the cap) = unavailable now: the configured fallbacks, else
+          // one plain line; never a profile rotation or a wait on the same upstream.
+          if (
+            retryGiveUp &&
+            !aborted &&
+            !attempt.abortKind &&
+            lastAssistant?.stopReason === "error"
+          ) {
+            const reason: FailoverReason = retryGiveUp.status === 429 ? "rate_limit" : "overloaded";
+            if (fallbackConfigured) {
+              logAssistantFailoverDecision("fallback_model", { status: retryGiveUp.status });
+              throw new FailoverError(PROVIDER_UNAVAILABLE_TEXT, {
+                reason,
+                provider: activeErrorContext.provider,
+                model: activeErrorContext.model,
+                profileId: lastProfileId,
+                status: retryGiveUp.status,
+              });
+            }
+            logAssistantFailoverDecision("surface_error");
+            return {
+              payloads: [{ text: PROVIDER_UNAVAILABLE_TEXT, isError: true }],
+              meta: {
+                durationMs: Date.now() - started,
+                agentMeta: buildErrorAgentMeta({
+                  sessionId: sessionIdUsed,
+                  provider: activeErrorContext.provider,
+                  model: activeErrorContext.model,
+                  usageAccumulator,
+                  lastRunPromptUsage,
+                  lastAssistant,
+                  lastTurnTotal,
+                }),
+                aborted: false,
+                systemPromptReport: attempt.systemPromptReport,
+                failure: {
+                  reason,
+                  provider: activeErrorContext.provider,
+                  model: activeErrorContext.model,
+                  status: retryGiveUp.status,
+                },
+              },
+              didSendViaMessagingTool: attempt.didSendViaMessagingTool,
+              didSendDeterministicApprovalPrompt: attempt.didSendDeterministicApprovalPrompt,
+              messagingToolSentTexts: attempt.messagingToolSentTexts,
+              messagingToolSentMediaUrls: attempt.messagingToolSentMediaUrls,
+              messagingToolSentTargets: attempt.messagingToolSentTargets,
+              successfulCronAdds: attempt.successfulCronAdds,
+            };
           }
 
           // Rotate on timeout to try another account/model path in this turn,
