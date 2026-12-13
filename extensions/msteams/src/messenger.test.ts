@@ -104,12 +104,46 @@ describe("msteams messenger", () => {
       expect(messages).toEqual([]);
     });
 
-    it("does not filter non-exact silent reply prefixes", () => {
+    it("filters text with a standalone silent token anywhere", () => {
+      for (const text of [
+        `${SILENT_REPLY_TOKEN} -- ignored`,
+        `Status line one\n${SILENT_REPLY_TOKEN}\nStatus line two`,
+      ]) {
+        const messages = renderReplyPayloadsToMessages([{ text }], {
+          textChunkLimit: 4000,
+          tableMode: "code",
+        });
+        expect(messages, text).toEqual([]);
+      }
+    });
+
+    it("keeps media but drops a caption carrying the silent token", () => {
+      const payload = {
+        text: `caption ${SILENT_REPLY_TOKEN}`,
+        mediaUrl: "https://example.com/a.png",
+      };
+      const split = renderReplyPayloadsToMessages([payload], {
+        textChunkLimit: 4000,
+        tableMode: "code",
+      });
+      expect(split).toEqual([{ mediaUrl: "https://example.com/a.png" }]);
+      const inline = renderReplyPayloadsToMessages([payload], {
+        textChunkLimit: 4000,
+        tableMode: "code",
+        mediaMode: "inline",
+      });
+      expect(inline).toEqual([{ text: undefined, mediaUrl: "https://example.com/a.png" }]);
+    });
+
+    it("does not filter word-joined forms of the token", () => {
       const messages = renderReplyPayloadsToMessages(
-        [{ text: `${SILENT_REPLY_TOKEN} -- ignored` }],
-        { textChunkLimit: 4000, tableMode: "code" },
+        [{ text: `${SILENT_REPLY_TOKEN}ing is fine` }],
+        {
+          textChunkLimit: 4000,
+          tableMode: "code",
+        },
       );
-      expect(messages).toEqual([{ text: `${SILENT_REPLY_TOKEN} -- ignored` }]);
+      expect(messages).toEqual([{ text: `${SILENT_REPLY_TOKEN}ing is fine` }]);
     });
 
     it("splits media into separate messages by default", () => {

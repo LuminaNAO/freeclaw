@@ -1,6 +1,6 @@
 import {
   type ChunkMode,
-  isSilentReplyText,
+  containsSilentToken,
   loadWebMedia,
   type MarkdownTableMode,
   type MSTeamsReplyStyle,
@@ -147,7 +147,7 @@ function pushTextMessages(
       opts.chunkMode,
     )) {
       const trimmed = chunk.trim();
-      if (!trimmed || isSilentReplyText(trimmed, SILENT_REPLY_TOKEN)) {
+      if (!trimmed) {
         continue;
       }
       out.push({ text: trimmed });
@@ -156,7 +156,7 @@ function pushTextMessages(
   }
 
   const trimmed = text.trim();
-  if (!trimmed || isSilentReplyText(trimmed, SILENT_REPLY_TOKEN)) {
+  if (!trimmed) {
     return;
   }
   out.push({ text: trimmed });
@@ -217,10 +217,12 @@ export function renderReplyPayloadsToMessages(
 
   for (const payload of replies) {
     const mediaList = payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []);
-    const text = getMSTeamsRuntime().channel.text.convertMarkdownTables(
-      payload.text ?? "",
-      tableMode,
-    );
+    // NO_REPLY anywhere silences the text as a whole (not only a bare-token
+    // chunk): a status line next to it must not reach the user. Media still goes.
+    const rawText = payload.text ?? "";
+    const text = containsSilentToken(rawText, SILENT_REPLY_TOKEN)
+      ? ""
+      : getMSTeamsRuntime().channel.text.convertMarkdownTables(rawText, tableMode);
 
     if (!text && mediaList.length === 0) {
       continue;

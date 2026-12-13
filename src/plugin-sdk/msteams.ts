@@ -9,7 +9,11 @@ export {
   DEFAULT_GROUP_HISTORY_LIMIT,
   recordPendingHistoryEntryIfEnabled,
 } from "../auto-reply/reply/history.js";
-export { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
+export {
+  containsSilentToken,
+  isSilentReplyText,
+  SILENT_REPLY_TOKEN,
+} from "../auto-reply/tokens.js";
 export type { ReplyPayload } from "../auto-reply/types.js";
 export { toPlainFailureText } from "../agents/plain-failure.js";
 export { mergeAllowlist, summarizeMapping } from "../channels/allowlists/resolve-utils.js";
