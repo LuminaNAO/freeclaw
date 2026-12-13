@@ -35,11 +35,11 @@ import { stripHeartbeatToken } from "../heartbeat.js";
 import type { TemplateContext } from "../templating.js";
 import type { VerboseLevel } from "../thinking.js";
 import {
+  containsSilentToken,
   HEARTBEAT_TOKEN,
   isSilentReplyPrefixText,
   isSilentReplyText,
   SILENT_REPLY_TOKEN,
-  stripSilentTokenEdges,
 } from "../tokens.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import {
@@ -170,7 +170,7 @@ export async function runAgentTurnWithFallback(params: {
 
   while (true) {
     try {
-      let didLogSilentStrip = false;
+      let didLogSilentSkip = false;
       const normalizeStreamingText = (payload: ReplyPayload): { text?: string; skip: boolean } => {
         let text = payload.text;
         if (!params.isHeartbeat && text?.includes("HEARTBEAT_OK")) {
@@ -196,19 +196,18 @@ export async function runAgentTurnWithFallback(params: {
           // A bare (possibly still-streaming) token fragment: nothing to send.
           return { skip: true };
         }
-        if (text?.includes(SILENT_REPLY_TOKEN)) {
-          // Local models often bundle NO_REPLY with a real reply ("NO_REPLY\nHi",
-          // "Hi NO_REPLY"). Dropping the reply or leaking the literal token are
-          // both wrong: strip the token from either edge and deliver the rest.
-          const stripped = stripSilentTokenEdges(text, SILENT_REPLY_TOKEN);
-          if (stripped !== text && !didLogSilentStrip) {
-            didLogSilentStrip = true;
-            logVerbose("Stripped bundled NO_REPLY token from reply");
+        if (containsSilentToken(text, SILENT_REPLY_TOKEN)) {
+          // NO_REPLY anywhere (any line, leading, trailing or mid-text) silences
+          // the text as a whole: a status line written next to it must not reach
+          // the user. Media in the same payload still goes out.
+          if (!didLogSilentSkip) {
+            didLogSilentSkip = true;
+            logVerbose("Suppressed reply text carrying a NO_REPLY token");
           }
-          if (!stripped) {
-            return { skip: true };
+          if ((payload.mediaUrls?.length ?? 0) > 0) {
+            return { text: undefined, skip: false };
           }
-          text = stripped;
+          return { skip: true };
         }
         if (!text) {
           // Allow media-only payloads (e.g. tool result screenshots) through.

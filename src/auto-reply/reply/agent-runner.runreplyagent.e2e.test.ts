@@ -590,6 +590,31 @@ describe("runReplyAgent typing (heartbeat)", () => {
     }
   });
 
+  it("does not forward block replies or tool results with NO_REPLY anywhere", async () => {
+    const onBlockReply = vi.fn();
+    const onToolResult = vi.fn();
+    state.runEmbeddedPiAgentMock.mockImplementationOnce(async (params: AgentRunParams) => {
+      await params.onBlockReply?.({ text: "Status line one\nNO_REPLY\nStatus line two" });
+      await params.onToolResult?.({ text: "tool status\nNO_REPLY", mediaUrls: [] });
+      await params.onBlockReply?.({ text: "NO_REPLYing is not a word" });
+      return { payloads: [{ text: "final" }], meta: {} };
+    });
+
+    const { run, typing } = createMinimalRun({
+      typingMode: "message",
+      blockStreamingEnabled: true,
+      opts: { onBlockReply, onToolResult },
+    });
+    await run();
+
+    expect(onToolResult).not.toHaveBeenCalled();
+    expect(onBlockReply).toHaveBeenCalledTimes(1);
+    expect(onBlockReply.mock.calls[0]?.[0]).toMatchObject({ text: "NO_REPLYing is not a word" });
+    expect(typing.startTypingOnText).not.toHaveBeenCalledWith(
+      expect.stringContaining("Status line"),
+    );
+  });
+
   it("preserves channelData on forwarded tool results", async () => {
     const onToolResult = vi.fn();
     state.runEmbeddedPiAgentMock.mockImplementationOnce(async (params: AgentRunParams) => {

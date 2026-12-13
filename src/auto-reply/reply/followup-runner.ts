@@ -17,7 +17,7 @@ import { defaultRuntime } from "../../runtime.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { stripHeartbeatToken } from "../heartbeat.js";
 import type { OriginatingChannelType } from "../templating.js";
-import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../tokens.js";
+import { containsSilentToken, SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { resolveRunAuthProfile } from "./agent-runner-utils.js";
 import {
@@ -89,16 +89,18 @@ export function createFollowupRunner(params: {
       return;
     }
 
-    for (const payload of payloads) {
-      if (!payload?.text && !payload?.mediaUrl && !payload?.mediaUrls?.length) {
+    for (const rawPayload of payloads) {
+      if (!rawPayload?.text && !rawPayload?.mediaUrl && !rawPayload?.mediaUrls?.length) {
         continue;
       }
-      if (
-        isSilentReplyText(payload.text, SILENT_REPLY_TOKEN) &&
-        !payload.mediaUrl &&
-        !payload.mediaUrls?.length
-      ) {
-        continue;
+      // NO_REPLY anywhere in the text (not only the whole text) is silent: the
+      // text is dropped as a whole, media still goes out without it.
+      let payload = rawPayload;
+      if (containsSilentToken(rawPayload.text, SILENT_REPLY_TOKEN)) {
+        if (!rawPayload.mediaUrl && !rawPayload.mediaUrls?.length) {
+          continue;
+        }
+        payload = { ...rawPayload, text: undefined };
       }
       await typingSignals.signalTextDelta(payload.text);
 

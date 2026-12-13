@@ -496,6 +496,58 @@ describe("createFollowupRunner messaging tool dedupe", () => {
   });
 });
 
+describe("createFollowupRunner NO_REPLY anywhere", () => {
+  async function runFollowup(payloads: Array<Record<string, unknown>>, queued?: FollowupRun) {
+    const onBlockReply = createAsyncReplySpy();
+    runEmbeddedPiAgentMock.mockResolvedValueOnce({ payloads, meta: {} });
+    const runner = createFollowupRunner({
+      opts: { onBlockReply },
+      typing: createMockTypingController(),
+      typingMode: "instant",
+      defaultModel: "anthropic/claude-opus-4-5",
+    });
+    await runner(queued ?? baseQueuedRun());
+    return { onBlockReply };
+  }
+
+  it("sends nothing when NO_REPLY appears anywhere in the followup text", async () => {
+    for (const text of [
+      "Status line one\nNO_REPLY\nStatus line two",
+      "line\nNO_REPLY\nline",
+      "All quiet. NO_REPLY",
+    ]) {
+      routeReplyMock.mockClear();
+      const { onBlockReply } = await runFollowup([{ text }]);
+      expect(onBlockReply, text).not.toHaveBeenCalled();
+      expect(routeReplyMock, text).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does not route a NO_REPLY-anywhere followup to the originating channel", async () => {
+    const { onBlockReply } = await runFollowup([{ text: "line\nNO_REPLY\nline" }], {
+      ...baseQueuedRun("heartbeat"),
+      originatingChannel: "telegram",
+      originatingTo: "268300329",
+    } as FollowupRun);
+    expect(routeReplyMock).not.toHaveBeenCalled();
+    expect(onBlockReply).not.toHaveBeenCalled();
+  });
+
+  it("sends media without the text when the caption carries NO_REPLY", async () => {
+    const { onBlockReply } = await runFollowup([
+      { text: "chart\nNO_REPLY", mediaUrl: "https://example.com/chart.png" },
+    ]);
+    expect(onBlockReply).toHaveBeenCalledTimes(1);
+    const sent = (onBlockReply.mock.calls as unknown as Array<Array<{ text?: string }>>)[0]?.[0];
+    expect(sent?.text).toBeUndefined();
+  });
+
+  it("still sends text where the token is only part of a word", async () => {
+    const { onBlockReply } = await runFollowup([{ text: "NO_REPLYing is not a word" }]);
+    expect(onBlockReply).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("createFollowupRunner typing cleanup", () => {
   async function runTypingCase(agentResult: Record<string, unknown>) {
     const typing = createMockTypingController();
