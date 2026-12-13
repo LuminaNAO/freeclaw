@@ -15,6 +15,8 @@ export const PLAIN_FAILURE_TEXT =
   "Sorry, something went wrong on my side and I couldn't answer. Please try again in a moment.";
 export const PLAIN_RATE_LIMIT_TEXT = "I'm being rate-limited, please try again shortly.";
 export const PLAIN_TIMEOUT_TEXT = "That took too long, so I stopped. Please try again in a moment.";
+/** A provider asked for a wait longer than the retry cap (provider-retry-guard.ts). */
+export const PLAIN_UNAVAILABLE_TEXT = "The model is unavailable right now, try again later.";
 
 // Our own run-limit and stall texts (honest timeouts) are already one plain line: kept as they are.
 const OWN_LIMIT_RE =
@@ -24,7 +26,7 @@ const TIMEOUT_RE =
 
 export const plainFailureLog = createSubsystemLogger("agent/failure");
 
-export type PlainFailureKind = "rate_limit" | "timeout" | "generic";
+export type PlainFailureKind = "rate_limit" | "timeout" | "unavailable" | "generic";
 
 /**
  * The structured cause of a failed run, as recorded by the code that failed it (a FailoverError,
@@ -171,6 +173,9 @@ export function classifyFailure(raw: string): PlainFailureKind {
   if (!text) {
     return "generic";
   }
+  if (text === PLAIN_UNAVAILABLE_TEXT) {
+    return "unavailable";
+  }
   if (text === PLAIN_RATE_LIMIT_TEXT || isRateLimitErrorMessage(text)) {
     return "rate_limit";
   }
@@ -186,11 +191,13 @@ function plainLineFor(raw: string): string {
     return trimmed.replace(/^CLI run/, "Run");
   }
   const kind = classifyFailure(trimmed);
-  return kind === "rate_limit"
-    ? PLAIN_RATE_LIMIT_TEXT
-    : kind === "timeout"
-      ? PLAIN_TIMEOUT_TEXT
-      : PLAIN_FAILURE_TEXT;
+  return kind === "unavailable"
+    ? PLAIN_UNAVAILABLE_TEXT
+    : kind === "rate_limit"
+      ? PLAIN_RATE_LIMIT_TEXT
+      : kind === "timeout"
+        ? PLAIN_TIMEOUT_TEXT
+        : PLAIN_FAILURE_TEXT;
 }
 
 export type PlainFailureContext = {
@@ -255,6 +262,7 @@ function isConvertedLine(text: string, ctx?: PlainFailureContext): boolean {
     trimmed === PLAIN_FAILURE_TEXT ||
     trimmed === PLAIN_RATE_LIMIT_TEXT ||
     trimmed === PLAIN_TIMEOUT_TEXT ||
+    trimmed === PLAIN_UNAVAILABLE_TEXT ||
     causeSentencePassThrough ||
     (OWN_LIMIT_RE.test(trimmed) && !trimmed.startsWith("CLI "))
   );
