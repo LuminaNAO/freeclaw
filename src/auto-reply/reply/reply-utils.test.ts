@@ -109,26 +109,28 @@ describe("normalizeReplyPayload", () => {
     }
   });
 
-  it("strips NO_REPLY from mixed emoji message (#30916)", () => {
-    const result = normalizeReplyPayload({ text: "😄 NO_REPLY" });
-    expect(result).not.toBeNull();
-    expect(result!.text).toContain("😄");
-    expect(result!.text).not.toContain("NO_REPLY");
+  it("suppresses a mixed emoji message carrying NO_REPLY (#30916)", () => {
+    const reasons: string[] = [];
+    const result = normalizeReplyPayload(
+      { text: "😄 NO_REPLY" },
+      { onSkip: (reason) => reasons.push(reason) },
+    );
+    expect(result).toBeNull();
+    expect(reasons).toEqual(["silent"]);
   });
 
-  it("strips NO_REPLY appended after substantive text (#30916)", () => {
-    const result = normalizeReplyPayload({
-      text: "File's there. Not urgent.\n\nNO_REPLY",
-    });
-    expect(result).not.toBeNull();
-    expect(result!.text).toContain("File's there");
-    expect(result!.text).not.toContain("NO_REPLY");
+  it("suppresses substantive text with NO_REPLY appended (#30916)", () => {
+    const reasons: string[] = [];
+    const result = normalizeReplyPayload(
+      { text: "File's there. Not urgent.\n\nNO_REPLY" },
+      { onSkip: (reason) => reasons.push(reason) },
+    );
+    expect(result).toBeNull();
+    expect(reasons).toEqual(["silent"]);
   });
 
-  it("keeps NO_REPLY when used as leading substantive text", () => {
-    const result = normalizeReplyPayload({ text: "NO_REPLY -- nope" });
-    expect(result).not.toBeNull();
-    expect(result!.text).toBe("NO_REPLY -- nope");
+  it("suppresses text that leads with NO_REPLY", () => {
+    expect(normalizeReplyPayload({ text: "NO_REPLY -- nope" })).toBeNull();
   });
 
   it("suppresses message when stripping NO_REPLY leaves nothing", () => {

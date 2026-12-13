@@ -160,22 +160,11 @@ describe("routeReply", () => {
     await expectSlackNoSend({ text: SILENT_REPLY_TOKEN });
   });
 
-  it("delivers payloads that merely start with the silent token, minus the token", async () => {
-    // Local models often bundle NO_REPLY with a real reply. The reply must go
-    // out (never dropped) and the literal token must never reach the user.
-    mocks.sendMessageSlack.mockClear();
-    const res = await routeReply({
-      payload: { text: `${SILENT_REPLY_TOKEN} -- (why am I here?)` },
-      channel: "slack",
-      to: "channel:C123",
-      cfg: {} as never,
-    });
-    expect(res.ok).toBe(true);
-    expect(mocks.sendMessageSlack).toHaveBeenCalledWith(
-      "channel:C123",
-      "(why am I here?)",
-      expect.any(Object),
-    );
+  it("drops payloads that carry the silent token anywhere", async () => {
+    // A reply that contains NO_REPLY as a standalone token is silent as a
+    // whole: the surrounding text (often a status line) must not reach the user.
+    await expectSlackNoSend({ text: `${SILENT_REPLY_TOKEN} -- (why am I here?)` });
+    await expectSlackNoSend({ text: `status line\n${SILENT_REPLY_TOKEN}\nmore` });
   });
 
   it("applies responsePrefix when routing", async () => {
