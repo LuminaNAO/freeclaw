@@ -985,17 +985,14 @@ const SignalGroupEntrySchema = z
   })
   .strict();
 
-const SIGNAL_CALL_NOTES_UUID_RE =
-  /^(?:uuid:)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
-/** signal-cli group ids: base64 of the 32-byte group identifier (v2) or 16 bytes (v1). */
-const SIGNAL_CALL_NOTES_GROUP_ID_RE = /^[A-Za-z0-9+/]{20,64}={0,2}$/;
-
-// signal-call-notes §3: off by default; when enabled, allowFrom (stable uuids, empty = nobody)
-// and an absolute tunnelBin are required, so an incomplete config is refused at load.
+// signal-call-notes §3: off by default; when enabled, an absolute tunnelBin is required, so an
+// incomplete config is refused at load. Who may call is the channel's own message policy
+// (dmPolicy/allowFrom, groupPolicy/groupAllowFrom, trust gate); there is no call allow list
+// (operator, 13 Dec 2026). The removed allowFrom and groups keys are accepted and ignored so old
+// configs still load; the channel logs one deprecation line for them.
 export const SignalCallNotesSchema = z
   .object({
     enabled: z.boolean().optional(),
-    allowFrom: z.array(z.string()).optional(),
     maxMinutes: z
       .number()
       .int()
@@ -1004,42 +1001,20 @@ export const SignalCallNotesSchema = z
       .optional(),
     keepAudio: z.boolean().optional(),
     tunnelBin: z.string().optional(),
-    groups: z.array(z.string()).optional(),
     groupTunnelBin: z.string().optional(),
+    /** @deprecated Removed (13 Dec 2026): ignored; the channel's dmPolicy/allowFrom decide. */
+    allowFrom: z.unknown().optional().meta({ deprecated: true }),
+    /** @deprecated Removed (13 Dec 2026): ignored; group calls join in any group the agent is in. */
+    groups: z.unknown().optional().meta({ deprecated: true }),
   })
   .strict()
   .superRefine((value, ctx) => {
-    for (const [index, entry] of (value.allowFrom ?? []).entries()) {
-      if (!SIGNAL_CALL_NOTES_UUID_RE.test(entry.trim())) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["allowFrom", index],
-          message: "callNotes.allowFrom entries must be Signal uuids",
-        });
-      }
-    }
-    for (const [index, entry] of (value.groups ?? []).entries()) {
-      if (!SIGNAL_CALL_NOTES_GROUP_ID_RE.test(entry.trim())) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["groups", index],
-          message: "callNotes.groups entries must be Signal group ids (base64)",
-        });
-      }
-    }
     const groupTunnelBin = value.groupTunnelBin?.trim();
     if (groupTunnelBin && !groupTunnelBin.startsWith("/")) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["groupTunnelBin"],
         message: "callNotes.groupTunnelBin must be an absolute path",
-      });
-    }
-    if (value.enabled === true && (value.groups?.length ?? 0) > 0 && !groupTunnelBin) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["groupTunnelBin"],
-        message: "callNotes.groups requires callNotes.groupTunnelBin (absolute path)",
       });
     }
     const tunnelBin = value.tunnelBin?.trim();
@@ -1050,17 +1025,7 @@ export const SignalCallNotesSchema = z
         message: "callNotes.tunnelBin must be an absolute path",
       });
     }
-    if (value.enabled !== true) {
-      return;
-    }
-    if (!value.allowFrom) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["allowFrom"],
-        message: "callNotes.enabled requires callNotes.allowFrom (Signal uuids; [] = nobody)",
-      });
-    }
-    if (!tunnelBin) {
+    if (value.enabled === true && !tunnelBin) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["tunnelBin"],

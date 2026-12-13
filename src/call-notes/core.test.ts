@@ -121,8 +121,18 @@ function setup(overrides: Partial<CallNotesCoreDeps> & { recorderSeconds?: numbe
     }),
   );
   const core = createCallNotesCore({
-    allowDirect: new Set([PEER]),
-    allowGroups: new Set([GROUP]),
+    // A stand-in for the channel's message policy: only PEER may message the agent 1:1; in a
+    // group, everyone but STRANGER may (no call allow list anywhere).
+    checkConversation: async (conversation) => {
+      if (conversation.kind === "direct") {
+        return conversation.peer.id === PEER
+          ? { allowed: true }
+          : { allowed: false, reason: "dmPolicy=allowlist (not allowlisted)" };
+      }
+      return conversation.startedBy?.id === STRANGER
+        ? { allowed: false, reason: "groupPolicy=allowlist (not allowlisted)" }
+        : { allowed: true };
+    },
     maxCallMs: 60 * 60_000,
     keepAudio: false,
     audioRoot: path.join(root, "call-notes"),
@@ -234,8 +244,10 @@ describe("call notes core: milestone 1 behaviour through a fake source", () => {
     expect(t.posts).toEqual([]);
   });
 
-  it("outgoing offers are never accepted; an empty allow list answers nobody", async () => {
-    const t = setup({ allowDirect: new Set() });
+  it("outgoing offers are never accepted; a policy that refuses everyone answers nobody", async () => {
+    const t = setup({
+      checkConversation: async () => ({ allowed: false, reason: "dmPolicy=disabled" }),
+    });
     const s = fakeSource("direct");
     const sink = t.core.attach(s.source);
     sink({ ...offered("9"), outgoing: true } as CallSourceEvent);
@@ -244,15 +256,61 @@ describe("call notes core: milestone 1 behaviour through a fake source", () => {
     expect(s.actions).toEqual([{ action: "decline", callId: "3", reason: "not-allowed" }]);
   });
 
-  it("the extra gate can still refuse an allowed peer", async () => {
-    const t = setup({ isAllowed: async () => false });
+  it("the decision is the channel policy's: its reason is logged; a failing check declines", async () => {
+    const logs: string[] = [];
+    const asked: CallConversation[] = [];
+    let fail = false;
+    const t = setup({
+      log: (m) => logs.push(m),
+      checkConversation: async (conversation) => {
+        asked.push(conversation);
+        if (fail) {
+          throw new Error("store unreadable");
+        }
+        return { allowed: false, reason: "denied by the trust gate (not_trusted)" };
+      },
+    });
     const s = fakeSource("direct");
     const sink = t.core.attach(s.source);
     sink(offered("3"));
+    await t.core.idle();
+    fail = true;
     sink(offered("4"));
     await t.core.idle();
+    expect(asked).toEqual([direct(), direct()]);
     expect(s.kinds()).toEqual(["decline", "decline"]);
     expect(t.core.activeCallId()).toBeUndefined();
+    expect(logs).toContain(
+      "call notes (direct): declining call 3: denied by the trust gate (not_trusted)",
+    );
+    expect(logs).toContain(
+      "call notes (direct): declining call 4: policy check failed (store unreadable)",
+    );
+  });
+
+  it("busy and stopping declines are kept alongside the policy check", async () => {
+    let calls = 0;
+    const t = setup({
+      checkConversation: async () => {
+        calls += 1;
+        return { allowed: true };
+      },
+    });
+    const s = fakeSource("direct");
+    const sink = t.core.attach(s.source);
+    sink(offered("3"));
+    sink({ type: "connected", callId: "3" });
+    sink(offered("4", direct(STRANGER)));
+    await t.core.idle();
+    expect(s.actions).toEqual([
+      { action: "accept", callId: "3" },
+      { action: "decline", callId: "4", reason: "busy" },
+    ]);
+    await t.core.stop();
+    sink(offered("5"));
+    await t.core.idle();
+    expect(s.actions.at(-1)).toEqual({ action: "decline", callId: "5", reason: "stopping" });
+    expect(calls).toBe(2);
   });
 
   it("a second call while busy is declined as busy; the first continues", async () => {
@@ -499,11 +557,13 @@ describe("call notes core: receive-only (§6.7)", () => {
 });
 
 describe("call notes core: group calls", () => {
-  it("joins only allow-listed groups; posts and hands the turn to the group with the names", async () => {
+  it("joins any group the policy allows (no group list); posts and hands the turn to the group with the names", async () => {
     const t = setup();
     const s = fakeSource("group");
     const sink = t.core.attach(s.source);
-    sink(offered("g2", group(OTHER_GROUP)));
+    // OTHER_GROUP is listed nowhere; the call is refused only because its starter may not message
+    // the agent there.
+    sink(offered("g2", { kind: "group", groupId: OTHER_GROUP, startedBy: { id: STRANGER } }));
     sink(offered("g1", group()));
     sink({ type: "connected", callId: "g1" });
     sink({
@@ -532,8 +592,21 @@ describe("call notes core: group calls", () => {
     ]);
   });
 
-  it("an empty group allow list joins nothing", async () => {
-    const t = setup({ allowGroups: new Set() });
+  it("a group listed nowhere is joined when its starter may message the agent there", async () => {
+    const t = setup();
+    const s = fakeSource("group");
+    t.core.attach(s.source)(
+      offered("g1", { kind: "group", groupId: OTHER_GROUP, startedBy: { id: ALICE } }),
+    );
+    await t.core.idle();
+    expect(s.actions).toEqual([{ action: "accept", callId: "g1" }]);
+    await t.core.stop();
+  });
+
+  it("a group the policy refuses (groupPolicy disabled) is never joined", async () => {
+    const t = setup({
+      checkConversation: async () => ({ allowed: false, reason: "groupPolicy=disabled" }),
+    });
     const s = fakeSource("group");
     t.core.attach(s.source)(offered("g1", group()));
     await t.core.idle();

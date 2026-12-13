@@ -14,6 +14,7 @@ import { createSignalGroupCallSource, type GroupTunnelProcess } from "./call-not
 // new groupCallUpdates in that group.
 
 const ALICE = "a1a1a1a1-0000-4000-8000-000000000001";
+const MALLORY = "c3c3c3c3-0000-4000-8000-000000000003";
 const GROUP = "Z3JvdXAtZW5hYmxlZC0wMDAwMDAwMDAwMDAwMDAwMDA=";
 
 type TunnelMode = "crash-after-ready" | "exit-before-ready" | "never-ready" | "ok";
@@ -116,8 +117,11 @@ function setup(modes: TunnelMode[], opts: { slowHandOff?: boolean; noSink?: bool
     };
   };
   const core = createCallNotesCore({
-    allowDirect: new Set(),
-    allowGroups: new Set([GROUP]),
+    // Stand-in for the channel's group policy: Mallory may not message the agent in any group.
+    checkConversation: async (conversation) =>
+      conversation.kind === "group" && conversation.startedBy?.id !== MALLORY
+        ? { allowed: true }
+        : { allowed: false, reason: "groupPolicy=allowlist (not allowlisted)" },
     maxCallMs: 60 * 60_000,
     keepAudio: false,
     audioRoot: path.join(root, "call-notes"),
@@ -248,20 +252,22 @@ describe("signal-group: a failed call never blocks the next one", () => {
     await t.core.stop();
   });
 
-  it("a group not in callNotes.groups is declined by the core, logged with the reason", async () => {
+  it("a call the group policy refuses is declined by the core, logged with the reason", async () => {
     const t = setup(["ok"]);
     const other = "T3RoZXItZ3JvdXAtMDAwMDAwMDAwMDAwMDAwMDAwMDA=";
-    t.source.onGroupCallUpdate({ groupId: other, eraId: "era-O", starter: { uuid: ALICE } });
+    t.source.onGroupCallUpdate({ groupId: other, eraId: "era-O", starter: { uuid: MALLORY } });
     await t.core.idle();
     expect(
-      t.logs.some((l) => /declining call g[0-9a-f]+: group not in callNotes.groups/.test(l)),
+      t.logs.some((l) =>
+        /declining call g[0-9a-f]+: groupPolicy=allowlist \(not allowlisted\)/.test(l),
+      ),
     ).toBe(true);
     expect(
       t.logs.some((l) => /offer g[0-9a-f]+ for group#[0-9a-f]{8} declined \(not-allowed\)/.test(l)),
     ).toBe(true);
     expect(t.auths()).toBe(0);
     // The decline cleared the offer: the next update is offered (and declined) again, not ignored.
-    t.source.onGroupCallUpdate({ groupId: other, eraId: "era-O", starter: { uuid: ALICE } });
+    t.source.onGroupCallUpdate({ groupId: other, eraId: "era-O", starter: { uuid: MALLORY } });
     await t.core.idle();
     expect(t.logs.filter((l) => /declining call/.test(l))).toHaveLength(2);
   });
@@ -277,7 +283,7 @@ describe("signal-group: a failed call never blocks the next one", () => {
     t.coreSink({
       type: "offered",
       callId: "g00000000000000ff",
-      conversation: { kind: "group", groupId: GROUP },
+      conversation: { kind: "group", groupId: GROUP, startedBy: { id: ALICE } },
     });
     await t.core.idle();
     expect(t.logs.slice(busy).some((l) => l.includes(`busy with another call (${id})`))).toBe(true);

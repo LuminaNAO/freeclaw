@@ -1,4 +1,8 @@
-import { createCallNotesCore, type CallNotesCore } from "../call-notes/core.js";
+import {
+  createCallNotesCore,
+  type CallConversationAccess,
+  type CallNotesCore,
+} from "../call-notes/core.js";
 import type { StartCallRecorder } from "../call-notes/recorder.js";
 import type {
   CallConversation,
@@ -10,9 +14,9 @@ import type { SignalCallEventPayload } from "./socket-client.js";
 
 /**
  * signal-call-notes milestone 1 on the §6.1 split: the call notes core with the `signal-direct`
- * source. A 1:1 voice call from an allowed peer is answered, the remote voice is recorded from
- * the tunnel's output device, transcribed after the call, and the transcript is posted to the
- * same 1:1 chat and handed to its session as an inbound turn. Behaviour is milestone 1's.
+ * source. A 1:1 voice call from a peer who may message the agent is answered, the remote voice
+ * is recorded from the tunnel's output device, transcribed after the call, and the transcript is
+ * posted to the same 1:1 chat and handed to its session as an inbound turn.
  */
 
 export {
@@ -26,8 +30,11 @@ export type { CallNotesTranscription } from "../call-notes/types.js";
 export type CallNotesPeer = { uuid: string; number?: string };
 
 export type SignalCallNotesDeps = {
-  /** Lower-case peer uuids allowed to call (callNotes.allowFrom). */
-  allowFrom: ReadonlySet<string>;
+  /**
+   * May this peer message the agent (the channel's dmPolicy/allowFrom and trust gate)? A call is
+   * answered only when it may; there is no separate call allow list (operator, 13 Dec 2026).
+   */
+  checkPeer: (peer: CallNotesPeer) => Promise<CallConversationAccess>;
   maxCallMs: number;
   keepAudio: boolean;
   /** <stateDir>/call-notes */
@@ -51,8 +58,6 @@ export type SignalCallNotesDeps = {
   transcriptRoot?: string;
   /** Hand text to the peer's 1:1 session as an inbound turn. */
   handToSession: (peer: CallNotesPeer, text: string) => Promise<void>;
-  /** Optional extra gate (the Signal trust gate); false = reject. */
-  isPeerTrusted?: (peer: CallNotesPeer) => Promise<boolean>;
   log: (message: string) => void;
   error: (message: string) => void;
   now?: () => number;
@@ -101,8 +106,10 @@ export function attachSignalDirectSource(
 /** Milestone 1 on its own: one core with only the `signal-direct` source. */
 export function createSignalCallNotes(deps: SignalCallNotesDeps): SignalCallNotes {
   const core = createCallNotesCore({
-    allowDirect: deps.allowFrom,
-    allowGroups: new Set(),
+    checkConversation: async (conversation) =>
+      conversation.kind === "direct"
+        ? await deps.checkPeer(requirePeer(conversation))
+        : { allowed: false, reason: "group calls are not handled by this source" },
     maxCallMs: deps.maxCallMs,
     keepAudio: deps.keepAudio,
     audioRoot: deps.audioRoot,
@@ -120,12 +127,6 @@ export function createSignalCallNotes(deps: SignalCallNotesDeps): SignalCallNote
     transcriptRoot: deps.transcriptRoot,
     handToSession: async (conversation, text) =>
       await deps.handToSession(requirePeer(conversation), text),
-    ...(deps.isPeerTrusted
-      ? {
-          isAllowed: async (conversation: CallConversation) =>
-            await deps.isPeerTrusted!(requirePeer(conversation)),
-        }
-      : {}),
     log: deps.log,
     error: deps.error,
     ...(deps.now ? { now: deps.now } : {}),

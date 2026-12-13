@@ -105,13 +105,17 @@ const server = net.createServer((c) => {
         // An opaque message before any call runs: ignored.
         play(50, () => opaque("${ALICE}", 2, "RUFSTFk="));
         if (scenario === "join" || scenario === "maxMinutes" || scenario === "noSpeaking" || scenario === "threeSpeakers") {
-          play(150, () => groupCallUpdate("${OTHER_GROUP}", "${BOB}", "Bob"));
+          // A call in another group started by someone the group policy refuses: never joined.
+          play(150, () => groupCallUpdate("${OTHER_GROUP}", "${MALLORY}", "Mallory"));
           play(250, () => groupCallUpdate("${GROUP}", "${ALICE}", "Alice"));
           // Media keys once the call runs: a member's, a non-member's.
           play(900, () => opaque("${BOB}", 3, "S0VZLUJPQg=="));
           play(950, () => opaque("${MALLORY}", 1, "TUFMTE9SWQ=="));
         } else if (scenario === "otherOnly") {
+          // A group listed nowhere in the config, call started by a member the policy allows.
           play(150, () => groupCallUpdate("${OTHER_GROUP}", "${BOB}", "Bob"));
+        } else if (scenario === "refusedOnly") {
+          play(150, () => groupCallUpdate("${OTHER_GROUP}", "${MALLORY}", "Mallory"));
         }
       } else if (req.method === "subscribeCallEvents") {
         send({ result: 1, id: req.id });
@@ -269,6 +273,8 @@ async function startHarness(params: {
   tunnelMode?: string;
   callNotes?: Record<string, unknown> | null;
   maxCallMs?: number;
+  /** Channel settings over the defaults (groupPolicy "allowlist", groupAllowFrom Alice and Bob). */
+  signal?: Record<string, unknown>;
 }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "groupcall-e2e-"));
   roots.push(root);
@@ -309,9 +315,7 @@ async function startHarness(params: {
       ? undefined
       : {
           enabled: true,
-          allowFrom: [],
           tunnelBin: path.join(root, "signal-call-tunnel"),
-          groups: [GROUP],
           groupTunnelBin,
           ...params.callNotes,
         };
@@ -331,6 +335,7 @@ async function startHarness(params: {
         groupPolicy: "allowlist",
         groupAllowFrom: [`uuid:${ALICE}`, `uuid:${BOB}`],
         startupTimeoutMs: 15_000,
+        ...params.signal,
         ...(callNotes ? { callNotes } : {}),
       },
     },
@@ -426,12 +431,12 @@ async function startHarness(params: {
 }
 
 describe("signal-group call notes over a fake signal-cli socket and a fake group tunnel", () => {
-  it("joins only the enabled group; posts speaker turns to the group; the turn goes to the group session", async () => {
+  it("joins where the group policy allows; posts speaker turns to the group; the turn goes to the group session", async () => {
     const h = await startHarness({ scenario: "join" });
     try {
       await waitFor(() => replyMock.mock.calls.length > 0);
       await waitFor(() => h.sends().length >= 2);
-      // getGroupCallAuth only for the enabled group, once.
+      // getGroupCallAuth only for the call whose starter may message the agent, once.
       const auths = h.rpc().filter((e) => e.method === "getGroupCallAuth");
       expect(auths.map((e) => e.params?.groupId)).toEqual([GROUP]);
       // The tunnel got the join config with Signal's SFU parameters.
@@ -511,22 +516,60 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
     }
   }, 30_000);
 
-  it("never joins a group that is not enabled", async () => {
+  it("joins a call in a group listed nowhere in the config (any group the agent is in)", async () => {
     const h = await startHarness({ scenario: "otherOnly" });
     try {
-      await waitFor(() => h.methods().includes("subscribeReceive"));
-      await sleep(600);
-      expect(h.methods()).not.toContain("getGroupCallAuth");
-      expect(h.tunnelLog()).toEqual([]);
-      expect(h.sends()).toEqual([]);
-      expect(replyMock).not.toHaveBeenCalled();
+      await waitFor(() => h.sends().length >= 1);
+      expect(
+        h
+          .rpc()
+          .filter((e) => e.method === "getGroupCallAuth")
+          .map((e) => e.params?.groupId),
+      ).toEqual([OTHER_GROUP]);
+      expect(h.sends()[0]?.groupId).toBe(OTHER_GROUP);
+      expect(h.sends()[0]?.message).toMatch(/^Call notes \(/);
     } finally {
       await h.stop();
     }
   }, 30_000);
 
-  it("never joins when callNotes is off (or has no groups)", async () => {
-    for (const callNotes of [null, { enabled: false }, { groups: [] }]) {
+  it("never joins a call whose starter the group policy refuses, logged with the reason", async () => {
+    const h = await startHarness({ scenario: "refusedOnly" });
+    try {
+      await waitFor(() => h.logLines().some((l) => /declining call g[0-9a-f]+/.test(l)));
+      await sleep(300);
+      expect(h.methods()).not.toContain("getGroupCallAuth");
+      expect(h.tunnelLog()).toEqual([]);
+      expect(h.sends()).toEqual([]);
+      expect(replyMock).not.toHaveBeenCalled();
+      expect(
+        h
+          .logLines()
+          .some((l) =>
+            /declining call g[0-9a-f]+: the member who started the call may not message the agent here \(groupPolicy=allowlist/.test(
+              l,
+            ),
+          ),
+      ).toBe(true);
+    } finally {
+      await h.stop();
+    }
+  }, 30_000);
+
+  it("groupPolicy disabled: no group call is joined", async () => {
+    const h = await startHarness({ scenario: "otherOnly", signal: { groupPolicy: "disabled" } });
+    try {
+      await waitFor(() => h.logLines().some((l) => /declining call g[0-9a-f]+/.test(l)));
+      await sleep(300);
+      expect(h.methods()).not.toContain("getGroupCallAuth");
+      expect(h.sends()).toEqual([]);
+    } finally {
+      await h.stop();
+    }
+  }, 30_000);
+
+  it("never joins when callNotes is off or has no groupTunnelBin", async () => {
+    for (const callNotes of [null, { enabled: false }, { groupTunnelBin: undefined }]) {
       const h = await startHarness({ scenario: "join", callNotes });
       try {
         await waitFor(() => h.methods().includes("subscribeReceive"));
@@ -537,6 +580,25 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
       } finally {
         await h.stop();
       }
+    }
+  }, 30_000);
+
+  it("an old config with callNotes.groups naming another group: loads, one deprecation line, the list is ignored", async () => {
+    const h = await startHarness({
+      scenario: "otherOnly",
+      callNotes: { allowFrom: [], groups: [GROUP] },
+    });
+    try {
+      await waitFor(() => h.sends().length >= 1);
+      // OTHER_GROUP is not in the old list and is joined all the same.
+      expect(h.sends()[0]?.groupId).toBe(OTHER_GROUP);
+      expect(h.logLines().filter((l) => l.includes("deprecated and ignored"))).toEqual([
+        expect.stringMatching(
+          /^signal call notes: callNotes\.allowFrom and callNotes\.groups are deprecated and ignored; /,
+        ),
+      ]);
+    } finally {
+      await h.stop();
     }
   }, 30_000);
 
@@ -644,7 +706,7 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
   }, 40_000);
 
   it("a channel restart (config reload) rebuilds call notes: the next call is joined", async () => {
-    const h = await startHarness({ scenario: "otherOnly" });
+    const h = await startHarness({ scenario: "refusedOnly" });
     try {
       await waitFor(() => h.methods().includes("subscribeReceive"));
       await h.restart("afterRestart");

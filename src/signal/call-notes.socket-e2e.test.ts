@@ -184,6 +184,8 @@ async function startHarness(params: {
   callNotes?: Record<string, unknown> | null;
   sttMode?: "ok" | "empty" | "fail";
   maxCallMs?: number;
+  /** Channel settings over the defaults (dmPolicy "allowlist", allowFrom [PEER]). */
+  signal?: Record<string, unknown>;
 }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "callnotes-e2e-"));
   roots.push(root);
@@ -217,9 +219,7 @@ async function startHarness(params: {
   });
   const audioRoot = path.join(root, "state", "call-notes");
   const callNotes =
-    params.callNotes === null
-      ? undefined
-      : { enabled: true, allowFrom: [PEER], tunnelBin, ...params.callNotes };
+    params.callNotes === null ? undefined : { enabled: true, tunnelBin, ...params.callNotes };
   config = {
     messages: {},
     tools: {
@@ -233,6 +233,7 @@ async function startHarness(params: {
         dmPolicy: "allowlist",
         allowFrom: [`uuid:${PEER}`],
         startupTimeoutMs: 15_000,
+        ...params.signal,
         ...(callNotes ? { callNotes } : {}),
       },
     },
@@ -298,7 +299,7 @@ async function startHarness(params: {
 const callWav = (h: Harness) => path.join(h.audioRoot, CALL_ID, "call.wav");
 
 describe("signal call notes over a fake signal-cli socket daemon", () => {
-  it("allowed peer: subscribe, accept, record, transcribe, post, session turn, WAV deleted", async () => {
+  it("a caller the dmPolicy allows: subscribe, accept, record, transcribe, post, session turn, WAV deleted", async () => {
     const h = await startHarness({ scenario: "allowed" });
     try {
       await waitFor(() => replyMock.mock.calls.length > 0);
@@ -355,7 +356,7 @@ describe("signal call notes over a fake signal-cli socket daemon", () => {
     }
   }, 30_000);
 
-  it("peer not in allowFrom: rejectCall, nothing recorded or posted", async () => {
+  it("a caller the dmPolicy refuses: rejectCall, nothing recorded or posted", async () => {
     const h = await startHarness({ scenario: "stranger" });
     try {
       await waitFor(() => h.methods().includes("rejectCall"));
@@ -365,10 +366,68 @@ describe("signal call notes over a fake signal-cli socket daemon", () => {
       expect(h.recorderRuns()).toEqual([]);
       expect(h.sends()).toEqual([]);
       expect(fs.existsSync(h.audioRoot)).toBe(false);
+      const logs = h.runtime.log.mock.calls.map((c) => String(c[0]));
+      expect(
+        logs.some((l) =>
+          /declining call 77: caller may not message the agent \(dmPolicy=allowlist/.test(l),
+        ),
+      ).toBe(true);
     } finally {
       await h.stop();
     }
   }, 30_000);
+
+  it("dmPolicy open answers any caller; dmPolicy pairing refuses an unpaired caller without a pairing reply", async () => {
+    const open = await startHarness({
+      scenario: "stranger",
+      signal: { dmPolicy: "open", allowFrom: ["*"] },
+    });
+    try {
+      await waitFor(() => open.methods().includes("acceptCall"));
+      expect(open.methods()).not.toContain("rejectCall");
+    } finally {
+      await open.stop();
+    }
+    const pairing = await startHarness({
+      scenario: "stranger",
+      signal: { dmPolicy: "pairing", allowFrom: [] },
+    });
+    try {
+      await waitFor(() => pairing.methods().includes("rejectCall"));
+      await sleep(300);
+      expect(pairing.methods()).not.toContain("acceptCall");
+      expect(pairing.sends()).toEqual([]);
+    } finally {
+      await pairing.stop();
+    }
+  }, 40_000);
+
+  it("an old config with callNotes.allowFrom and groups loads, logs one deprecation line, and the lists are ignored", async () => {
+    // The old list names only the stranger: the dmPolicy still decides (the peer is answered, the
+    // stranger is refused).
+    const old = { allowFrom: [STRANGER], groups: ["Z3JvdXAtb2xkLTAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="] };
+    for (const [scenario, expected] of [
+      ["allowed", "acceptCall"],
+      ["stranger", "rejectCall"],
+    ] as const) {
+      const h = await startHarness({ scenario, callNotes: old });
+      try {
+        await waitFor(() => h.methods().includes(expected));
+        const logs = h.runtime.log.mock.calls.map((c) => String(c[0]));
+        const deprecations = logs.filter((l) => l.includes("deprecated and ignored"));
+        expect(deprecations).toEqual([
+          expect.stringMatching(
+            /^signal call notes: callNotes\.allowFrom and callNotes\.groups are deprecated and ignored; /,
+          ),
+        ]);
+        expect(h.methods()).not.toContain(expected === "acceptCall" ? "rejectCall" : "acceptCall");
+        // No group tunnel in this config: group calls stay off.
+        expect(logs.some((l) => l.includes("group calls off (no groupTunnelBin)"))).toBe(true);
+      } finally {
+        await h.stop();
+      }
+    }
+  }, 40_000);
 
   it("callNotes disabled: no subscribeCallEvents at all, and no tunnel env for the daemon", async () => {
     for (const callNotes of [null, { enabled: false }]) {

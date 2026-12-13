@@ -70,7 +70,11 @@ function setup(overrides: Partial<SignalCallNotesDeps> & { listed?: () => unknow
     }),
   );
   const notes = createSignalCallNotes({
-    allowFrom: new Set([PEER]),
+    // Stand-in for the channel's dmPolicy/allowFrom and trust gate: only PEER may message the agent.
+    checkPeer: async (peer) =>
+      peer.uuid === PEER
+        ? { allowed: true }
+        : { allowed: false, reason: "dmPolicy=allowlist (not allowlisted)" },
     maxCallMs: 60 * 60_000,
     keepAudio: false,
     audioRoot: path.join(root, "call-notes"),
@@ -203,7 +207,7 @@ describe("signal call notes", () => {
     expect(t.files).toHaveLength(1);
   });
 
-  it("peer not in allowFrom: rejected, never accepted, nothing recorded or posted", async () => {
+  it("a caller the dmPolicy refuses: rejected, never accepted, nothing recorded or posted", async () => {
     const t = setup();
     t.notes.onCallEvent(ring("7", STRANGER));
     t.notes.onCallEvent({ callId: "7", state: "CONNECTED", outputDeviceName: OUT_DEVICE });
@@ -223,15 +227,17 @@ describe("signal call notes", () => {
     expect(t.methods()).toEqual(["rejectCall"]);
   });
 
-  it("an empty allowFrom answers nobody", async () => {
-    const t = setup({ allowFrom: new Set() });
+  it("a dmPolicy that refuses everyone answers nobody", async () => {
+    const t = setup({ checkPeer: async () => ({ allowed: false, reason: "dmPolicy=disabled" }) });
     t.notes.onCallEvent(ring("3"));
     await t.notes.idle();
     expect(t.methods()).toEqual(["rejectCall"]);
   });
 
-  it("the trust gate can still refuse an allowed peer", async () => {
-    const t = setup({ isPeerTrusted: async () => false });
+  it("the trust gate (part of the policy check) can refuse a caller", async () => {
+    const t = setup({
+      checkPeer: async () => ({ allowed: false, reason: "denied by the trust gate (not_trusted)" }),
+    });
     t.notes.onCallEvent(ring("3"));
     t.notes.onCallEvent(ring("4"));
     await t.notes.idle();

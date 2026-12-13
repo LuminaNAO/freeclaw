@@ -131,7 +131,7 @@ describe.skipIf(Boolean(skipReason))("signal call notes real audio", () => {
     } as unknown as OpenClawConfig;
     let recordedPath = "";
     const notes = createSignalCallNotes({
-      allowFrom: new Set(["aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"]),
+      checkPeer: async () => ({ allowed: true }),
       maxCallMs: 5 * 60_000,
       keepAudio: false,
       audioRoot,

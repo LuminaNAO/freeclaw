@@ -25,12 +25,13 @@ import type {
  * hangup`. The core owns everything else.
  *
  * Invariants (audited):
- * - only allow-listed conversations are answered or joined (1:1: allowFrom peers; group:
- *   allowGroups); everything else is declined;
+ * - a conversation is answered or joined only when the channel's own policy lets the other side
+ *   message the agent (1:1: the caller; group: the member who started the call); there is no
+ *   separate call allow list (operator, 13 Dec 2026); everything else is declined;
  * - one call at a time across every source; a second call is declined as busy;
  * - the core never starts a call and never writes to an input device: it only records the
  *   output device the source reports; a source that can send audio is refused at attach (§6.7);
- * - who may be in a call with the agent is decided here, in one place (allowDirect/allowGroups);
+ * - who may be in a call with the agent is decided here, in one place (checkConversation);
  * - ended, maxMinutes and stop always stop the recorder and end the call (hang up / leave);
  * - audio lives in <audioRoot>/<callId>/ (dir 0700, files 0600) and is deleted after a
  *   successful transcript unless keepAudio is set; it is kept when transcription fails.
@@ -41,11 +42,16 @@ export const CALL_NOTES_STUCK_CHECK_MS = 5_000;
 /** Call ids name the audio directory: decimal (Signal 1:1) or a source-made token. */
 const CALL_ID_RE = /^-?[A-Za-z0-9_]{1,64}$/;
 
+/** The channel's answer to "may the other side of this call message the agent?". */
+export type CallConversationAccess = { allowed: true } | { allowed: false; reason: string };
+
 export type CallNotesCoreDeps = {
-  /** Peer ids whose 1:1 calls are answered (lower-case). Empty = nobody. */
-  allowDirect: ReadonlySet<string>;
-  /** Group ids whose calls are joined. Empty = none. */
-  allowGroups: ReadonlySet<string>;
+  /**
+   * Who may be in a call with the agent: the channel's own message policy (for Signal: dmPolicy /
+   * allowFrom for a 1:1 caller, groupPolicy / groupAllowFrom for the member who started a group
+   * call, and the trust gate). The same check decides whether the transcript reaches the session.
+   */
+  checkConversation: (conversation: CallConversation) => Promise<CallConversationAccess>;
   maxCallMs: number;
   keepAudio: boolean;
   /** <stateDir>/call-notes */
@@ -75,8 +81,6 @@ export type CallNotesCoreDeps = {
   transcriptRoot?: string;
   /** Hand text to the conversation's session as an inbound turn. */
   handToSession: (conversation: CallConversation, text: string) => Promise<void>;
-  /** Optional extra gate (e.g. a channel trust gate); false = decline. */
-  isAllowed?: (conversation: CallConversation) => Promise<boolean>;
   log: (message: string) => void;
   error: (message: string) => void;
   now?: () => number;
@@ -417,12 +421,19 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
     return call.finishing;
   };
 
-  const isConversationAllowed = (conversation: CallConversation): string | undefined => {
-    if (conversation.kind === "direct") {
-      const id = conversation.peer.id.toLowerCase();
-      return deps.allowDirect.has(id) ? undefined : "caller not in callNotes.allowFrom";
+  /** Undefined when the channel's policy allows the conversation, else the reason to decline. */
+  const isConversationAllowed = async (
+    conversation: CallConversation,
+  ): Promise<string | undefined> => {
+    if (conversation.kind === "direct" ? !conversation.peer.id.trim() : !conversation.groupId) {
+      return "no caller or group id";
     }
-    return deps.allowGroups.has(conversation.groupId) ? undefined : "group not in callNotes.groups";
+    try {
+      const access = await deps.checkConversation(conversation);
+      return access.allowed ? undefined : access.reason;
+    } catch (err) {
+      return `policy check failed (${errorText(err)})`;
+    }
   };
 
   const onOffered = async (
@@ -447,7 +458,11 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
       deps.log(`${tag(source)}: ignoring call ${callId}: outgoing (never answered by call notes)`);
       return;
     }
-    const notAllowed = isConversationAllowed(conversation);
+    const notAllowed = await isConversationAllowed(conversation);
+    if (stopped) {
+      await decline("stopping", "channel stopping");
+      return;
+    }
     if (notAllowed) {
       await decline("not-allowed", notAllowed);
       return;
@@ -477,11 +492,6 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
     };
     // Claim the slot before any await so a concurrent offer is busy.
     active = call;
-    if (deps.isAllowed && !(await deps.isAllowed(conversation))) {
-      active = undefined;
-      await decline("not-allowed", "denied by the trust gate");
-      return;
-    }
     let accepted: { outputDevice?: string; inputDevice?: string } | void;
     try {
       accepted = await source.accept(callId);

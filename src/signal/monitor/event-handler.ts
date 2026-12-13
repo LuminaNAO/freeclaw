@@ -13,6 +13,7 @@ import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.j
 import { buildMentionRegexes, matchesMentionPatterns } from "../../auto-reply/reply/mentions.js";
 import { hasSessionControlCommand } from "../../auto-reply/reply/quiet-session.js";
 import { createReplyDispatcherWithTyping } from "../../auto-reply/reply/reply-dispatcher.js";
+import type { CallConversation } from "../../call-notes/types.js";
 import { resolveControlCommandGate } from "../../channels/command-gating.js";
 import {
   createChannelInboundDebouncer,
@@ -536,29 +537,28 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
   }
 
   /**
-   * signal-call-notes §3: a call transcript enters the peer's 1:1 session through the same
-   * inbound path a text message takes (trust gate, routing, session record, reply dispatch).
-   * Never a command: the body starts with the "[Signal voice call" marker.
+   * Call notes (operator, 13 Dec 2026): may this 1:1 caller message the agent? The same trust gate
+   * and DM access rule as a text message; there is no separate call allow list. A call never
+   * triggers a pairing reply: a caller who would need pairing is refused.
    */
-  async function injectCallTranscript(params: {
-    peer: { uuid: string; number?: string };
-    text: string;
-  }): Promise<boolean> {
-    const sender = resolveSignalSender({
-      sourceUuid: params.peer.uuid,
-      sourceNumber: params.peer.number,
-    });
+  async function resolveCallerAccess(peer: {
+    uuid: string;
+    number?: string;
+  }): Promise<
+    | { allowed: true; sender: SignalSender; trusted: SignalTrustedSender }
+    | { allowed: false; reason: string }
+  > {
+    const sender = resolveSignalSender({ sourceUuid: peer.uuid, sourceNumber: peer.number });
     if (!sender) {
-      return false;
+      return { allowed: false, reason: "caller has no Signal id" };
     }
     const gateResult = await deps.trustGate.evaluate({
-      envelope: { sourceUuid: params.peer.uuid, sourceNumber: params.peer.number },
+      envelope: { sourceUuid: peer.uuid, sourceNumber: peer.number },
       kind: "dm",
     });
     if (!gateResult.allow) {
-      return false;
+      return { allowed: false, reason: `denied by the trust gate (${gateResult.reason})` };
     }
-    // Same DM access rule as a text message; a call never triggers a pairing reply.
     const { dmAccess } = await resolveSignalAccessState({
       accountId: deps.accountId,
       dmPolicy: deps.dmPolicy,
@@ -568,8 +568,90 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       sender,
     });
     if (dmAccess.decision !== "allow") {
+      return { allowed: false, reason: `caller may not message the agent (${dmAccess.reason})` };
+    }
+    return { allowed: true, sender, trusted: gateResult.trusted };
+  }
+
+  /**
+   * Call notes (operator, 13 Dec 2026): may the member who started a group call message the agent
+   * in that group? The same trust gate and group access rule as a group message; any group the
+   * agent is in qualifies, there is no separate call group list.
+   */
+  async function resolveGroupCallAccess(params: {
+    groupId: string;
+    starterUuid: string;
+  }): Promise<
+    | { allowed: true; sender: SignalSender; trusted: SignalTrustedSender }
+    | { allowed: false; reason: string }
+  > {
+    const sender = resolveSignalSender({ sourceUuid: params.starterUuid });
+    if (!sender) {
+      return { allowed: false, reason: "the member who started the call has no Signal id" };
+    }
+    const gateResult = await deps.trustGate.evaluate({
+      envelope: { sourceUuid: params.starterUuid },
+      kind: "group",
+      groupId: params.groupId,
+    });
+    if (!gateResult.allow) {
+      return { allowed: false, reason: `denied by the trust gate (${gateResult.reason})` };
+    }
+    const { resolveAccessDecision } = await resolveSignalAccessState({
+      accountId: deps.accountId,
+      dmPolicy: deps.dmPolicy,
+      groupPolicy: deps.groupPolicy,
+      allowFrom: deps.allowFrom,
+      groupAllowFrom: deps.groupAllowFrom,
+      sender,
+    });
+    const access = resolveAccessDecision(true);
+    if (access.decision !== "allow") {
+      return {
+        allowed: false,
+        reason: `the member who started the call may not message the agent here (${access.reason})`,
+      };
+    }
+    return { allowed: true, sender, trusted: gateResult.trusted };
+  }
+
+  /**
+   * Call notes: the channel policy check that decides whether a call is answered or joined. It is
+   * the same check that decides whether the transcript is handed to the session.
+   */
+  async function checkCallConversation(
+    conversation: CallConversation,
+  ): Promise<{ allowed: true } | { allowed: false; reason: string }> {
+    if (conversation.kind === "direct") {
+      const { id, number } = conversation.peer;
+      const access = await resolveCallerAccess(number ? { uuid: id, number } : { uuid: id });
+      return access.allowed ? { allowed: true } : access;
+    }
+    const starter = conversation.startedBy?.id;
+    if (!starter) {
+      return { allowed: false, reason: "no member who started the call" };
+    }
+    const access = await resolveGroupCallAccess({
+      groupId: conversation.groupId,
+      starterUuid: starter,
+    });
+    return access.allowed ? { allowed: true } : access;
+  }
+
+  /**
+   * signal-call-notes §3: a call transcript enters the peer's 1:1 session through the same
+   * inbound path a text message takes (trust gate, routing, session record, reply dispatch).
+   * Never a command: the body starts with the "[Signal voice call" marker.
+   */
+  async function injectCallTranscript(params: {
+    peer: { uuid: string; number?: string };
+    text: string;
+  }): Promise<boolean> {
+    const access = await resolveCallerAccess(params.peer);
+    if (!access.allowed) {
       return false;
     }
+    const { sender } = access;
     const senderRecipient = resolveSignalRecipient(sender);
     if (!senderRecipient) {
       return false;
@@ -586,7 +668,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       commandBody: params.text,
       timestamp: Date.now(),
       commandAuthorized: false,
-      trusted: gateResult.trusted,
+      trusted: access.trusted,
     });
     return true;
   }
@@ -603,29 +685,14 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     starter: { uuid: string; name?: string };
     text: string;
   }): Promise<boolean> {
-    const sender = resolveSignalSender({ sourceUuid: params.starter.uuid });
-    if (!sender) {
-      return false;
-    }
-    const gateResult = await deps.trustGate.evaluate({
-      envelope: { sourceUuid: params.starter.uuid },
-      kind: "group",
+    const access = await resolveGroupCallAccess({
       groupId: params.groupId,
+      starterUuid: params.starter.uuid,
     });
-    if (!gateResult.allow) {
+    if (!access.allowed) {
       return false;
     }
-    const { resolveAccessDecision } = await resolveSignalAccessState({
-      accountId: deps.accountId,
-      dmPolicy: deps.dmPolicy,
-      groupPolicy: deps.groupPolicy,
-      allowFrom: deps.allowFrom,
-      groupAllowFrom: deps.groupAllowFrom,
-      sender,
-    });
-    if (resolveAccessDecision(true).decision !== "allow") {
-      return false;
-    }
+    const { sender } = access;
     const senderRecipient = resolveSignalRecipient(sender);
     if (!senderRecipient) {
       return false;
@@ -644,7 +711,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       timestamp: Date.now(),
       commandAuthorized: false,
       wasMentioned: true,
-      trusted: gateResult.trusted,
+      trusted: access.trusted,
     });
     return true;
   }
@@ -805,7 +872,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     } else if (groupCallUpdate && !senderAci) {
       dropCallUpdate("sender has no uuid");
     } else if (groupCallUpdate && !hooks) {
-      dropCallUpdate("group call notes are off (callNotes.enabled, groups, groupTunnelBin)");
+      dropCallUpdate("group call notes are off (callNotes.enabled, groupTunnelBin)");
     }
     if (dataMessage?.groupCallUpdate && gateGroupId && senderAci) {
       if (hooks) {
@@ -1161,6 +1228,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
   return Object.assign(handleEvent, {
     injectCallTranscript,
     injectGroupCallTranscript,
+    checkCallConversation,
     setCallNotesHooks,
   });
 }

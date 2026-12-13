@@ -1,17 +1,27 @@
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
-import { normalizeCallNotesAllowFrom, withCallRecordingLimits } from "./call-notes-runtime.js";
+import {
+  findRemovedCallNotesKeys,
+  formatRemovedCallNotesKeysWarning,
+  withCallRecordingLimits,
+} from "./call-notes-runtime.js";
 
 describe("call notes runtime helpers", () => {
-  it("normalizes allowFrom to lower-case bare uuids", () => {
-    expect([
-      ...normalizeCallNotesAllowFrom([
-        " uuid:AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE ",
-        "11111111-2222-4333-8444-555555555555",
-        "",
-      ]),
-    ]).toEqual(["aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "11111111-2222-4333-8444-555555555555"]);
-    expect(normalizeCallNotesAllowFrom(undefined).size).toBe(0);
+  it("finds the removed allow list keys (present even when empty), and nothing else", () => {
+    expect(findRemovedCallNotesKeys(undefined)).toEqual([]);
+    expect(findRemovedCallNotesKeys({ enabled: true, tunnelBin: "/x" })).toEqual([]);
+    expect(findRemovedCallNotesKeys({ allowFrom: [] })).toEqual(["callNotes.allowFrom"]);
+    expect(findRemovedCallNotesKeys({ allowFrom: ["u"], groups: ["g"] })).toEqual([
+      "callNotes.allowFrom",
+      "callNotes.groups",
+    ]);
+    const line = formatRemovedCallNotesKeysWarning(["callNotes.allowFrom", "callNotes.groups"]);
+    expect(line).toMatch(
+      /^signal call notes: callNotes.allowFrom and callNotes.groups are deprecated and ignored; /,
+    );
+    expect(line).toContain("dmPolicy/allowFrom");
+    expect(line).toContain("any group the agent is in");
+    expect(line).not.toContain("\n");
   });
 
   it("raises the audio limits to fit a long recording, never lowers them, keeps the rest", () => {

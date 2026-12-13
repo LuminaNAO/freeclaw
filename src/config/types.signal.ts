@@ -27,28 +27,28 @@ export type SignalArchiveRawConfig =
     };
 
 /**
- * Call notes (signal-call-notes design, milestone 1): the agent answers a 1:1 voice call from an
- * allowed peer, records what the caller says, and posts the transcript to the same 1:1 chat.
- * The agent never speaks and never starts a call. Off by default.
+ * Call notes (signal-call-notes design): the agent answers a 1:1 voice call, or joins a group call,
+ * records what is said, and posts the transcript to the same chat. Who may call is the channel's
+ * own message policy: a 1:1 call is answered when the caller may message the agent (dmPolicy /
+ * allowFrom, trust gate); a group call is joined in any group the agent is in when the member who
+ * started it may message the agent there (groupPolicy / groupAllowFrom, trust gate). There is no
+ * separate call allow list. The agent never speaks and never starts a call. Off by default.
  */
 export type SignalCallNotesConfig = {
-  /** Answer and transcribe 1:1 calls (default: false). */
+  /** Answer and transcribe calls (default: false). */
   enabled?: boolean;
-  /** Peers whose calls are answered: stable Signal uuids. Required when enabled; empty = nobody. */
-  allowFrom?: string[];
   /** Hard cap on a call; the agent hangs up when it is reached (default: 60). */
   maxMinutes?: number;
   /** Keep the recording after a successful transcript (default: false). */
   keepAudio?: boolean;
   /** Absolute path of signal-call-tunnel (RingRTC >= 2.72.0). Required when enabled. */
   tunnelBin?: string;
-  /**
-   * Group ids (signal-cli base64) whose group calls the agent joins silently. Absent or empty =
-   * no group calls.
-   */
-  groups?: string[];
-  /** Absolute path of signal-group-call-tunnel. Required when groups is non-empty. */
+  /** Absolute path of signal-group-call-tunnel. Set = group calls on; absent = 1:1 calls only. */
   groupTunnelBin?: string;
+  /** @deprecated Removed (13 Dec 2026): accepted and ignored, logged once at channel start. */
+  allowFrom?: unknown;
+  /** @deprecated Removed (13 Dec 2026): accepted and ignored, logged once at channel start. */
+  groups?: unknown;
 };
 
 export type SignalGroupConfig = {

@@ -26,7 +26,12 @@ import {
   spawnArchiveSupervisor,
   waitForEndpointFile,
 } from "./archive-supervisor.js";
-import { startSignalCallNotes, type SignalCallNotesHandle } from "./call-notes-runtime.js";
+import {
+  findRemovedCallNotesKeys,
+  formatRemovedCallNotesKeysWarning,
+  startSignalCallNotes,
+  type SignalCallNotesHandle,
+} from "./call-notes-runtime.js";
 import { signalCheck, signalRpcRequest } from "./client.js";
 import { formatSignalDaemonExit, spawnSignalDaemon, type SignalDaemonHandle } from "./daemon.js";
 import { acceptPendingGroupInvites } from "./group-invites.js";
@@ -569,18 +574,19 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
   const callNotesConfig =
     accountInfo.config.callNotes?.enabled === true ? accountInfo.config.callNotes : undefined;
   const callTunnelBin = callNotesConfig?.tunnelBin?.trim() || undefined;
+  // Operator (13 Dec 2026): the call allow lists are gone; old configs still load (one line).
+  const removedCallNotesKeys = findRemovedCallNotesKeys(accountInfo.config.callNotes);
+  if (removedCallNotesKeys.length > 0) {
+    runtime.log?.(formatRemovedCallNotesKeysWarning(removedCallNotesKeys));
+  }
   if (callNotesConfig && !socketTransport) {
     runtime.error?.(
       "signal call notes: needs the socket transport (call events are not available over HTTP); call notes are off",
     );
-  } else if (callNotesConfig && (!callTunnelBin || !callNotesConfig.allowFrom)) {
-    runtime.error?.(
-      "signal call notes: enabled without tunnelBin or allowFrom; call notes are off",
-    );
+  } else if (callNotesConfig && !callTunnelBin) {
+    runtime.error?.("signal call notes: enabled without tunnelBin; call notes are off");
   }
-  const callNotesActive = Boolean(
-    callNotesConfig && socketTransport && callTunnelBin && callNotesConfig.allowFrom,
-  );
+  const callNotesActive = Boolean(callNotesConfig && socketTransport && callTunnelBin);
   const daemonLifecycle = createSignalDaemonLifecycle({ abortSignal: opts.abortSignal });
   let daemonHandle: SignalDaemonHandle | null = null;
   let socketGid: number | undefined;
@@ -816,13 +822,13 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
         textLimit,
         chunkMode,
         mediaMaxBytes,
-        trustGate,
+        checkCallConversation: handleEvent.checkCallConversation,
         injectCallTranscript: handleEvent.injectCallTranscript,
         injectGroupCallTranscript: handleEvent.injectGroupCallTranscript,
         ...(accountInfo.config.accountUuid ? { accountUuid: accountInfo.config.accountUuid } : {}),
         overrides: opts.callNotesDeps,
       });
-      // signal-call-notes §6: group call triggers and media keys (only with callNotes.groups).
+      // signal-call-notes §6: group call triggers and media keys (only with callNotes.groupTunnelBin).
       handleEvent.setCallNotesHooks(callNotes.groupHooks);
     }
 

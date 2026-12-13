@@ -2,7 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveDefaultAgentId, resolveAgentDir } from "../agents/agent-scope.js";
 import { chunkTextWithMode } from "../auto-reply/chunk.js";
-import { createCallNotesCore, type CallNotesCore } from "../call-notes/core.js";
+import {
+  createCallNotesCore,
+  type CallConversationAccess,
+  type CallNotesCore,
+} from "../call-notes/core.js";
 import { startParecRecorder, type StartCallRecorder } from "../call-notes/recorder.js";
 import type { CallConversation, CallNotesTranscription } from "../call-notes/types.js";
 import type { OpenClawConfig } from "../config/config.js";
@@ -28,7 +32,6 @@ import { resolveSignalInboundRoute } from "./inbound-route.js";
 import type { SignalCallNotesHooks } from "./monitor/event-handler.types.js";
 import { sendMessageSignal } from "./send.js";
 import type { SignalCallEventsSubscription } from "./socket-client.js";
-import type { SignalTrustGate } from "./trust/gate.js";
 
 export const DEFAULT_CALL_NOTES_MAX_MINUTES = 60;
 const CALL_RPC_TIMEOUT_MS = 15_000;
@@ -37,7 +40,7 @@ export type SignalCallNotesHandle = {
   subscription: SignalCallEventsSubscription;
   stop: () => Promise<void>;
   notes: SignalCallNotes;
-  /** Present when group calls are on (callNotes.groups non-empty). */
+  /** Present when group calls are on (callNotes.groupTunnelBin set). */
   groupHooks?: SignalCallNotesHooks;
 };
 
@@ -99,22 +102,25 @@ export function withCallRecordingLimits(cfg: OpenClawConfig, fileBytes: number):
   };
 }
 
-export function normalizeCallNotesAllowFrom(entries: readonly string[] | undefined): Set<string> {
-  const out = new Set<string>();
-  for (const entry of entries ?? []) {
-    const value = entry
-      .trim()
-      .replace(/^uuid:/i, "")
-      .toLowerCase();
-    if (value) {
-      out.add(value);
-    }
+/** Keys callNotes no longer has (operator, 13 Dec 2026); old configs keep loading. */
+const REMOVED_CALL_NOTES_KEYS = ["allowFrom", "groups"] as const;
+
+/**
+ * The removed call allow lists still present in a config, for the one deprecation line. Who may
+ * call is the channel's own message policy now (dmPolicy/allowFrom, groupPolicy/groupAllowFrom,
+ * trust gate); these keys are accepted and ignored.
+ */
+export function findRemovedCallNotesKeys(config: object | undefined): string[] {
+  if (!config) {
+    return [];
   }
-  return out;
+  return REMOVED_CALL_NOTES_KEYS.filter((key) => Object.hasOwn(config, key)).map(
+    (key) => `callNotes.${key}`,
+  );
 }
 
-export function normalizeCallNotesGroups(entries: readonly string[] | undefined): Set<string> {
-  return new Set((entries ?? []).map((entry) => entry.trim()).filter(Boolean));
+export function formatRemovedCallNotesKeysWarning(keys: readonly string[]): string {
+  return `signal call notes: ${keys.join(" and ")} ${keys.length === 1 ? "is" : "are"} deprecated and ignored; a 1:1 call is answered when the caller may message the agent (dmPolicy/allowFrom, trust gate), and a group call is joined in any group the agent is in when the member who started it may message the agent there (groupPolicy/groupAllowFrom, trust gate)`;
 }
 
 export function resolveCallNotesAudioRoot(env: NodeJS.ProcessEnv = process.env): string {
@@ -131,7 +137,12 @@ export function startSignalCallNotes(params: {
   textLimit: number;
   chunkMode: "length" | "newline";
   mediaMaxBytes: number;
-  trustGate: SignalTrustGate;
+  /**
+   * May the other side of this call message the agent? The channel's own policy (dmPolicy /
+   * allowFrom or groupPolicy / groupAllowFrom, and the trust gate), the same check that decides
+   * whether the transcript reaches the session. No call allow list (operator, 13 Dec 2026).
+   */
+  checkCallConversation: (conversation: CallConversation) => Promise<CallConversationAccess>;
   injectCallTranscript: (p: { peer: CallNotesPeer; text: string }) => Promise<boolean>;
   injectGroupCallTranscript?: (p: GroupCallTranscriptTarget) => Promise<boolean>;
   /** Our own ACI (never listed as a call participant). */
@@ -143,14 +154,8 @@ export function startSignalCallNotes(params: {
   const error = (message: string) => runtime.error?.(message);
   const audioRoot = overrides?.audioRoot ?? resolveCallNotesAudioRoot();
   const maxMinutes = config.maxMinutes ?? DEFAULT_CALL_NOTES_MAX_MINUTES;
-  const allowFrom = normalizeCallNotesAllowFrom(config.allowFrom);
+  // Group calls are on whenever the group tunnel is configured; any group the agent is in.
   const groupTunnelBin = config.groupTunnelBin?.trim() || undefined;
-  const configuredGroups = normalizeCallNotesGroups(config.groups);
-  // Group calls need the group tunnel; without it no group is joined (the schema requires it).
-  const allowGroups = groupTunnelBin ? configuredGroups : new Set<string>();
-  if (configuredGroups.size > 0 && !groupTunnelBin) {
-    error("signal call notes: callNotes.groups without groupTunnelBin; group calls are off");
-  }
 
   const rpc = async (method: string, rpcParams: Record<string, unknown>) =>
     await signalRpcRequest(
@@ -304,8 +309,7 @@ export function startSignalCallNotes(params: {
   };
 
   const core: CallNotesCore = createCallNotesCore({
-    allowDirect: allowFrom,
-    allowGroups,
+    checkConversation: params.checkCallConversation,
     maxCallMs: overrides?.maxCallMs ?? maxMinutes * 60_000,
     keepAudio: config.keepAudio === true,
     audioRoot,
@@ -328,21 +332,6 @@ export function startSignalCallNotes(params: {
       conversation.kind === "group"
         ? await group.handToSession(conversation, text)
         : await direct.handToSession(requirePeer(conversation), text),
-    // The Signal trust gate for 1:1 callers (group call starters passed it on the trigger).
-    isAllowed: params.trustGate.enforced
-      ? async (conversation) => {
-          if (conversation.kind !== "direct") {
-            return true;
-          }
-          const peer = requirePeer(conversation);
-          return (
-            await params.trustGate.evaluate({
-              envelope: { sourceUuid: peer.uuid, sourceNumber: peer.number },
-              kind: "dm",
-            })
-          ).allow;
-        }
-      : undefined,
     log,
     error,
     ...(overrides?.now ? { now: overrides.now } : {}),
@@ -358,7 +347,7 @@ export function startSignalCallNotes(params: {
   };
 
   let groupSource: SignalGroupCallSource | undefined;
-  if (groupTunnelBin && allowGroups.size > 0) {
+  if (groupTunnelBin) {
     let groupSink: ReturnType<CallNotesCore["attach"]> | undefined;
     groupSource = createSignalGroupCallSource({
       groupTunnelBin,
@@ -381,7 +370,7 @@ export function startSignalCallNotes(params: {
     : undefined;
 
   log(
-    `signal call notes: on (${allowFrom.size} allowed caller${allowFrom.size === 1 ? "" : "s"}, ${allowGroups.size} group${allowGroups.size === 1 ? "" : "s"}, max ${maxMinutes} min, audio ${config.keepAudio ? "kept" : "deleted after transcript"})`,
+    `signal call notes: on (1:1 calls from anyone who may message the agent; group calls ${groupSource ? "on in any group the agent is in" : "off (no groupTunnelBin)"}; max ${maxMinutes} min, audio ${config.keepAudio ? "kept" : "deleted after transcript"})`,
   );
 
   return {

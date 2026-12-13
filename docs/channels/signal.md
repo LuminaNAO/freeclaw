@@ -277,8 +277,8 @@ Trust boundary: the gate trusts the sender ids that the `signal-cli` daemon repo
 
 ## Call notes (1:1 voice calls)
 
-Off by default. With `channels.signal.callNotes.enabled`, the agent answers a 1:1 Signal voice call from an allowed
-caller, records what the caller says, and when the call ends posts the transcript to the same 1:1 chat:
+Off by default. With `channels.signal.callNotes.enabled`, the agent answers a 1:1 Signal voice call from anyone who
+may message it, records what the caller says, and when the call ends posts the transcript to the same 1:1 chat:
 
 ```
 Call transcript (2026-12-01 10:15 UTC, 3:42):
@@ -289,10 +289,11 @@ The same text goes to that chat's agent session as a normal inbound turn (`[Sign
 agent replies as usual. A call with no speech posts `Call transcript: no speech detected (<m:ss>)`. If answering,
 recording or transcribing fails, the chat gets one line, `Call notes failed: <reason>`, and the gateway logs it.
 
-- **Who:** only uuids in `callNotes.allowFrom`. Everyone else is rejected; `[]` answers nobody. Group calls are joined
-  only in `callNotes.groups` (see below). One call at a time across 1:1 and group calls: a second call is rejected as
-  busy. The trust gate (when on) and `dmPolicy`/`allowFrom`
-  still apply to the session turn, exactly as for a text message.
+- **Who:** a call is answered when the caller may message the agent: the channel's `dmPolicy`/`allowFrom` (pairing
+  approvals included) and the trust gate (when on), the same check that hands the transcript to the session. There
+  is no separate call allow list. Everyone else is rejected, with the reason in the log; a caller who would need
+  pairing is rejected and gets no pairing reply. One call at a time across 1:1 and group calls: a second call is
+  rejected as busy.
 - **Never speaks:** the agent sends no audio and never starts a call.
 - **Ending:** the call ends when the caller hangs up or after `callNotes.maxMinutes` (default 60), when the agent hangs
   up and still posts the transcript. The recorder is always stopped; a call still listed 5 s after hang-up is logged
@@ -312,9 +313,10 @@ recording or transcribing fails, the chat gets one line, `Call notes failed: <re
 {
   channels: {
     signal: {
+      dmPolicy: "allowlist",
+      allowFrom: ["uuid:<caller uuid>"],
       callNotes: {
         enabled: true,
-        allowFrom: ["<caller uuid>"],
         tunnelBin: "/opt/signal-call-tunnel/signal-call-tunnel",
         maxMinutes: 60,
         keepAudio: false,
@@ -324,12 +326,20 @@ recording or transcribing fails, the chat gets one line, `Call notes failed: <re
 }
 ```
 
-`enabled: true` without `allowFrom` or `tunnelBin` is refused when the config loads.
+`enabled: true` without `tunnelBin` is refused when the config loads.
+
+`callNotes.allowFrom` and `callNotes.groups` were removed (13 Dec 2026). An old config that still has them loads; the
+keys are ignored and the channel logs one line at start:
+`signal call notes: callNotes.allowFrom and callNotes.groups are deprecated and ignored; ...`. Remove them, and if
+you relied on them, set `dmPolicy`/`allowFrom` and `groupPolicy`/`groupAllowFrom` to say who may message (and so
+call) the agent.
 
 ### Group calls
 
-With group ids in `callNotes.groups`, the agent joins a Signal group call in one of those groups as a silent
-note-taker. When the call ends it posts the transcript to the group and hands it to the group's session as a turn from
+With `callNotes.groupTunnelBin` set, group calls are on: the agent joins a Signal group call in any group it is a
+member of, as a silent note-taker, when the member who started the call may message the agent in that group
+(`groupPolicy`/`groupAllowFrom` and the trust gate, the same check as for a group message). There is no list of
+groups. When the call ends it posts the transcript to the group and hands it to the group's session as a turn from
 the member who started the call. The chat gets one line
 (`Call notes (12:04, Alice Archer, Bob B): transcript attached.`) and the transcript as a file:
 
@@ -340,8 +350,9 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
 [0:07] Bob B: friday works for me
 ```
 
-- **Trigger:** signal-cli's `groupCallUpdate` in an allowed group. Other groups are never joined; `[]` or no `groups`
-  joins none.
+- **Trigger:** signal-cli's `groupCallUpdate` in a group the agent is in. A call whose starter the group policy
+  refuses (or `groupPolicy: "disabled"`) is never joined; the log says why. Without `groupTunnelBin` no group call is
+  joined.
 - **Speakers:** every transcript line names its speaker. The group tunnel reports who is speaking, from Signal's
   audio levels, debounced. The recording is cut into turns by that timeline, and each line of the transcript file
   reads `[m:ss] Name: text`, where `m:ss` is when the turn started in the call. Names come from the group's member
@@ -354,7 +365,8 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
 - **Ending:**
   - the agent leaves when nobody else has been in the call for 20 s, at `maxMinutes`, or when the channel stops;
   - the recording, transcription and retention rules are the same as for 1:1 calls;
-  - the session turn follows `groupPolicy`/`groupAllowFrom` and the trust gate for the member who started the call.
+  - the session turn follows the same `groupPolicy`/`groupAllowFrom` and trust gate check for the member who started
+    the call.
 - **After a failure:** a call that failed (the tunnel crashed or exited, the join never
   completed, `getGroupCallAuth` failed) leaves nothing behind; the next group call update for
   that group is joined again, also within the same call (era). Only a call the agent was in and
@@ -375,11 +387,11 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
 {
   channels: {
     signal: {
+      groupPolicy: "allowlist",
+      groupAllowFrom: ["uuid:<member uuid>"],
       callNotes: {
         enabled: true,
-        allowFrom: [],
         tunnelBin: "/opt/signal-call-tunnel/signal-call-tunnel",
-        groups: ["<group id>"],
         groupTunnelBin: "/opt/signal-call-tunnel/signal-group-call-tunnel",
       },
     },
@@ -457,7 +469,6 @@ it.
         enabled: true,
         tunnelBin: "<tunnels dir>/bin/signal-call-tunnel",
         groupTunnelBin: "<tunnels dir>/bin/signal-group-call-tunnel",
-        groups: ["<group id>"],
       },
     },
   },

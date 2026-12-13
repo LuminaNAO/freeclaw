@@ -7,9 +7,10 @@ import type { CallParticipant, CallSource, CallSourceSink } from "../call-notes/
  * signal-call-notes §6.3/§6.6 source `signal-group`: joins a Signal group call as a silent
  * note-taker through `signal-group-call-tunnel --receive-only`.
  *
- * - Trigger: a data message with `groupCallUpdate` in a group listed in `callNotes.groups`
- *   (the core checks the allow-list and declines everything else; nothing rings, so a decline
- *   is a no-op here).
+ * - Trigger: a data message with `groupCallUpdate` in any group the agent is in (the core asks
+ *   the channel's group policy and trust gate whether the member who started the call may
+ *   message the agent there, and declines otherwise; nothing rings, so a decline is a no-op
+ *   here).
  * - Join: `getGroupCallAuth {groupId}`, then spawn the tunnel and write the join config.
  * - Media keys: opaque call messages from members of the group whose call is running go to
  *   the tunnel's stdin. Others, and any that arrive with no call running, are dropped and never

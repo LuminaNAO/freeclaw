@@ -32,7 +32,7 @@ same 1:1 chat, then hands it to that chat's agent session as a normal inbound tu
 signal-cli daemon (gateway-owned or standalone socket)
   -> the Signal channel's socket connection calls subscribeCallEvents once at start (only when callNotes is on)
   -> callEvent RINGING_INCOMING from a 1:1 peer
-       peer allowed?  (callNotes.allowFrom, stable uuids; nobody else; groups never in this milestone)
+       peer allowed?  (may the caller message the agent: dmPolicy/allowFrom and the trust gate; §6.9)
        busy?          one call at a time; a second call is rejected as busy
        -> acceptCall
   -> callEvent CONNECTED: start recording the tunnel's output device monitor to a WAV file in the agent's state dir
@@ -50,8 +50,8 @@ signal-cli daemon (gateway-owned or standalone socket)
 ```
 
 - **Where:** freeclaw's Signal channel (src/signal), behind config. No change to other channels.
-- **Config:** `channels.signal.callNotes`: `{ enabled: false (default), allowFrom: [uuid...] (required when enabled;
-empty = nobody), maxMinutes: 60, keepAudio: false, tunnelBin: <absolute path> (required when enabled) }`. With a
+- **Config:** `channels.signal.callNotes`: `{ enabled: false (default), maxMinutes: 60, keepAudio: false,
+tunnelBin: <absolute path> (required when enabled) }`. There is no call allow list (§6.9). With a
   gateway-owned daemon the gateway starts signal-cli with `SIGNAL_CALL_TUNNEL_BIN=<tunnelBin>`. With an external
   daemon (`socketPath` set and not owned), the operator sets that variable on the daemon; the gateway logs which
   case applies.
@@ -73,21 +73,21 @@ empty = nobody), maxMinutes: 60, keepAudio: false, tunnelBin: <absolute path> (r
   plus a fake recorder command and a fake transcriber, covering:
   - allowed peer: subscribe at start, accept on RINGING_INCOMING, record on CONNECTED, transcribe and post on ENDED,
     session turn injected with the transcript, WAV deleted;
-  - peer not in allowFrom: never accepted (rejectCall), nothing recorded;
+  - a caller the dmPolicy refuses: never accepted (rejectCall), nothing recorded;
   - callNotes disabled: no subscribeCallEvents at all;
   - a second call while busy: rejected as busy;
   - maxMinutes reached: hangupCall sent, transcript still posted;
   - empty transcript: the "no speech detected" line;
   - transcription failure: the failure line, WAV kept;
   - the agent never calls startCall and never writes to the input device;
-  - config validation: enabled without tunnelBin or allowFrom is refused at load.
+  - config validation: enabled without tunnelBin is refused at load.
 - One real-audio test: synthesize a short spoken sentence (local TTS on the host, or a fixed WAV fixture), play it into
   a PulseAudio null sink, record it with the real recorder command, transcribe it with the host's local STT, and check
   the key words come back.
 
 ## 5. Live test (operator only, after DONE; never run by the swarm)
 
-testclaw is the agent (gateway-owned daemon, tunnelBin set, callNotes on, allowFrom = the operator's uuid). The
+testclaw is the agent (gateway-owned daemon, tunnelBin set, callNotes on, the operator allowed by dmPolicy). The
 operator calls testclaw from a phone, speaks, hangs up, and expects the transcript in the 1:1 chat within about a
 minute, then the agent's reply.
 
@@ -101,8 +101,9 @@ to that group's session. Later milestones (not now): the agent speaks (interacti
 
 Split the milestone 1 code into:
 
-- **Call notes core** (no Signal imports): allow checks, one-call-at-a-time, max length, recording from an audio
-  device, transcription through `transcribeAudioFile`, the post text, the session turn, audio retention, failure lines.
+- **Call notes core** (no Signal imports): the allow decision (it asks the channel's policy, §6.9),
+  one-call-at-a-time, max length, recording from an audio device, transcription through `transcribeAudioFile`, the
+  post text, the session turn, audio retention, failure lines.
   It talks to a `CallSource` interface: events `offered {callId, peer|group}`, `connected {callId, outputDevice}`,
   `participants {callId, list}`, `ended {callId, reason}`; actions `accept`, `decline`, `hangup`. A source never touches
   recording or transcription; the core never touches Signal.
@@ -143,8 +144,8 @@ hkdfExtraInfo, membershipProof, members}`. It joins receive-only (outgoing audio
    `ready {outputDeviceName}`, `joined`, `participants [{aci, demuxId}]` on every change, `speaking {aci, start|stop}`
    from RingRTC audio levels, and `ended {reason}`. It leaves when no other participant has been in the call for 20 s,
    on `leave` from stdin, or on stdin close. RingRTC stays at v2.76.0 (>= 2.72.0 required).
-3. **freeclaw** (this branch): the core split (6.1); the `signal-group` source: on `groupCallUpdate` in a group listed
-   in `callNotes.groups` (allow-list of group ids, empty = none), call `getGroupCallAuth`, spawn the group-call tunnel
+3. **freeclaw** (this branch): the core split (6.1); the `signal-group` source: on `groupCallUpdate` in any group the
+   agent is in whose starter the group policy allows (§6.9), call `getGroupCallAuth`, spawn the group-call tunnel
    (`callNotes.groupTunnelBin`, absolute path), feed events to the core. On end, the core posts to the **group**
    ("Call transcript (<date> <time>, <m:ss>, <names>):" + text) and hands it to the group's session as an inbound turn.
    Speaker labels: if `speaking` events exist, the transcript is split into turns by the speaking timeline and each
@@ -156,14 +157,14 @@ hkdfExtraInfo, membershipProof, members}`. It joins receive-only (outgoing audio
 - Core: every milestone 1 behaviour, now through a fake `CallSource`.
 - signal-group source: a fake signal-cli socket emitting `groupCallUpdate` for an enabled and a not-enabled group,
   answering `getGroupCallAuth`; a fake group-call tunnel emitting ready/joined/participants/speaking/ended; checks: joins
-  only enabled groups, never joins when callNotes is off, posts to the group, the session turn goes to the group's
-  session, speaker turns built from the speaking timeline, leaves on `ended`, maxMinutes sends `leave`.
+  where the group policy allows (§6.9), never joins when callNotes is off, posts to the group, the session turn goes
+  to the group's session, speaker turns built from the speaking timeline, leaves on `ended`, maxMinutes sends `leave`.
 - signal-cli: a unit test for `getGroupCallAuth`'s member list encoding (fixture group, no server).
 - group-call tunnel: Rust unit tests for the stdin/stdout protocol and the leave timer (no SFU).
 
 ### 6.5 Live (operator only, after DONE)
 
-testclaw runs the forked signal-cli and both tunnels; `callNotes.groups` = the test group "Call notes test". The
+testclaw runs the forked signal-cli and both tunnels and is a member of the test group "Call notes test". The
 operator starts a group call there with another member; testclaw joins silently; after the call the transcript appears
 in the group.
 
@@ -205,8 +206,8 @@ foreseeable future. Build nothing of this now, but do not shape the code so that
   media key included" are milestone 1-2 behaviour behind one clearly named switch in the group tunnel
   (`--receive-only`, the only mode the freeclaw side uses now), not assumptions spread through the code. A later
   milestone turns it off, sends its media key and writes TTS audio to the input device.
-- **Who may talk to the agent:** the same allow-list as today decides who may start an interactive call later; keep it
-  in one place in the core.
+- **Who may talk to the agent:** the same check as today decides who may start an interactive call later (since
+  §6.9: the channel's own message policy); keep it in one place in the core.
 - The tests in 6.4 and 6.6 stay as they are; add one test that the core rejects any source that reports `send: true`
   while the call notes mode is in use (so nothing can speak by accident in this milestone).
 
@@ -233,3 +234,23 @@ labels a requirement (operator, 12 Dec 19:48).
    line that speaker attribution was unavailable.
 4. **Tests:** a fake group tunnel emitting participants and speaking for three members gives labelled turns; a fake
    signal-cli answers `getGroupCallAuth`; a dry run of each build script checks paths and BUILD-INFO fields.
+
+### 6.9 No call allow lists: the channel's message policy decides (operator, 13 Dec 2026, 20:27)
+
+The call notes allow lists are removed. Who may be in a call with the agent is decided by the same check that already
+decides whether the transcript is handed to the session, and by nothing else:
+
+- **1:1 calls:** a call is answered when the caller may message the agent: the channel's `dmPolicy` / `allowFrom`
+  (including pairing-store approvals) and the trust gate. A caller who would only get a pairing reply is declined (a
+  call never sends a pairing reply). `callNotes.allowFrom` is gone.
+- **Group calls:** on whenever `callNotes.groupTunnelBin` is set. A call is joined in **any** group the agent is a
+  member of when the member who started it may message the agent there: `groupPolicy` / `groupAllowFrom` and the
+  trust gate. `callNotes.groups` is gone.
+- **One place:** the core asks the channel through one function (`checkConversation`) for every offer; the Signal
+  channel answers it with its existing access rules. A refusal is declined with the policy's reason in the log.
+- **Unchanged:** busy and stopping declines, one call at a time across sources, `maxMinutes`, never speaks.
+- **Old configs:** `callNotes.allowFrom` and `callNotes.groups` are still accepted (any value) and ignored, so an
+  existing config keeps loading; the channel logs one deprecation line at start naming the keys it found.
+- **Tests:** a group listed nowhere whose starter is allowed is joined; a starter the group policy refuses is not; a
+  1:1 caller allowed by `dmPolicy` is answered; one it refuses is declined; an old config with `allowFrom` / `groups`
+  loads, logs the deprecation once and behaves the same.
