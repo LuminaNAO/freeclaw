@@ -209,3 +209,27 @@ foreseeable future. Build nothing of this now, but do not shape the code so that
   in one place in the core.
 - The tests in 6.4 and 6.6 stay as they are; add one test that the core rejects any source that reports `send: true`
   while the call notes mode is in use (so nothing can speak by accident in this milestone).
+
+### 6.8 Build and ship the tunnels and the fork; every transcript line labelled (operator, 13 Dec 2026)
+
+Until now the group call never worked in production: the shipped signal-cli is stock and answers `getGroupCallAuth`
+with -32601, and the tunnels were hand-built and hand-copied. This section makes both reproducible and makes speaker
+labels a requirement (operator, 12 Dec 19:48).
+
+1. **Build and ship from this repo.** `scripts/build-call-tunnels.sh` builds `signal-call-tunnel` and
+   `signal-group-call-tunnel` from the call tunnel repo at a pinned commit, on RingRTC v2.76.0 (never older), and
+   `scripts/build-signal-cli-fork.sh` builds the signal-cli fork (0.14.10 + `getGroupCallAuth` + the opaque call
+   message pass-through of §6.6) at a pinned commit. Each install tree goes to a per-user path and carries a
+   `BUILD-INFO` file: for the tunnels the RingRTC tag and commit, the tunnel commit, the WebRTC artifact sha256 and each
+   binary's sha256; for the fork the upstream tag, the fork commit and each jar's sha256. Both scripts have a dry run
+   that prints the plan and the BUILD-INFO fields without building. No hand-copied binary again.
+2. **Runbook** in `docs/channels/signal.md`: build, install, and the config keys that point at the result
+   (`channels.signal.cliPath`, `callNotes.tunnelBin`, `callNotes.groupTunnelBin`), plus how to check what is installed
+   (`BUILD-INFO`).
+3. **Speaker labels end to end.** The group tunnel emits `participants` (join and leave, with the ACI) and debounced
+   `speaking` start/stop per participant. The transcript file has one line per turn: `[m:ss] Name: text`, where
+   `m:ss` is the turn's start in the call and the name comes from the group member list; a speaker the core cannot
+   name is `Unknown`. With no speaking events the file keeps one block plus who was in the call, and adds a warning
+   line that speaker attribution was unavailable.
+4. **Tests:** a fake group tunnel emitting participants and speaking for three members gives labelled turns; a fake
+   signal-cli answers `getGroupCallAuth`; a dry run of each build script checks paths and BUILD-INFO fields.
