@@ -1,7 +1,7 @@
 import type { ChunkMode } from "../../auto-reply/chunk.js";
 import { chunkMarkdownTextWithMode } from "../../auto-reply/chunk.js";
 import { createReplyReferencePlanner } from "../../auto-reply/reply/reply-reference.js";
-import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
+import { containsSilentToken, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import type { MarkdownTableMode } from "../../config/types.base.js";
 import type { RuntimeEnv } from "../../runtime.js";
@@ -25,14 +25,16 @@ export async function deliverReplies(params: {
     const inlineReplyToId = params.replyToMode === "off" ? undefined : payload.replyToId;
     const threadTs = inlineReplyToId ?? params.replyThreadTs;
     const mediaList = payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []);
-    const text = payload.text ?? "";
+    // NO_REPLY anywhere silences the text as a whole; media still goes out.
+    const rawText = payload.text ?? "";
+    const text = containsSilentToken(rawText, SILENT_REPLY_TOKEN) ? "" : rawText;
     if (!text && mediaList.length === 0) {
       continue;
     }
 
     if (mediaList.length === 0) {
       const trimmed = text.trim();
-      if (!trimmed || isSilentReplyText(trimmed, SILENT_REPLY_TOKEN)) {
+      if (!trimmed) {
         continue;
       }
       await sendMessageSlack(params.target, trimmed, {
@@ -148,7 +150,7 @@ export async function deliverSlackSlashReplies(params: {
   const chunkLimit = Math.min(params.textLimit, 4000);
   for (const payload of params.replies) {
     const textRaw = payload.text?.trim() ?? "";
-    const text = textRaw && !isSilentReplyText(textRaw, SILENT_REPLY_TOKEN) ? textRaw : undefined;
+    const text = textRaw && !containsSilentToken(textRaw, SILENT_REPLY_TOKEN) ? textRaw : undefined;
     const mediaList = payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []);
     const combined = [text ?? "", ...mediaList.map((url) => url.trim()).filter(Boolean)]
       .filter(Boolean)

@@ -27,9 +27,20 @@ describe("sendMessageSlack NO_REPLY guard", () => {
     expect(result.messageId).toBe("suppressed");
   });
 
-  it("does not suppress substantive text containing NO_REPLY", async () => {
+  it("suppresses text with a standalone NO_REPLY anywhere", async () => {
     const client = createSlackSendTestClient();
-    await sendMessageSlack("channel:C123", "This is not a NO_REPLY situation", {
+    const result = await sendMessageSlack("channel:C123", "Status line one\nNO_REPLY\nline two", {
+      token: "xoxb-test",
+      client,
+    });
+
+    expect(client.chat.postMessage).not.toHaveBeenCalled();
+    expect(result.messageId).toBe("suppressed");
+  });
+
+  it("does not suppress text where the token is only part of a word", async () => {
+    const client = createSlackSendTestClient();
+    await sendMessageSlack("channel:C123", "NO_REPLYing is not a word", {
       token: "xoxb-test",
       client,
     });

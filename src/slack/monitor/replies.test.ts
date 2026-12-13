@@ -54,3 +54,30 @@ describe("deliverReplies identity passthrough", () => {
     expect(sendMock.mock.calls[0][2]).not.toHaveProperty("identity");
   });
 });
+
+describe("deliverReplies NO_REPLY anywhere", () => {
+  beforeEach(() => {
+    sendMock.mockReset();
+    sendMock.mockResolvedValue(undefined);
+  });
+
+  it("sends nothing for text with a standalone NO_REPLY anywhere", async () => {
+    await deliverReplies(baseParams({ replies: [{ text: "line\nNO_REPLY\nline" }] }));
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  it("sends media without the caption when it carries NO_REPLY", async () => {
+    await deliverReplies(
+      baseParams({
+        replies: [{ text: "caption NO_REPLY", mediaUrls: ["https://example.com/img.png"] }],
+      }),
+    );
+    expect(sendMock).toHaveBeenCalledOnce();
+    expect(sendMock.mock.calls[0][1]).toBe("");
+  });
+
+  it("still sends text where the token is only part of a word", async () => {
+    await deliverReplies(baseParams({ replies: [{ text: "NO_REPLYing is not a word" }] }));
+    expect(sendMock).toHaveBeenCalledOnce();
+  });
+});
