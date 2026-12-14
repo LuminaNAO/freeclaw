@@ -336,6 +336,13 @@ export function createSignalGroupCallSource(params: {
         }
         return;
       }
+      case "peeked":
+        params.log(
+          `call notes (signal-group): call ${call.callId}: peek: ${
+            typeof msg.devices === "number" ? `${msg.devices} device(s) in the call` : "failed"
+          }`,
+        );
+        return;
       case "ended":
         finish(call, typeof msg.reason === "string" ? msg.reason : "ended");
         return;

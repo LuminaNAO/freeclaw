@@ -422,6 +422,13 @@ describe("signal-group source", () => {
         { type: "peek", membershipProof: "bmV3cHJvb2Y=" },
       ]);
       expect(rpcCalls.filter((m) => m === "getGroupCallAuth")).toHaveLength(2);
+      t.stdout.write(`${JSON.stringify({ type: "peeked", devices: 2 })}\n`);
+      t.stdout.write(`${JSON.stringify({ type: "peeked", devices: null })}\n`);
+      await new Promise((r) => setTimeout(r, 10));
+      expect(logs.filter((l) => l.includes(": peek: "))).toEqual([
+        expect.stringMatching(/: peek: 2 device\(s\) in the call$/),
+        expect.stringMatching(/: peek: failed$/),
+      ]);
       // No second offer: still one call.
       expect(events.filter((e) => e.type === "offered")).toHaveLength(1);
       await source.dispose();
