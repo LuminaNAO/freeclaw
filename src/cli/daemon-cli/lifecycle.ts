@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { isRestartEnabled } from "../../config/commands.js";
 import { readBestEffortConfig, resolveGatewayPort } from "../../config/config.js";
 import { resolveGatewayService } from "../../daemon/service.js";
@@ -7,15 +8,18 @@ import {
   formatGatewayPidList,
   signalVerifiedGatewayPidSync,
 } from "../../infra/gateway-processes.js";
+import { scheduleServiceRestart } from "../../infra/restart-service.js";
 import { defaultRuntime } from "../../runtime.js";
 import { theme } from "../../terminal/theme.js";
 import { formatCliCommand } from "../command-format.js";
 import {
+  getConfigValidationError,
   runServiceRestart,
   runServiceStart,
   runServiceStop,
   runServiceUninstall,
 } from "./lifecycle-core.js";
+import { createDaemonActionContext } from "./response.js";
 import {
   DEFAULT_RESTART_HEALTH_ATTEMPTS,
   DEFAULT_RESTART_HEALTH_DELAY_MS,
@@ -147,8 +151,64 @@ export async function runDaemonStop(opts: DaemonLifecycleOptions = {}) {
  * @returns `true` if restart succeeded, `false` if the service was not loaded.
  * Throws/exits on check or restart failures.
  */
-export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promise<boolean> {
+export async function runDaemonRestart(
+  opts: DaemonLifecycleOptions & {
+    note?: string;
+    session?: string;
+    delay?: string;
+    reason?: string;
+  } = {},
+): Promise<boolean> {
   const json = Boolean(opts.json);
+  if (
+    opts.note !== undefined ||
+    opts.session !== undefined ||
+    opts.delay !== undefined ||
+    opts.reason !== undefined
+  ) {
+    const { emit, fail } = createDaemonActionContext({ action: "restart", json });
+    try {
+      if (!opts.note?.trim()) {
+        throw new Error("A non-empty --note is required for a scheduled restart");
+      }
+      const configError = await getConfigValidationError();
+      if (configError) {
+        throw new Error(`Gateway restart aborted: config is invalid.\n${configError}`);
+      }
+      const cfg = await readBestEffortConfig();
+      const result = await scheduleServiceRestart({
+        note: opts.note,
+        sessionKey: opts.session,
+        reason: opts.reason,
+        delayMs: opts.delay === undefined ? undefined : Number(opts.delay) * 1000,
+        port: await resolveGatewayLifecyclePort().catch(() => resolveGatewayPort(cfg)),
+        tls: cfg.gateway?.tls?.enabled === true,
+        fallback: async (delayMs) => {
+          if (!isRestartEnabled(cfg)) {
+            throw new Error("Gateway restart is disabled (commands.restart=false).");
+          }
+          await sleep(delayMs);
+          if (!(await restartGatewayWithoutServiceManager(resolveGatewayPort(cfg)))) {
+            throw new Error(
+              "systemd unavailable and no verified gateway listener for SIGUSR1 fallback",
+            );
+          }
+        },
+      });
+      emit({
+        ok: true,
+        result: result.mode === "service" ? "scheduled" : "restarted",
+        message: result.message,
+      });
+      if (!json) {
+        defaultRuntime.log(result.message);
+      }
+      return true;
+    } catch (error) {
+      fail(String(error));
+      return false;
+    }
+  }
   const service = resolveGatewayService();
   let restartedWithoutServiceManager = false;
   let unmanagedPort = 0;

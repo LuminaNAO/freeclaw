@@ -119,7 +119,7 @@ async function resolveServiceLoadedOrFail(params: {
  * may produce false positives, but the check is intentionally best-effort —
  * a false positive here is safer than a crash on startup. (#35862)
  */
-async function getConfigValidationError(): Promise<string | null> {
+export async function getConfigValidationError(): Promise<string | null> {
   try {
     const snapshot = await readConfigFileSnapshot();
     if (!snapshot.exists || snapshot.valid) {

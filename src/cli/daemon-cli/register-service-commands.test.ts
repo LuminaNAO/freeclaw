@@ -41,6 +41,29 @@ describe("addGatewayServiceCommands", () => {
 
   it.each([
     {
+      name: "forwards service restart note and destination",
+      argv: [
+        "restart",
+        "--note",
+        "Ready",
+        "--session",
+        "agent:main:main",
+        "--delay",
+        "5",
+        "--reason",
+        "upgrade",
+      ],
+      assert: () => {
+        expect(runDaemonRestart).toHaveBeenCalledWith({
+          note: "Ready",
+          session: "agent:main:main",
+          delay: "5",
+          reason: "upgrade",
+          json: false,
+        });
+      },
+    },
+    {
       name: "forwards install option collisions from parent gateway command",
       argv: ["install", "--force", "--port", "19000", "--token", "tok_test"],
       assert: () => {

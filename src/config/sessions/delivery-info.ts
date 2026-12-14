@@ -1,3 +1,4 @@
+import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { loadConfig } from "../io.js";
 import { resolveStorePath } from "./paths.js";
 import { loadSessionStore } from "./store.js";
@@ -29,7 +30,8 @@ export function extractDeliveryInfo(sessionKey: string | undefined): {
   deliveryContext: { channel?: string; to?: string; accountId?: string } | undefined;
   threadId: string | undefined;
 } {
-  const { baseSessionKey, threadId } = parseSessionThreadInfo(sessionKey);
+  const { baseSessionKey, threadId: keyThreadId } = parseSessionThreadInfo(sessionKey);
+  let threadId = keyThreadId;
   if (!sessionKey || !baseSessionKey) {
     return { deliveryContext: undefined, threadId };
   }
@@ -37,13 +39,18 @@ export function extractDeliveryInfo(sessionKey: string | undefined): {
   let deliveryContext: { channel?: string; to?: string; accountId?: string } | undefined;
   try {
     const cfg = loadConfig();
-    const storePath = resolveStorePath(cfg.session?.store);
+    const storePath = resolveStorePath(cfg.session?.store, {
+      agentId: resolveAgentIdFromSessionKey(sessionKey),
+    });
     const store = loadSessionStore(storePath);
     let entry = store[sessionKey];
     if (!entry?.deliveryContext && baseSessionKey !== sessionKey) {
       entry = store[baseSessionKey];
     }
     if (entry?.deliveryContext) {
+      if (entry.deliveryContext.threadId != null) {
+        threadId ??= String(entry.deliveryContext.threadId);
+      }
       deliveryContext = {
         channel: entry.deliveryContext.channel,
         to: entry.deliveryContext.to,

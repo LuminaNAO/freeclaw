@@ -96,6 +96,10 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
   parent
     .command("restart")
     .description("Restart the Gateway service (launchd/systemd/schtasks)")
+    .option("--note <text>", "Schedule a service restart and send a note after startup")
+    .option("--session <key>", "Session for --note (default: main session)")
+    .option("--delay <s>", "Delay before restart with --note (0-60 seconds; default: 8)")
+    .option("--reason <text>", "Reason for restart with --note")
     .option("--json", "Output JSON", false)
     .action(async (cmdOpts) => {
       await runDaemonRestart(cmdOpts);

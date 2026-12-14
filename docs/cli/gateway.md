@@ -210,6 +210,22 @@ Notes:
 - If both `gateway.auth.token` and `gateway.auth.password` are configured and `gateway.auth.mode` is unset, install is blocked until mode is set explicitly.
 - Lifecycle commands accept `--json` for scripting.
 
+### Restart with a chat notification
+
+After replacing a build or changing `ExecStart` or a systemd drop-in, schedule the restart from the same profile as the running Gateway:
+
+```bash
+openclaw gateway restart --note "The new build is running." --session agent:main:main --delay 8 --reason "build upgrade"
+```
+
+`--note` selects service mode. Without it, `gateway restart` keeps its usual synchronous service behavior. `--session` defaults to the configured main session; specify the originating chat's session key for a group or thread. The note and optional reason are visible to that chat. `--delay` is in seconds (0–60, default 8).
+
+On Linux the command returns **scheduled**, not healthy. A separate `systemd-run --user --collect` unit waits for the delay and up to 90 seconds for an active session write lock to clear. It reloads the user manager, restarts the profile's Gateway unit (`OPENCLAW_SYSTEMD_UNIT` overrides the name), and checks the local `/healthz` endpoint. The new Gateway delivers the saved note on startup.
+
+If the restart fails or health does not return within three minutes, the worker tries to notify the same chat directly. This requires a routable session and a channel that can send without the Gateway, with credentials available to the user unit or in the profile's configuration or `.env`.
+
+Without a systemd user bus or installed unit, the command reports an in-process `SIGUSR1` fallback. This does **not** reload service settings or provide an independent failure notification.
+
 ## Discover gateways (Bonjour)
 
 `gateway discover` scans for Gateway beacons (`_openclaw-gw._tcp`).

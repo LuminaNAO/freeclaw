@@ -81,7 +81,8 @@ vi.mock("../infra/system-events.js", () => ({
   enqueueSystemEvent: mocks.enqueueSystemEvent,
 }));
 
-const { scheduleRestartSentinelWake } = await import("./server-restart-sentinel.js");
+const { scheduleRestartSentinelWake, deliverRestartFailure } =
+  await import("./server-restart-sentinel.js");
 
 describe("scheduleRestartSentinelWake", () => {
   it("forwards session context to outbound delivery", async () => {
@@ -179,4 +180,30 @@ describe("scheduleRestartSentinelWake", () => {
       expect.objectContaining({ to: `group:${realGroup}` }),
     );
   });
+});
+
+it("delivers a failure directly to the original account and Slack thread without a gateway queue", async () => {
+  mocks.resolveOutboundTarget.mockReturnValueOnce({ ok: true, to: "C123" });
+  await deliverRestartFailure(
+    {
+      kind: "restart",
+      status: "ok",
+      ts: 1,
+      sessionKey: "agent:main:slack:channel:c123:thread:12.34",
+      deliveryContext: { channel: "slack", to: "C123", accountId: "workspace" },
+      threadId: "12.34",
+    },
+    "restart failed",
+  );
+  expect(mocks.deliverOutboundPayloads).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      channel: "slack",
+      to: "C123",
+      accountId: "workspace",
+      replyToId: "12.34",
+      threadId: undefined,
+      skipQueue: true,
+      payloads: [{ text: "restart failed" }],
+    }),
+  );
 });

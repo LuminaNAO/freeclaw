@@ -452,11 +452,11 @@ Notes:
 
 ### `gateway`
 
-Restart or apply updates to the running Gateway process (in-place).
+Restart or apply updates to the running Gateway.
 
 Core actions:
 
-- `restart` (authorizes + sends `SIGUSR1` for in-process restart; `openclaw gateway` restart in-place)
+- `restart` (defaults to in-process `SIGUSR1`; use `mode: "service"` for a new build or service settings)
 - `config.schema.lookup` (inspect one config path at a time without loading the full schema into prompt context)
 - `config.get`
 - `config.apply` (validate + write config + restart + wake)
@@ -467,9 +467,17 @@ Notes:
 
 - `config.schema.lookup` expects a targeted config path such as `gateway.auth` or `agents.list.*.heartbeat`.
 - Paths may include slash-delimited plugin ids when addressing `plugins.entries.<id>`, for example `plugins.entries.pack/one.config`.
-- Use `delayMs` (defaults to 2000) to avoid interrupting an in-flight reply.
+- Use `delayMs` to allow an in-flight reply to finish (default 2000 for in-process, 8000 for service).
 - `config.schema` remains available to internal Control UI flows and is not exposed through the agent `gateway` tool.
 - `restart` is enabled by default; set `commands.restart: false` to disable it.
+
+For a [full service restart](/cli/gateway#restart-with-a-chat-notification), pass the completion note **before** restarting. Do not rely on a second tool call from the same turn.
+
+```json
+{ "action": "restart", "mode": "service", "note": "The new build is running.", "delayMs": 8000 }
+```
+
+The default destination is the calling session. Optional `sessionKey` overrides it; `reason` is included in the notification. A `service` result means the user unit was scheduled. The Gateway sends the note on startup; the independent worker attempts direct channel delivery on failure or a three-minute health timeout. If the result says `in-process`, systemd was unavailable and service changes were not applied.
 
 ### `sessions_list` / `sessions_history` / `sessions_send` / `sessions_spawn` / `session_status`
 

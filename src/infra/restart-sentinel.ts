@@ -31,6 +31,8 @@ export type RestartSentinelPayload = {
   kind: "config-apply" | "config-patch" | "update" | "restart";
   status: "ok" | "error" | "skipped";
   ts: number;
+  /** Correlates a transient service restart with this particular wake. */
+  restartId?: string;
   sessionKey?: string;
   /** Delivery context captured at restart time to ensure channel routing survives restart. */
   deliveryContext?: {
@@ -69,7 +71,7 @@ export async function writeRestartSentinel(
   const filePath = resolveRestartSentinelPath(env);
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const data: RestartSentinel = { version: 1, payload };
-  await fs.writeFile(filePath, `${JSON.stringify(data, null, 2)}\n`, "utf-8");
+  await fs.writeFile(filePath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
   return filePath;
 }
 
@@ -98,10 +100,14 @@ export async function readRestartSentinel(
 
 export async function consumeRestartSentinel(
   env: NodeJS.ProcessEnv = process.env,
+  expectedRestartId?: string,
 ): Promise<RestartSentinel | null> {
   const filePath = resolveRestartSentinelPath(env);
   const parsed = await readRestartSentinel(env);
-  if (!parsed) {
+  if (
+    !parsed ||
+    (expectedRestartId !== undefined && parsed.payload.restartId !== expectedRestartId)
+  ) {
     return null;
   }
   await fs.unlink(filePath).catch(() => {});

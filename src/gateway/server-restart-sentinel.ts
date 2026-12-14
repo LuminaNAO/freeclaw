@@ -10,6 +10,7 @@ import { resolveOutboundTarget } from "../infra/outbound/targets.js";
 import {
   consumeRestartSentinel,
   formatRestartSentinelMessage,
+  type RestartSentinelPayload,
   summarizeRestartSentinel,
 } from "../infra/restart-sentinel.js";
 import { enqueueSystemEvent } from "../infra/system-events.js";
@@ -32,6 +33,28 @@ export async function scheduleRestartSentinelWake(_params: { deps: CliDeps }) {
     return;
   }
 
+  const target = await resolveRestartTarget(payload, sessionKey);
+  if (!target) {
+    enqueueSystemEvent(message, { sessionKey });
+    return;
+  }
+  try {
+    await deliverOutboundPayloads({ ...target, payloads: [{ text: message }], bestEffort: true });
+  } catch (err) {
+    enqueueSystemEvent(`${summary}\n${String(err)}`, { sessionKey });
+  }
+}
+
+// The transient unit has no gateway event loop or delivery queue to fall back to.
+export async function deliverRestartFailure(payload: RestartSentinelPayload, message: string) {
+  const target = payload.sessionKey && (await resolveRestartTarget(payload, payload.sessionKey));
+  if (!target) {
+    throw new Error("No channel target for gateway restart failure");
+  }
+  await deliverOutboundPayloads({ ...target, payloads: [{ text: message }], skipQueue: true });
+}
+
+async function resolveRestartTarget(payload: RestartSentinelPayload, sessionKey: string) {
   const { baseSessionKey, threadId: sessionThreadId } = parseSessionThreadInfo(sessionKey);
 
   const { cfg, entry } = loadSessionEntry(sessionKey);
@@ -61,8 +84,7 @@ export async function scheduleRestartSentinelWake(_params: { deps: CliDeps }) {
   const channel = channelRaw ? normalizeChannelId(channelRaw) : null;
   const to = origin?.to;
   if (!channel || !to) {
-    enqueueSystemEvent(message, { sessionKey });
-    return;
+    return null;
   }
 
   const resolved = resolveOutboundTarget({
@@ -73,8 +95,7 @@ export async function scheduleRestartSentinelWake(_params: { deps: CliDeps }) {
     mode: "implicit",
   });
   if (!resolved.ok) {
-    enqueueSystemEvent(message, { sessionKey });
-    return;
+    return null;
   }
 
   const threadId =
@@ -95,21 +116,15 @@ export async function scheduleRestartSentinelWake(_params: { deps: CliDeps }) {
     sessionKey,
   });
 
-  try {
-    await deliverOutboundPayloads({
-      cfg,
-      channel,
-      to: resolved.to,
-      accountId: origin?.accountId,
-      replyToId,
-      threadId: resolvedThreadId,
-      payloads: [{ text: message }],
-      session: outboundSession,
-      bestEffort: true,
-    });
-  } catch (err) {
-    enqueueSystemEvent(`${summary}\n${String(err)}`, { sessionKey });
-  }
+  return {
+    cfg,
+    channel,
+    to: resolved.to,
+    accountId: origin?.accountId,
+    replyToId,
+    threadId: resolvedThreadId,
+    session: outboundSession,
+  };
 }
 
 export function shouldWakeFromRestartSentinel() {

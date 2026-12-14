@@ -1,6 +1,6 @@
 import { Type } from "@sinclair/typebox";
 import { isRestartEnabled } from "../../config/commands.js";
-import type { OpenClawConfig } from "../../config/config.js";
+import { type OpenClawConfig, resolveGatewayPort } from "../../config/config.js";
 import { resolveConfigSnapshotHash } from "../../config/io.js";
 import { extractDeliveryInfo } from "../../config/sessions.js";
 import {
@@ -8,6 +8,7 @@ import {
   type RestartSentinelPayload,
   writeRestartSentinel,
 } from "../../infra/restart-sentinel.js";
+import { scheduleServiceRestart } from "../../infra/restart-service.js";
 import { scheduleGatewaySigusr1Restart } from "../../infra/restart.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { stringEnum } from "../schema/typebox.js";
@@ -58,6 +59,7 @@ const OPERATOR_TURN_ACTIONS = new Set<string>([
 const GatewayToolSchema = Type.Object({
   action: stringEnum(GATEWAY_ACTIONS),
   // restart
+  mode: Type.Optional(stringEnum(["in-process", "service"] as const)),
   delayMs: Type.Optional(Type.Number()),
   reason: Type.Optional(Type.String()),
   // config.get, config.schema.lookup, config.apply, update.run
@@ -101,7 +103,7 @@ export function createGatewayTool(opts?: {
     name: "gateway",
     ownerOnly: true,
     description:
-      "Restart, inspect a specific config schema path, apply config, or update the gateway in-place (SIGUSR1). Focus (action=focus; focusAction=status | set+target[+tier normal|hyper] | off+target | off+all): a person's message runs only in sessions at the active focus level, others wait; same as /focus and `openclaw gateway focus`; use it only when an operator asks. signal.trust.markAgent / signal.trust.unmarkAgent (uuid) mark or unmark a trusted Signal identity as another agent; sessions.setQuiet (sessionKey, errorReplies?, slashCommands?; false = quiet, true = default) sets a session's quiet settings. These three call the same gateway methods as the CLI and are allowed only when the current turn's sender is an operator (senderIsOwner); otherwise they are refused. Use config.schema.lookup with a targeted dot path before config edits. Use config.patch for safe partial config updates (merges with existing). Use config.apply only when replacing entire config. Both trigger restart after writing. Always pass a human-readable completion message via the `note` parameter so the system can deliver it to the user after restart.",
+      "Restart, inspect a specific config schema path, apply config, or update the gateway in-place (SIGUSR1). For new builds or unit changes use action=restart, mode=service, note and optional delayMs (default 8000); check the result for in-process fallback. Focus (action=focus; focusAction=status | set+target[+tier normal|hyper] | off+target | off+all): a person's message runs only in sessions at the active focus level, others wait; same as /focus and `openclaw gateway focus`; use it only when an operator asks. signal.trust.markAgent / signal.trust.unmarkAgent (uuid) mark or unmark a trusted Signal identity as another agent; sessions.setQuiet (sessionKey, errorReplies?, slashCommands?; false = quiet, true = default) sets a session's quiet settings. These three call the same gateway methods as the CLI and are allowed only when the current turn's sender is an operator (senderIsOwner); otherwise they are refused. Use config.schema.lookup with a targeted dot path before config edits. Use config.patch for safe partial config updates (merges with existing). Use config.apply only when replacing entire config. Both trigger restart after writing. Always pass a human-readable completion message via the `note` parameter so the system can deliver it to the user after restart.",
     parameters: GatewayToolSchema,
     execute: async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
@@ -158,6 +160,23 @@ export function createGatewayTool(opts?: {
             : undefined;
         const note =
           typeof params.note === "string" && params.note.trim() ? params.note.trim() : undefined;
+        if (params.mode === "service") {
+          const scheduled = await scheduleServiceRestart({
+            delayMs,
+            reason,
+            note,
+            sessionKey,
+            port: resolveGatewayPort(opts?.config),
+            tls: opts?.config?.gateway?.tls?.enabled === true,
+            fallback: (delayMs) => {
+              scheduleGatewaySigusr1Restart({ delayMs, reason });
+            },
+          });
+          return jsonResult(scheduled);
+        }
+        if (params.mode !== undefined && params.mode !== "in-process") {
+          throw new Error("Unknown gateway restart mode");
+        }
         // Extract channel + threadId for routing after restart
         // Supports both :thread: (most channels) and :topic: (Telegram)
         const { deliveryContext, threadId } = extractDeliveryInfo(sessionKey);
