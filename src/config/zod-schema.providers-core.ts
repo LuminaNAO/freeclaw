@@ -1002,6 +1002,11 @@ export const SignalCallNotesSchema = z
     keepAudio: z.boolean().optional(),
     tunnelBin: z.string().optional(),
     groupTunnelBin: z.string().optional(),
+    language: z
+      .string()
+      .trim()
+      .regex(/^[a-z]{2,3}$/i)
+      .optional(),
     /** @deprecated Removed (13 Dec 2026): ignored; the channel's dmPolicy/allowFrom decide. */
     allowFrom: z.unknown().optional().meta({ deprecated: true }),
     /** @deprecated Removed (13 Dec 2026): ignored; group calls join in any group the agent is in. */

@@ -14,12 +14,19 @@ describe("channels.signal.callNotes schema", () => {
 
   it("accepts a complete enabled config (no allow list: the channel policy decides)", () => {
     const parsed = SignalConfigSchema.safeParse({
-      callNotes: { enabled: true, maxMinutes: 30, keepAudio: false, tunnelBin: TUNNEL },
+      callNotes: {
+        enabled: true,
+        maxMinutes: 30,
+        language: "fr",
+        keepAudio: false,
+        tunnelBin: TUNNEL,
+      },
     });
     expect(parsed.success).toBe(true);
   });
 
   it.each([
+    [{ language: "--bad" }, "language"],
     [{ enabled: true }, "tunnelBin"],
     [{ enabled: true, tunnelBin: "  " }, "tunnelBin"],
     [{ enabled: true, tunnelBin: "signal-call-tunnel" }, "tunnelBin"],

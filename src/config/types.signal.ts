@@ -37,6 +37,8 @@ export type SignalArchiveRawConfig =
 export type SignalCallNotesConfig = {
   /** Answer and transcribe calls (default: false). */
   enabled?: boolean;
+  /** Transcription language code (default: en). */
+  language?: string;
   /** Hard cap on a call; the agent hangs up when it is reached (default: 60). */
   maxMinutes?: number;
   /** Keep the recording after a successful transcript (default: false). */

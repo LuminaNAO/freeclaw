@@ -182,13 +182,76 @@ describe("signal-group source", () => {
     await source.dispose();
   });
 
+  it.each([true, false])(
+    "flushes only the group departure before acknowledging shutdown (valid=%s)",
+    async (valid) => {
+      const t = fakeTunnel({ ignoreLeave: true });
+      const group = Buffer.alloc(32, 7);
+      const notice = Buffer.concat([
+        Buffer.from([10, 38, 10, 32]),
+        group,
+        Buffer.from([34, 2, 8, 32]),
+      ]);
+      const opaque = (valid ? notice : Buffer.concat([notice, Buffer.from([18, 0])])).toString(
+        "base64",
+      );
+      const events: CallSourceEvent[] = [];
+      let flushed!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        flushed = resolve;
+      });
+      const rpc = vi.fn(async (method: string, _params: Record<string, unknown>) => {
+        if (method === "getGroupCallAuth") {
+          return {
+            groupId: group.toString("base64"),
+            membershipProof: "AA==",
+            members: [ALICE, SELF].map((aci) => ({ aci, memberId: "AA==" })),
+          };
+        }
+        if (method === "sendGroupCallUpdate") {
+          await pending;
+        }
+        return [];
+      });
+      const source = createSignalGroupCallSource({
+        groupTunnelBin: "/opt/tunnel",
+        selfAci: SELF,
+        rpc,
+        spawnTunnel: () => t.proc,
+        sink: () => (e) => events.push(e),
+        log: () => {},
+        error: () => {},
+      });
+      source.onGroupCallUpdate({ groupId: GROUP, eraId: "era" });
+      await source.accept(offeredId(events));
+      const stop = source.dispose();
+      const out = (type: string) =>
+        t.stdout.write(`${JSON.stringify({ type, recipients: [ALICE, SELF, MALLORY], opaque })}\n`);
+      out("sendCallMessage");
+      out("leaving");
+      out("leaving");
+      expect(rpc.mock.calls.filter(([method]) => method === "sendGroupCallUpdate")).toEqual([
+        ["sendGroupCallUpdate", { groupId: GROUP, eraId: "era" }],
+      ]);
+      expect(rpc.mock.calls.filter(([method]) => method === "sendCallMessage")).toEqual(
+        valid ? [["sendCallMessage", { recipient: [ALICE], opaque, urgent: false }]] : [],
+      );
+      expect(t.written.at(-1)).toEqual({ type: "leave" });
+      flushed();
+      await vi.waitFor(() => expect(t.written.at(-1)).toEqual({ type: "leaveFlushed" }));
+      out("ended");
+      t.proc.kill();
+      await stop;
+    },
+  );
+
   it("a tunnel that never reports ready fails the join and is stopped", async () => {
     const t = fakeTunnel({ ready: false, ignoreLeave: true });
     const { source, events } = setup(t);
     source.onGroupCallUpdate({ groupId: GROUP, starter: { uuid: ALICE } });
     await expect(source.accept(offeredId(events))).rejects.toThrow(/output device/);
     expect(t.written.some((m) => m.type === "leave")).toBe(true);
-    // It ignored leave and stdin close: killed after the grace period.
+    // It ignored leave: killed after the grace period.
     expect(t.kill).toHaveBeenCalledWith("SIGKILL");
   });
 

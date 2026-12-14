@@ -78,7 +78,7 @@ describe("speaker turns and pauses", () => {
     expect(Math.round(cuts[0].ms)).toBe(boundary);
   });
 
-  it("silence everywhere keeps the reported boundary", async () => {
+  it("silence skips transcription entirely", async () => {
     const file = writeWav(6, () => false);
     const result = await transcribeCallTurns({
       filePath: file,
@@ -90,6 +90,58 @@ describe("speaker turns and pauses", () => {
       speakerName: (id) => id,
       log: () => {},
     });
-    expect(result.turns?.[1]?.startMs).toBe(3_000);
+    expect(result.outcome).toBe("empty");
+  });
+
+  it("skips near-silent group audio even without speaking events", async () => {
+    const file = writeWav(2, () => false);
+    const fd = fs.openSync(file, "r+");
+    try {
+      fs.writeSync(fd, Buffer.from([25, 0]), 0, 2, 44);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const result = await transcribeCallTurns({
+      filePath: file,
+      group: true,
+      speaking: [],
+      speakerName: (id) => id,
+      log: () => {},
+      transcribe: async () => ({ text: "should not run" }),
+    });
+    expect(result.outcome).toBe("empty");
+  });
+
+  it("skips quiet turns, preserves speech and removes progress and entire repeating runs", async () => {
+    const file = writeWav(7, (ms) => ms >= 6500);
+    const files: string[] = [];
+    const result = await transcribeCallTurns({
+      filePath: file,
+      speaking: [
+        { id: "A", atMs: 0, speaking: true },
+        { id: "B", atMs: 3000, speaking: true },
+      ],
+      speakerName: (id) => id,
+      log: () => {},
+      transcribe: async (segment) => {
+        files.push(path.basename(segment));
+        return {
+          text: [
+            "Detecting language using up to the first 30 seconds.",
+            "Detected language: English",
+            " 50%|...",
+            "4x8x keen",
+            "5x8x keen.",
+            "6X8X keen",
+            "[00:01.00 --> 00:02.00] Looping sample",
+            "Looping samples",
+            "Looping sample!",
+            "the last sentence",
+          ].join("\n"),
+        };
+      },
+    });
+    expect(files).toEqual(["turn-1.wav"]);
+    expect(result.text).toBe("B: the last sentence");
   });
 });

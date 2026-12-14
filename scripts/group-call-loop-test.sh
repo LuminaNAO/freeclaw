@@ -6,7 +6,8 @@
 #   2. its media keys arrive and audio is decrypted for every speaker (its log, when readable);
 #   3. it posts the transcript to the group after the call;
 #   4. every spoken sentence is in the transcript (>= 80% of the words, fuzzy) on a line labelled
-#      with the right speaker.
+#      with the right speaker, including the final sentence, with no transcriber noise;
+#   5. a different account peeks the note-taker gone within 5 s of its departure update.
 #
 # The speakers are real test accounts on this host. Each one needs the signal-cli FORK (with the
 # test caller commands sendCallMessage / sendGroupCallUpdate) serving its account on a TEST
@@ -25,6 +26,8 @@
 #   LOOP_SPEAKER_<i>         for i = 0.. : "label|account|aci|config-dir|socket" (speaker 0 starts the call)
 #   LOOP_LINES_<i>           that speaker's sentences, separated by "|"
 #   LOOP_STOP_<i>, LOOP_START_<i>, LOOP_CHECK_<i>   optional commands around the run (see above)
+#   LOOP_MAX_MINUTES        optional: match callNotes.maxMinutes (use 1 for a short test);
+#                           keep speaker 0 joined for the removal peek instead of testing empty.
 #   LOOP_OUT                 where run logs go (default: a new temp directory)
 set -euo pipefail
 

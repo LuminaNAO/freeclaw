@@ -17,15 +17,16 @@ import type { CallParticipant, CallSource, CallSourceSink } from "../call-notes/
  *   logged in full. Every decision is counted per call and logged as counts with reasons (never
  *   content or keys): at the first forward, with the tunnel's checkpoint and at the end, plus the
  *   tunnel's per-device "media key received" and "first decrypted audio".
- * - Leave: `{"type":"leave"}` on stdin, then stdin close. A tunnel that does not exit within
+ * - Leave: `{"type":"leave"}` on stdin, then acknowledge the flushed departure notice. A tunnel that does not exit within
  *   the grace period is killed.
- * - The source never sends a Signal message and never starts a call.
+ * - Only a group departure update and RingRTC leaving notice go out. Never media or keys.
  */
 
 const ACI_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 export const SIGNAL_SFU_URL = "https://sfu.voip.signal.org";
-const TUNNEL_EXIT_GRACE_MS = 5_000;
+// Allow the disconnect callback and the 15 s signal-cli RPC timeout before the kill fallback.
+const TUNNEL_EXIT_GRACE_MS = 20_000;
 const TUNNEL_READY_TIMEOUT_MS = 30_000;
 const MAX_TUNNEL_LINE = 64 * 1024;
 /** The most a tunnel's `speaking.agoMs` may move an edge back (its debounce is 1 s at most). */
@@ -92,6 +93,8 @@ type Running = {
   joined: boolean;
   /** We asked the tunnel to leave (hang-up, maxMinutes, channel stop). */
   leaving: boolean;
+  rtcGroupId: string;
+  flush?: Promise<void>;
   /** Opaque call message decisions for this call (counts only). */
   keys: OpaqueCounts;
 };
@@ -153,6 +156,32 @@ function parseAuth(value: unknown): GroupCallAuth {
     throw new Error("getGroupCallAuth returned no members");
   }
   return { membershipProof: v.membershipProof!, groupId: v.groupId!, members };
+}
+
+// Accept only the canonical CallMessage{group_call_message:{group_id,leaving:{demux_id}}}
+// emitted by this tunnel. In particular no extra fields (media keys), even in a mixed packet.
+function isDeparture(opaque: unknown, groupId: string): opaque is string {
+  if (typeof opaque !== "string" || !BASE64_RE.test(opaque)) {
+    return false;
+  }
+  const group = Buffer.from(groupId, "base64");
+  const bytes = Buffer.from(opaque, "base64");
+  const size = bytes.length - group.length - 7;
+  if (group.length !== 32 || size < 1 || size > 5) {
+    return false;
+  }
+  const prefix = Buffer.concat([
+    Buffer.from([10, bytes.length - 2, 10, group.length]),
+    group,
+    Buffer.from([34, size + 1, 8]),
+  ]);
+  const id = bytes.subarray(prefix.length);
+  return (
+    bytes.subarray(0, prefix.length).equals(prefix) &&
+    id.subarray(0, -1).every((b) => b >= 128) &&
+    id[size - 1] > 0 &&
+    id[size - 1] <= (size === 5 ? 15 : 127)
+  );
 }
 
 export function createSignalGroupCallSource(params: {
@@ -236,6 +265,35 @@ export function createSignalGroupCallSource(params: {
       const name = profileNames.get(aci) ?? seenNames.get(aci);
       return name ? { id: aci, name } : { id: aci };
     });
+
+  const flushLeave = async (call: Running, msg: Record<string, unknown>) => {
+    const sends: Promise<unknown>[] = [];
+    if (call.joined) {
+      // Already-disconnected peers refresh their call banner on this era update.
+      const eraId = call.eraId ?? (typeof msg.eraId === "string" ? msg.eraId : undefined);
+      if (eraId) {
+        sends.push(params.rpc("sendGroupCallUpdate", { groupId: call.groupId, eraId }));
+      }
+      const recipient = Array.isArray(msg.recipients)
+        ? [
+            ...new Set(
+              msg.recipients.filter(
+                (id): id is string =>
+                  typeof id === "string" && id !== selfAci && call.members.has(id),
+              ),
+            ),
+          ]
+        : [];
+      if (recipient.length && isDeparture(msg.opaque, call.rtcGroupId)) {
+        sends.push(params.rpc("sendCallMessage", { recipient, opaque: msg.opaque, urgent: false }));
+      }
+    }
+    const results = await Promise.allSettled(sends);
+    if (results.some((r) => r.status === "rejected")) {
+      params.error("call notes (signal-group): departure signaling failed");
+    }
+    send(call, { type: "leaveFlushed" });
+  };
 
   const handleLine = (call: Running, line: string) => {
     const sink = params.sink();
@@ -343,6 +401,9 @@ export function createSignalGroupCallSource(params: {
           }`,
         );
         return;
+      case "leaving":
+        call.flush ??= flushLeave(call, msg);
+        return;
       case "ended":
         finish(call, typeof msg.reason === "string" ? msg.reason : "ended");
         return;
@@ -390,9 +451,10 @@ export function createSignalGroupCallSource(params: {
     if (!tunnel) {
       return;
     }
-    call.leaving = true;
-    send(call, { type: "leave" });
-    tunnel.stdin?.end();
+    if (!call.leaving && !call.flush) {
+      call.leaving = true;
+      send(call, { type: "leave" });
+    }
     const timer = setTimeout(() => {
       if (tunnel.exitCode === null && tunnel.signalCode === null) {
         params.error("call notes (signal-group): tunnel did not exit after leave; killing it");
@@ -402,6 +464,7 @@ export function createSignalGroupCallSource(params: {
     timer.unref?.();
     await call.exited;
     clearTimeout(timer);
+    await call.flush;
   };
 
   const join = async (callId: string): Promise<{ outputDevice?: string }> => {
@@ -430,6 +493,7 @@ export function createSignalGroupCallSource(params: {
       ended: false,
       joined: false,
       leaving: false,
+      rtcGroupId: auth.groupId,
       keys: newCounts(),
     };
     if (idleOpaque > 0) {
@@ -544,7 +608,7 @@ export function createSignalGroupCallSource(params: {
       if (running?.groupId === groupId && !running.ended) {
         // An update for the call we are on (someone joined or left, or the call ended): the
         // tunnel peeks the SFU now (with a fresh membership proof; the join one may have
-        // expired) and leaves at once when nobody else is left.
+        // expired) and records the tail when nobody else is left.
         const call = running;
         ignored(
           `already in this group's call (${call.callId}); asking the tunnel to check who is left`,

@@ -24,6 +24,8 @@ const CALLER_BIN = env("LOOP_CALLER_BIN");
 const NOTE_TAKER = env("LOOP_NOTE_TAKER_ACI", "").toLowerCase();
 const NOTE_TAKER_LOG = env("LOOP_NOTE_TAKER_LOG", "");
 const JOIN_LIMIT_MS = Number(env("LOOP_JOIN_LIMIT_MS", "15000"));
+// Optional second mode: keep speaker 0 joined until the configured hard cap.
+const MAX_MINUTES = Number(env("LOOP_MAX_MINUTES", "0"));
 const TRANSCRIPT_WAIT_MS = Number(env("LOOP_TRANSCRIPT_WAIT_MS", "240000"));
 let OUT_DIR = process.env.LOOP_OUT_DIR;
 // LOOP_SPEAKERS: JSON [{ "label": "Flux", "socket": "/run/.../test.sock", "account": "+61...",
@@ -36,7 +38,7 @@ const log = (m) => {
   console.log(line);
   fs.appendFileSync(path.join(OUT_DIR, "run.log"), `${line}\n`);
 };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms).unref());
 
 function need(cond, what) {
   if (!cond) {
@@ -88,7 +90,7 @@ function rpcClient(socket) {
           if (pending.delete(myId)) {
             reject(new Error(`${method} timed out`));
           }
-        }, 60_000);
+        }, 60_000).unref();
       });
     },
     onReceive: (fn) => listeners.push(fn),
@@ -112,6 +114,7 @@ async function startCaller(sp, index) {
   const waiters = [];
   const errLog = fs.createWriteStream(path.join(OUT_DIR, `caller-${index}.stderr.log`));
   proc.stderr.pipe(errLog);
+  proc.stdin.on("error", () => {});
   let sent = 0;
   readline.createInterface({ input: proc.stdout }).on("line", (line) => {
     let ev;
@@ -147,7 +150,7 @@ async function startCaller(sp, index) {
   rpc.onReceive((params) => {
     const env = params?.envelope;
     const opaque = env?.callMessage?.opaqueMessage?.opaque;
-    if (opaque && env.sourceUuid) {
+    if (opaque && env.sourceUuid && proc.stdin.writable) {
       const age = typeof env.timestamp === "number" ? Math.max(0, Date.now() - env.timestamp) : 0;
       proc.stdin.write(
         `${JSON.stringify({ type: "callMessage", senderAci: env.sourceUuid, senderDeviceId: env.sourceDevice ?? 1, opaque, ageMs: age })}\n`,
@@ -172,7 +175,7 @@ async function startCaller(sp, index) {
           waiters.splice(i, 1);
           reject(new Error(`${sp.label}: no ${what} within ${ms} ms`));
         }
-      }, ms);
+      }, ms).unref();
     });
   const exited = new Promise((r) => proc.once("exit", r));
   return { sp, rpc, proc, events, waitFor, exited, sentCount: () => sent };
@@ -218,7 +221,14 @@ export function wordMatch(sentence, text) {
     }
     return edits + (a.length - i) + (b.length - j) <= 1;
   };
-  const found = want.filter((w) => have.some((h) => close(w, h))).length;
+  const found = want.filter((w) => {
+    const i = have.findIndex((h) => close(w, h));
+    if (i < 0) {
+      return false;
+    }
+    have.splice(i, 1);
+    return true;
+  }).length;
   return want.length ? found / want.length : 0;
 }
 
@@ -255,7 +265,47 @@ export function checkTranscript(body, speakers) {
       });
     }
   }
-  return { lines, results, pass: results.length > 0 && results.every((r) => r.pass) };
+  // Speaking order is round-robin, NOT the speaker-major order of results.
+  const last = speakers
+    .filter((s) => s.lines.length > 0)
+    .toSorted((a, b) => a.lines.length - b.lines.length)
+    .at(-1);
+  const tail = [];
+  for (let i = lines.length - 1; i >= 0 && lines[i].speaker === last?.label; i--) {
+    tail.unshift(lines[i].text);
+  }
+  const lastScore = last ? wordMatch(last.lines.at(-1), tail.join(" ")) : 0;
+  const noise =
+    /detecting language using|detected language\s*:|\d{1,3}%\s*\||whisper_\w+:|\bprogress\s*[:=]|\S+\.py:\d+: \w*Warning:/i.test(
+      body,
+    );
+  return {
+    lines,
+    results,
+    lastScore,
+    noise,
+    pass: !noise && lastScore >= 0.8 && results.every((r) => r.pass),
+  };
+}
+
+export function verifiedGone(peeked, noteTaker, departureAt, remaining) {
+  return (
+    peeked.at >= departureAt &&
+    peeked.at - departureAt <= 5000 &&
+    Array.isArray(peeked.acis) &&
+    !peeked.acis.includes(noteTaker) &&
+    (!remaining || peeked.acis.includes(remaining))
+  );
+}
+
+async function peek(c, timeout) {
+  const start = c.events.length;
+  c.proc.stdin.write('{"type":"peek"}\n');
+  return await c.waitFor(
+    (e) => e.type === "peeked" && c.events.indexOf(e) >= start,
+    timeout,
+    "fresh SFU peek",
+  );
 }
 
 async function main() {
@@ -270,7 +320,19 @@ async function main() {
   log(
     `run in ${OUT_DIR}; ${SPEAKERS.length} speaker(s): ${SPEAKERS.map((s) => s.label).join(", ")}`,
   );
+  need(
+    SPEAKERS.every((s) => s.aci.toLowerCase() !== NOTE_TAKER),
+    "use a different participant account",
+  );
+  need(
+    Number.isInteger(MAX_MINUTES) && MAX_MINUTES >= 0 && MAX_MINUTES <= 1440,
+    "invalid LOOP_MAX_MINUTES",
+  );
   const checks = {};
+  let departure;
+  const departureWaiter = new Promise((resolve) => {
+    departure = resolve;
+  });
   const wavs = SPEAKERS.map((sp, i) =>
     sp.lines.map((text, j) =>
       wavFor(text, path.join(OUT_DIR, `say-${i}-${j}.wav`), i % 2 === 0 ? "en-us" : "en-gb"),
@@ -294,6 +356,13 @@ async function main() {
           const dm = env?.dataMessage;
           if (env?.sourceUuid?.toLowerCase() !== NOTE_TAKER || dm?.groupInfo?.groupId !== GROUP) {
             return;
+          }
+          if (
+            checks.leftAt &&
+            dm.groupCallUpdate?.eraId &&
+            dm.groupCallUpdate.eraId === c.events.find((e) => e.type === "era")?.eraId
+          ) {
+            departure(dm.timestamp ?? env.timestamp);
           }
           const att = (dm.attachments ?? []).find((a) => /call-transcript/.test(a.filename ?? ""));
           if (!att) {
@@ -339,6 +408,9 @@ async function main() {
         .waitFor((e) => e.type === "mediaKey", 10_000, "a media key")
         .catch((e) => log(e.message));
     }
+    const observer = callers[0];
+    const beforeLeave = await peek(observer, 5000);
+    checks.presentBeforeLeave = beforeLeave.acis?.includes(NOTE_TAKER) === true;
     // Speak in turns: each sentence, a pause between speakers.
     const rounds = Math.max(...SPEAKERS.map((s) => s.lines.length));
     for (let r = 0; r < rounds; r += 1) {
@@ -361,18 +433,46 @@ async function main() {
     }
     await sleep(1_000);
     checks.leftAt = Date.now();
-    for (const c of callers) {
-      c.proc.stdin.write(`${JSON.stringify({ type: "leave" })}\n`);
+    for (const c of callers.slice(1)) {
+      c.proc.stdin.write('{"type":"leave"}\n');
     }
-    await Promise.all(callers.map((c) => Promise.race([c.exited, sleep(10_000)])));
-    // Everyone left: the group sees the call change (Signal clients post an update on leave too).
-    await callers[0].rpc
-      .call("sendGroupCallUpdate", {
+    if (!MAX_MINUTES) {
+      // Empty-call scenario: release the final media leg, but keep that same
+      // account and its authenticated CallManager alive as an SFU observer.
+      observer.proc.stdin.write('{"type":"observe"}\n');
+      await observer.waitFor((e) => e.type === "observing", 5000, "observer disconnect");
+      await observer.rpc.call("sendGroupCallUpdate", {
         groupId: GROUP,
-        eraId: callers[0].events.find((e) => e.type === "era")?.eraId,
-      })
-      .catch(() => {});
-    log("all callers left; waiting for the transcript");
+        eraId: observer.events.find((e) => e.type === "era")?.eraId,
+      });
+    }
+    // Departure update is sent right after RingRTC disconnect. Use its send
+    // timestamp, not receipt, so delivery latency cannot extend the deadline.
+    const departureAt = await Promise.race([
+      departureWaiter,
+      sleep(MAX_MINUTES * 60000 + 12000).then(() => undefined),
+    ]);
+    if (Number.isFinite(departureAt) && departureAt >= checks.leftAt && departureAt <= Date.now()) {
+      checks.departureAt = departureAt;
+      while (Date.now() < departureAt + 5000) {
+        const result = await peek(observer, departureAt + 5000 - Date.now()).catch(() => undefined);
+        if (!result) {
+          break;
+        }
+        if (
+          verifiedGone(result, NOTE_TAKER, departureAt, MAX_MINUTES ? observer.sp.aci : undefined)
+        ) {
+          checks.goneAfterMs = result.at - departureAt;
+          break;
+        }
+        await sleep(200);
+      }
+    }
+    observer.proc.stdin.write('{"type":"leave"}\n');
+    await Promise.all(callers.map((c) => Promise.race([c.exited, sleep(10_000)])));
+    log(
+      `other account SFU removal: ${checks.goneAfterMs ?? "not confirmed"} ms; waiting for transcript`,
+    );
     const got = await Promise.race([
       transcriptWaiter,
       sleep(TRANSCRIPT_WAIT_MS).then(() => undefined),
@@ -407,12 +507,16 @@ async function main() {
       };
     }
     checks.log = logChecks;
+    checks.lastSentenceScore = verdict.lastScore;
     const pass = {
+      leave: checks.presentBeforeLeave && checks.goneAfterMs != null,
+      lastSentence: verdict.lastScore >= 0.8,
+      noTranscriberNoise: verdict.noise === false,
       join: checks.noteTakerJoinMs != null && checks.noteTakerJoinMs <= JOIN_LIMIT_MS,
       keys:
         !logChecks.readable ||
         (logChecks.keys >= SPEAKERS.length && logChecks.firstAudio >= SPEAKERS.length),
-      transcript: Boolean(got),
+      transcript: Boolean(got && got.at >= checks.leftAt),
       words: verdict.pass,
     };
     const ok = Object.values(pass).every(Boolean);

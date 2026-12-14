@@ -209,7 +209,8 @@ rl.on("line", (line) => {
     }
     return;
   }
-  if (msg.type === "leave") end("leave");
+  if (msg.type === "leave") out({type:"leaving",recipients:[],opaque:""});
+  if (msg.type === "leaveFlushed") end("leave");
 });
 rl.on("close", () => end("stdinClosed"));
 process.on("SIGTERM", () => process.exit(0));
@@ -236,6 +237,9 @@ process.on("SIGTERM", () => {
 const FAKE_STT = String.raw`#!/usr/bin/env node
 const fs = require("fs");
 const file = process.argv[2];
+if (process.argv[3] !== "--language" || process.argv[4] !== (process.env.FAKE_TUNNEL_MODE === "untilLeave" ? "fr" : "en")) process.exit(2);
+process.stderr.write("unrelated diagnostic\n");
+process.stdout.write("Detected language: English\n");
 fs.appendFileSync(process.env.FAKE_STT_LOG, file + "\n");
 const m = /turn-(\d+)\.wav$/.exec(file);
 const said = ["let us move the launch to friday", "friday works for me", "then I will book the room"];
@@ -287,7 +291,7 @@ async function startHarness(params: {
   const cli = write("signal-cli", FAKE_SIGNAL_CLI);
   const groupTunnelBin = write("signal-group-call-tunnel", FAKE_GROUP_TUNNEL);
   const recorderBin = write("fake-parec", FAKE_RECORDER);
-  const stt = write("fake-stt", FAKE_STT);
+  const stt = write("whisper", FAKE_STT);
   const files = {
     rpc: path.join(root, "rpc.log"),
     tunnel: path.join(root, "tunnel.log"),
@@ -607,10 +611,13 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
       scenario: "maxMinutes",
       tunnelMode: "untilLeave",
       maxCallMs: 700,
+      callNotes: { language: "fr" },
     });
     try {
       await waitFor(() => h.sends().length >= 1);
       expect(h.tunnelStdin().filter((m) => m.type === "leave")).toHaveLength(1);
+      expect(h.tunnelStdin().at(-1)).toEqual({ type: "leaveFlushed" });
+      expect(h.rpc().filter((e) => e.method === "sendGroupCallUpdate")).toHaveLength(1);
       expect(h.sends()[0]?.groupId).toBe(GROUP);
       expect(h.sends()[0]?.message).toMatch(/^Call notes \([^)]*Alice Archer, Bob B\): transcript/);
       // The update for the same call after we left does not rejoin it.

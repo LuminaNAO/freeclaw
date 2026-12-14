@@ -285,6 +285,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
     transcribeCallTurns({
       filePath,
       speaking: call.speaking,
+      group: call.conversation.kind === "group",
       transcribe: (segment) =>
         deps.transcribe({ filePath: segment, conversation: call.conversation }),
       speakerName: (id) => participantName(call, id),

@@ -85,7 +85,11 @@ const DEFAULT_AUDIO_TIMEOUT_SECONDS = 60;
  * is ~5.8 MB per minute: the audio section's size and time limits are raised to fit this
  * recording only (never lowered). Per-model limits set by the operator still apply.
  */
-export function withCallRecordingLimits(cfg: OpenClawConfig, fileBytes: number): OpenClawConfig {
+export function withCallRecordingLimits(
+  cfg: OpenClawConfig,
+  fileBytes: number,
+  language = "en",
+): OpenClawConfig {
   const audio = cfg.tools?.media?.audio ?? {};
   const seconds = Math.max(0, fileBytes - WAV_HEADER_BYTES) / CALL_AUDIO_BYTES_PER_SECOND;
   const maxBytes = Math.max(audio.maxBytes ?? DEFAULT_AUDIO_MAX_BYTES, fileBytes);
@@ -97,7 +101,10 @@ export function withCallRecordingLimits(cfg: OpenClawConfig, fileBytes: number):
     ...cfg,
     tools: {
       ...cfg.tools,
-      media: { ...cfg.tools?.media, audio: { ...audio, maxBytes, timeoutSeconds } },
+      media: {
+        ...cfg.tools?.media,
+        audio: { ...audio, maxBytes, timeoutSeconds, language: language.toLowerCase() },
+      },
     },
   };
 }
@@ -219,7 +226,7 @@ export function startSignalCallNotes(params: {
     const fileBytes = (await fs.promises.stat(filePath)).size;
     return await transcribeAudioFile({
       filePath,
-      cfg: withCallRecordingLimits(cfg, fileBytes),
+      cfg: withCallRecordingLimits(cfg, fileBytes, config.language),
       agentDir: resolveAgentDir(cfg, agentId),
       mime: "audio/wav",
       localPathRoots: [audioRoot],
@@ -251,7 +258,7 @@ export function startSignalCallNotes(params: {
     const fileBytes = (await fs.promises.stat(filePath)).size;
     return await transcribeAudioFile({
       filePath,
-      cfg: withCallRecordingLimits(cfg, fileBytes),
+      cfg: withCallRecordingLimits(cfg, fileBytes, config.language),
       agentDir: resolveAgentDir(cfg, agentId),
       mime: "audio/wav",
       localPathRoots: [audioRoot],

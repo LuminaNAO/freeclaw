@@ -36,6 +36,7 @@ describe("call notes runtime helpers", () => {
     expect(raised.tools?.media?.image).toEqual({});
     expect(cfg.tools?.media?.audio?.maxBytes).toBeUndefined();
 
+    expect(withCallRecordingLimits(cfg, hour, "fr").tools?.media?.audio?.language).toBe("fr");
     const small = withCallRecordingLimits(
       { tools: { media: { audio: { maxBytes: 50_000_000, timeoutSeconds: 600 } } } },
       44 + 10 * 96_000,
@@ -45,6 +46,7 @@ describe("call notes runtime helpers", () => {
     expect(withCallRecordingLimits({}, 1000).tools?.media?.audio).toEqual({
       maxBytes: 20 * 1024 * 1024,
       timeoutSeconds: 61,
+      language: "en",
     });
   });
 });

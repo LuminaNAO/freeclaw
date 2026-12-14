@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # signal-call-notes §6.8: build the signal-cli fork (upstream v0.14.10 + getGroupCallAuth +
-# callMessage.opaqueMessage) at a pinned commit, reproducibly, and install it with a BUILD-INFO.
+# callMessage.opaqueMessage + departure signaling) at a pinned commit, reproducibly, and install it with a BUILD-INFO.
 # A stock signal-cli answers getGroupCallAuth with -32601 and no group call is ever joined.
 #
 #   scripts/build-signal-cli-fork.sh --src <fork checkout> [--prefix DIR] [--commit SHA] [--verify] [--dry-run]
@@ -19,7 +19,7 @@
 set -euo pipefail
 
 # The pins: fc/group-call-auth-ship (de0057a5 getGroupCallAuth on v0.14.10 + the build script).
-PINNED_FORK_COMMIT="fe95cd9ee8df4cbe1ca0c31a32d08d7d85401086"
+PINNED_FORK_COMMIT="0599e53d3c4133d48b30de2d2600ae16ab1ff951"
 UPSTREAM_TAG="v0.14.10"
 
 SRC="${FREECLAW_SIGNAL_CLI_SRC:-}"

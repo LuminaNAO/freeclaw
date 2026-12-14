@@ -187,7 +187,7 @@ async function resolveCliOutput(params: {
   if (fileOutput && (await fileExists(fileOutput))) {
     try {
       const content = await fs.readFile(fileOutput, "utf8");
-      if (content.trim()) {
+      if (content.trim() || commandId === "whisper" || commandId === "whisper-cli") {
         return content.trim();
       }
     } catch {}
@@ -634,6 +634,17 @@ export async function runCliEntry(params: {
   const argv = [command, ...args].map((part, index) =>
     index === 0 ? part : applyTemplate(part, templCtx),
   );
+  const language = params.config?.language ?? cfg.tools?.media?.audio?.language;
+  const cli = commandBase(command);
+  if (capability === "audio" && language && ["whisper", "whisper-cli", "fe-stt"].includes(cli)) {
+    const flag = cli === "whisper" ? "--language" : "-l";
+    const index = argv.findIndex((arg) => /^(?:--language|-l)(?:=|$)/.test(arg));
+    if (index < 0) {
+      argv.push(flag, language);
+    } else {
+      argv.splice(index, argv[index].includes("=") ? 1 : 2, flag, language);
+    }
+  }
   try {
     if (shouldLogVerbose()) {
       logVerbose(`Media understanding via CLI: ${argv.join(" ")}`);

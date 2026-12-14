@@ -30,7 +30,7 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-/** A WAV of `seconds` of 48 kHz mono s16 silence (so it can be cut into turns). */
+/** A WAV of `seconds` of 48 kHz mono s16 above the energy gate (so it can be cut into turns). */
 function wavBytes(seconds: number): Buffer {
   const data = 48_000 * 2 * seconds;
   const header = Buffer.alloc(44);
@@ -46,7 +46,7 @@ function wavBytes(seconds: number): Buffer {
   header.writeUInt16LE(16, 34);
   header.write("data", 36);
   header.writeUInt32LE(0x7fffffff, 40);
-  return Buffer.concat([header, Buffer.alloc(data)]);
+  return Buffer.concat([header, Buffer.alloc(data, 4)]);
 }
 
 function fakeRecorder(seconds = 1) {

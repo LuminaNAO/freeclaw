@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   checkTranscript,
   parseTranscript,
+  verifiedGone,
   wordMatch,
 } from "../../scripts/group-call-loop-test.mjs";
 
@@ -12,6 +13,34 @@ const FLUX = { label: "Flux", lines: ["the quarterly budget meeting moves to thu
 const DEV = { label: "devclaw128", lines: ["please send the slides before noon"] };
 
 describe("group call loop test verdict", () => {
+  it("uses the final round's speaker and rejects diagnostics anywhere in the file", () => {
+    const speakers = [
+      { label: "A", lines: ["first topic", "last five words are here"] },
+      { label: "B", lines: ["next topic"] },
+    ];
+    const body = "[0:00] A: first topic\n[0:02] B: next topic\n[0:04] A: last five words are";
+    expect(checkTranscript(body, speakers).lastScore).toBe(0.8);
+    expect(checkTranscript(body, speakers).pass).toBe(true);
+    expect(checkTranscript(body.slice(0, -4), speakers).pass).toBe(false);
+    for (const noise of [
+      "Detected language: English",
+      "Detecting language using up to the first 30 seconds.",
+      "99%|...",
+    ]) {
+      expect(checkTranscript(`${body}\n${noise}`, speakers).pass).toBe(false);
+    }
+  });
+
+  it("requires a timely successful other-account peek, not cached absence or a failed peek", () => {
+    const gone = (at: number, acis: string[] | null) => verifiedGone({ at, acis }, "N", 1000, "A");
+    expect(gone(6000, ["A"])).toBe(true);
+    expect(gone(6001, ["A"])).toBe(false);
+    expect(gone(999, ["A"])).toBe(false);
+    expect(gone(1100, ["A", "N"])).toBe(false);
+    expect(gone(1100, null)).toBe(false);
+    expect(gone(1100, [])).toBe(false);
+  });
+
   it("parses transcript lines with speakers", () => {
     expect(
       parseTranscript(

@@ -359,11 +359,12 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
   list (profile name, then contact name). A speaker with no known name is `Unknown`. When the call reported no
   speaking at all, the file is one block, its header lists who was in the call, and a warning line says that
   speaker attribution was unavailable and why. The agent's session turn carries the same warning.
-- **Never speaks:** `signal-group-call-tunnel` runs with `--receive-only`. It sends no audio, no video and no
-  signaling, not even its own media key. The other members' media keys, which arrive as opaque call messages, are
+- **Never speaks:** `signal-group-call-tunnel` runs with `--receive-only`. It sends no audio, video or media keys.
+  Only departure signaling goes out (RingRTC leave and a group call update). The other members' media keys, which arrive as opaque call messages, are
   passed to it only from members of the group whose call is running.
 - **Ending:**
-  - the agent leaves when nobody else has been in the call for 20 s, at `maxMinutes`, or when the channel stops;
+  - the agent records three seconds after the last remote participant leaves; `maxMinutes` and shutdown still end the call immediately;
+  - `callNotes.language` sets the transcription language code (default `en`). Near-silent turns, progress output and runs of repeated lines are omitted;
   - the recording, transcription and retention rules are the same as for 1:1 calls;
   - the session turn follows the same `groupPolicy`/`groupAllowFrom` and trust gate check for the member who started
     the call.

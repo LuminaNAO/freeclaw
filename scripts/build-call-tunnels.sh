@@ -21,7 +21,7 @@ set -euo pipefail
 
 # The pins. The tunnel commit is fc/group-call-speakers (group tunnel + ICE device fix + speaker
 # attribution); RingRTC is the submodule at that commit and must be exactly v2.76.0.
-PINNED_TUNNEL_COMMIT="8005e57ee971597f388459205fc085c48180a354"
+PINNED_TUNNEL_COMMIT="993dd2ae3aa16f7c7961e3508f03c45437aa6015"
 RINGRTC_TAG="v2.76.0"
 RINGRTC_COMMIT="a9c4d571d4f962b69ae33af27df0077c14ee6d8a"
 BINARIES=(signal-call-tunnel signal-group-call-tunnel)

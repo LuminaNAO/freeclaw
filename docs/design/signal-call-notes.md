@@ -142,7 +142,7 @@ expects) }`. Nothing else changes in signal-cli. Build with its own gradle wrapp
 hkdfExtraInfo, membershipProof, members}`. It joins receive-only (outgoing audio muted and silent, no video ever),
    creates the same kind of virtual output device as the 1:1 tunnel (mixed remote audio, 48 kHz mono s16le) and reports
    `ready {outputDeviceName}`, `joined`, `participants [{aci, demuxId}]` on every change, `speaking {aci, start|stop}`
-   from RingRTC audio levels, and `ended {reason}`. It leaves when no other participant has been in the call for 20 s,
+   from RingRTC audio levels, and `ended {reason}`. It leaves when no other participant has been in the call for 3 s,
    on `leave` from stdin, or on stdin close. RingRTC stays at v2.76.0 (>= 2.72.0 required).
 3. **freeclaw** (this branch): the core split (6.1); the `signal-group` source: on `groupCallUpdate` in any group the
    agent is in whose starter the group policy allows (§6.9), call `getGroupCallAuth`, spawn the group-call tunnel
@@ -172,10 +172,10 @@ in the group.
 
 - **Media keys: option A.** signal-cli adds one read-only field to the JSON envelope's `callMessage`:
   `opaqueMessage { opaque: base64, urgency }` (the envelope already has the sender's ACI and device id). This is the
-  second and last signal-cli change besides `getGroupCallAuth`; signal-cli never sends anything new. freeclaw's
+  second read-only signal-cli change besides `getGroupCallAuth`. freeclaw's
   signal-group source forwards each opaque call message, from a sender who is a member of the group whose call is
   running, to the tunnel's stdin as `{type:"callMessage", senderAci, senderDeviceId, opaque, ageMs}`. The tunnel
-  checks the sender against `members` and calls `CallManager::received_call_message`. The tunnel drops all of its own
+  checks the sender against `members` and calls `CallManager::received_call_message`. Except for departure notices (§6.11), the tunnel drops its own
   outgoing signaling, its own media key included (it never sends audio, so nobody needs it). Opaque messages that
   arrive while no group call is running are ignored and never logged in full.
 - **Confirmed parameters** (from langis, an AGPL Rust Signal client that joins group calls through RingRTC and
@@ -222,7 +222,7 @@ foreseeable future. Build nothing of this now, but do not shape the code so that
   behind an interface that could equally deliver audio in short chunks while the call runs, so a later streaming
   speech-to-text, agent turn and text-to-speech (the fleet already has local Kokoro TTS) can attach without touching
   the sources. Do not build streaming now.
-- **Silence is a policy, not a property of the tunnel:** "never sends audio" and "drops its own outgoing signaling,
+- **Silence is a policy, not a property of the tunnel:** "never sends audio" and "drops non-departure signaling,
   media key included" are milestone 1-2 behaviour behind one clearly named switch in the group tunnel
   (`--receive-only`, the only mode the freeclaw side uses now), not assumptions spread through the code. A later
   milestone turns it off, sends its media key and writes TTS audio to the input device.
@@ -257,9 +257,9 @@ labels a requirement (operator, 12 Dec 19:48).
 
 ### 6.10 Leave, labels and turn boundaries (operator, 14 Dec 2026, after the first live group call)
 
-- **Leave within 10 s of the last remote participant.** The tunnel leaves after 5 s with nobody else in the call. On
+- **Leave within 10 s of the last remote participant.** The tunnel leaves after 3 s with nobody else in the call. On
   every group call update for the running call the source fetches a fresh membership proof (`getGroupCallAuth`) and
-  sends the tunnel `{type:"peek", membershipProof}`; the tunnel asks the SFU who is in the call and leaves at once when
+  sends the tunnel `{type:"peek", membershipProof}`; the tunnel asks the SFU who is in the call and uses the same three-second tail when
   only its own device is left. The call is never recorded on to `maxMinutes` in an empty call.
 - **Labels.** A member is labelled with the name signal-cli already gives (profile, else contact). With none (a
   member the agent never chatted with), the label is `Member <4 hex>`, the first four hex digits of the SHA-256 of
@@ -267,7 +267,20 @@ labels a requirement (operator, 12 Dec 19:48).
 - **Turn boundaries at pauses.** Each boundary between two speakers moves to the quietest 20 ms window within 1.5 s
   (never past the middle of a neighbouring turn), and only when that window is at most half as loud as the boundary,
   so a sentence is not split across two speakers.
-- Silence trimming is not done (leaving the empty call removes the long silence).
+- Silence inside a spoken turn is not trimmed.
+
+### 6.11 Departure and transcript checks
+
+- The tunnel keeps the sink live for the tail, waits for RingRTC disconnect, then emits `leaving` before `ended`.
+  The parent sends `sendGroupCallUpdate` for the call era even when no peers remain, and `sendCallMessage` only
+  for the canonical group `Leaving` packet to member recipients. It acknowledges with `leaveFlushed` after both
+  settle. The fork with both RPCs is needed on the note-taker as well as the test accounts.
+- `callNotes.language` defaults to `en`. Use transcription text, not CLI diagnostics. Skip turns with fewer
+  than five 20 ms windows above the energy floor and remove runs of three or more near-identical lines.
+- The loop requires a successful participant-account peek before and within five seconds of the note-taker's
+  departure update, plus at least 80% final-sentence coverage and no transcriber noise. In empty mode the
+  observer leaves media but keeps its peek client. Set `LOOP_MAX_MINUTES=1` with a one-minute call cap to
+  require the observer still be joined during the verification peek.
 
 ### 6.9 No call allow lists: the channel's message policy decides (operator, 13 Dec 2026, 20:27)
 
