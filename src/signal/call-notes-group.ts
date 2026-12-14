@@ -535,8 +535,27 @@ export function createSignalGroupCallSource(params: {
         return;
       }
       if (running?.groupId === groupId && !running.ended) {
-        // An update for the call we are on (someone joined or left): nothing to do.
-        ignored(`already in this group's call (${running.callId})`);
+        // An update for the call we are on (someone joined or left, or the call ended): the
+        // tunnel peeks the SFU now (with a fresh membership proof; the join one may have
+        // expired) and leaves at once when nobody else is left.
+        const call = running;
+        ignored(
+          `already in this group's call (${call.callId}); asking the tunnel to check who is left`,
+        );
+        void params
+          .rpc("getGroupCallAuth", { groupId })
+          .then((value) => parseAuth(value).membershipProof)
+          .catch((err: unknown) => {
+            params.log(
+              `call notes (signal-group): fresh call auth failed (${errorText(err)}); peeking with the join proof`,
+            );
+            return undefined;
+          })
+          .then((membershipProof) => {
+            if (!call.ended) {
+              send(call, { type: "peek", ...(membershipProof ? { membershipProof } : {}) });
+            }
+          });
         return;
       }
       const pending = offered.get(groupId);

@@ -6,7 +6,7 @@ import {
   formatCallTranscriptDocument,
   formatCallTranscriptPost,
   formatSpeakerAttributionWarning,
-  UNKNOWN_SPEAKER,
+  memberLabel,
   type SpeakingMark,
 } from "./format.js";
 import { ensurePrivateDir, type CallRecorder, type StartCallRecorder } from "./recorder.js";
@@ -279,7 +279,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
   };
 
   const participantName = (call: ActiveCall, id: string) =>
-    call.participants.get(id)?.trim() || UNKNOWN_SPEAKER;
+    call.participants.get(id)?.trim() || memberLabel(id);
 
   const transcribeCall = (call: ActiveCall, filePath: string) =>
     transcribeCallTurns({

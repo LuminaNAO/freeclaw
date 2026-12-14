@@ -7,6 +7,8 @@ import {
   formatCallTranscriptDocument,
   formatCallTranscriptPost,
   formatSpeakerAttributionWarning,
+  memberLabel,
+  snapSpansToPauses,
 } from "./format.js";
 
 describe("call notes formatting", () => {
@@ -165,5 +167,51 @@ describe("speaker spans from the speaking timeline", () => {
     ).toEqual([{ id: B, startMs: 0, endMs: 6_000 }]);
     expect(buildSpeakerSpans([], 6_000)).toEqual([]);
     expect(buildSpeakerSpans([{ atMs: 0, id: A, speaking: false }], 6_000)).toEqual([]);
+  });
+
+  it("§6.8: memberLabel is a short stable hash of the id, never the id", () => {
+    const id = "d5d5d5d5-0000-4000-8000-000000000005";
+    expect(memberLabel(id)).toBe("Member 4bae");
+    expect(memberLabel(id.toUpperCase())).toBe("Member 4bae");
+    expect(memberLabel(` ${id} `)).toBe("Member 4bae");
+    expect(memberLabel("b2b2b2b2-0000-4000-8000-000000000002")).toBe("Member bdbb");
+    expect(memberLabel(id)).not.toContain("d5d5");
+  });
+
+  it("§6.8: a turn boundary moves to the nearest pause, within the limit, never past a neighbour's middle", () => {
+    const A = "a";
+    const B = "b";
+    const spans = [
+      { id: A, startMs: 0, endMs: 5_000 },
+      { id: B, startMs: 5_000, endMs: 10_000 },
+    ];
+    // Loud everywhere but a pause at 5.8 s (the speaking edge came 800 ms early).
+    const loud = (pause: number[]) => (from: number, to: number) => {
+      const out = [];
+      for (let t = Math.ceil(from / 20) * 20; t < to; t += 20) {
+        out.push({ atMs: t, rms: pause.some((p) => Math.abs(p - t) < 10) ? 10 : 3_000 });
+      }
+      return out;
+    };
+    expect(snapSpansToPauses(spans, loud([5_800]))).toEqual([
+      { id: A, startMs: 0, endMs: 5_800 },
+      { id: B, startMs: 5_800, endMs: 10_000 },
+    ]);
+    // Already in a pause: stays.
+    expect(snapSpansToPauses(spans, loud([5_000, 5_800]))).toEqual(spans);
+    // Two pauses as quiet: the nearer one wins.
+    expect(snapSpansToPauses(spans, loud([4_200, 5_400]))[1]?.startMs).toBe(5_400);
+    // A pause beyond 1.5 s is out of reach, and nothing in reach is quieter: unchanged.
+    expect(snapSpansToPauses(spans, loud([7_000]))).toEqual(spans);
+    // A short next turn: the boundary may not pass its middle.
+    const short = [
+      { id: A, startMs: 0, endMs: 5_000 },
+      { id: B, startMs: 5_000, endMs: 6_000 },
+    ];
+    expect(snapSpansToPauses(short, loud([5_900]))[1]?.startMs).toBeLessThanOrEqual(5_500);
+    // No loudness data: unchanged.
+    expect(snapSpansToPauses(spans, () => [])).toEqual(spans);
+    // One span: nothing to move.
+    expect(snapSpansToPauses([spans[0]], loud([1_000]))).toEqual([spans[0]]);
   });
 });

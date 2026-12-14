@@ -118,3 +118,48 @@ export function writeWavSegment(
     fs.closeSync(out);
   }
 }
+
+/**
+ * Loudness of the recording in `windowMs` windows over [fromMs, toMs): the RMS of each window,
+ * 16-bit PCM only (other formats give []). Used to find a pause near a turn boundary.
+ */
+export function readWavRms(
+  src: string,
+  info: WavInfo,
+  fromMs: number,
+  toMs: number,
+  windowMs: number,
+): Array<{ atMs: number; rms: number }> {
+  if (info.bitsPerSample !== 16 || info.channels < 1 || windowMs <= 0) {
+    return [];
+  }
+  const blockAlign = info.channels * 2;
+  const frameOf = (ms: number) => Math.floor((Math.max(0, ms) / 1000) * info.sampleRate);
+  const totalFrames = Math.floor(info.dataBytes / blockAlign);
+  const first = Math.min(totalFrames, frameOf(fromMs));
+  const last = Math.min(totalFrames, frameOf(toMs));
+  if (last <= first) {
+    return [];
+  }
+  const buf = Buffer.alloc((last - first) * blockAlign);
+  const fd = fs.openSync(src, "r");
+  try {
+    fs.readSync(fd, buf, 0, buf.length, info.dataOffset + first * blockAlign);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const perWindow = Math.max(1, frameOf(windowMs));
+  const out: Array<{ atMs: number; rms: number }> = [];
+  for (let start = 0; start + perWindow <= last - first; start += perWindow) {
+    let sum = 0;
+    for (let f = start; f < start + perWindow; f += 1) {
+      const v = buf.readInt16LE(f * blockAlign);
+      sum += v * v;
+    }
+    out.push({
+      atMs: ((first + start + perWindow / 2) / info.sampleRate) * 1000,
+      rms: Math.sqrt(sum / perWindow),
+    });
+  }
+  return out;
+}

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { formatZonedTimestamp } from "../infra/format-time/format-datetime.js";
 
 /** `m:ss` (minutes are not capped at 59). */
@@ -11,8 +12,17 @@ export function formatCallDuration(ms: number): string {
 /** One speaker turn; `startMs` is where it starts in the call (§6.8: `[m:ss] Name: text`). */
 export type CallTranscriptTurn = { speaker: string; text: string; startMs?: number };
 
-/** The name of a speaker the core cannot name (§6.8). */
+/** The name of a speaker the core cannot name and has no id for (§6.8). */
 export const UNKNOWN_SPEAKER = "Unknown";
+
+/**
+ * §6.8 (operator, 14 Dec): a call member with no name from the channel (e.g. one the agent never
+ * chatted with) is labelled with a short stable hash of their id, the same for the whole
+ * transcript and every call: "Member 3f9a". No lookups; the id itself is never shown.
+ */
+export function memberLabel(id: string): string {
+  return `Member ${createHash("sha256").update(id.trim().toLowerCase()).digest("hex").slice(0, 4)}`;
+}
 
 /**
  * §6.8: the warning line a group transcript carries when it could not be split by speaker. The
@@ -135,6 +145,59 @@ export type SpeakerSpan = { id: string; startMs: number; endMs: number };
 
 /** Turns shorter than this are folded into a neighbour (one word is not worth a segment). */
 export const MIN_SPEAKER_TURN_MS = 1_500;
+
+/** How far a turn boundary may move to reach a pause (§6.8 polish, operator 14 Dec). */
+export const PAUSE_SNAP_MS = 1_500;
+
+/**
+ * §6.8: move each boundary between two speakers to the quietest point within `maxShiftMs` of it
+ * (a pause), so a sentence is not split across two speakers. `loudness(fromMs, toMs)` returns
+ * loudness samples (`atMs`, `rms`) over that range; nearer pauses win a tie. A boundary never
+ * moves past the middle of its neighbouring turns, so no turn disappears. Without samples the
+ * spans are returned unchanged.
+ */
+export function snapSpansToPauses(
+  spans: readonly SpeakerSpan[],
+  loudness: (fromMs: number, toMs: number) => ReadonlyArray<{ atMs: number; rms: number }>,
+  maxShiftMs: number = PAUSE_SNAP_MS,
+): SpeakerSpan[] {
+  const out = spans.map((span) => ({ ...span }));
+  for (let i = 1; i < out.length; i += 1) {
+    const prev = out[i - 1];
+    const cur = out[i];
+    const boundary = cur.startMs;
+    const lo = Math.max(boundary - maxShiftMs, (prev.startMs + boundary) / 2);
+    const hi = Math.min(boundary + maxShiftMs, (boundary + cur.endMs) / 2);
+    if (hi <= lo) {
+      continue;
+    }
+    let best: { atMs: number; rms: number } | undefined;
+    let atBoundary: { atMs: number; rms: number } | undefined;
+    for (const sample of loudness(lo, hi)) {
+      if (sample.atMs < lo || sample.atMs > hi) {
+        continue;
+      }
+      if (!atBoundary || Math.abs(sample.atMs - boundary) < Math.abs(atBoundary.atMs - boundary)) {
+        atBoundary = sample;
+      }
+      if (
+        !best ||
+        sample.rms < best.rms ||
+        (sample.rms === best.rms &&
+          Math.abs(sample.atMs - boundary) < Math.abs(best.atMs - boundary))
+      ) {
+        best = sample;
+      }
+    }
+    // Move only to a real pause: clearly quieter than where the boundary already is.
+    if (best && atBoundary && best.rms < atBoundary.rms * 0.5) {
+      const at = Math.round(best.atMs);
+      prev.endMs = at;
+      cur.startMs = at;
+    }
+  }
+  return out;
+}
 
 /**
  * §6.3 speaker labels: split the recording into turns by the speaking timeline. A turn starts

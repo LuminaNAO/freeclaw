@@ -675,10 +675,10 @@ describe("call notes core: group calls", () => {
     sink({ type: "ended", callId: "g1" });
     await t.core.idle();
     expect(t.transcribe).toHaveBeenCalledTimes(1);
-    expect(t.files[0]?.caption).toBe("Call notes (0:00, Alice, Unknown): transcript attached.");
+    expect(t.files[0]?.caption).toBe("Call notes (0:00, Alice, Member bdbb): transcript attached.");
     // §6.8: who was in the call (header), the warning, then the one block.
     expect(t.files[0]?.body).toBe(
-      "Call transcript (2023-11-14 22:13 UTC, 0:00, Alice, Unknown)\n\n" +
+      "Call transcript (2023-11-14 22:13 UTC, 0:00, Alice, Member bdbb)\n\n" +
         "Warning: speaker attribution unavailable (the call reported no speaking events); the transcript is one block.\n\n" +
         "please move the budget meeting to thursday\n",
     );
@@ -695,7 +695,7 @@ describe("call notes core: group calls", () => {
     expect(t.turnTexts()[0]).not.toContain("Warning");
   });
 
-  it("§6.8: three members' turns are labelled; a speaker with no name is Unknown; agoMs dates the edge", async () => {
+  it("§6.8: three members' turns are labelled; a speaker with no name is a stable Member hash; agoMs dates the edge", async () => {
     const said = ["good morning", "morning", "who is that", "just me"];
     let index = 0;
     const cuts: number[] = [];
@@ -730,20 +730,20 @@ describe("call notes core: group calls", () => {
     t.advance(2_600);
     speak(CAROL, true);
     t.advance(3_000);
-    // Never named by the source: Unknown, never an unlabelled line.
+    // Never named by the source: "Member <hash>", the same label on every line, never unlabelled.
     speak(STRANGER, true);
     t.advance(3_000);
     sink({ type: "ended", callId: "g1" });
     await t.core.idle();
     expect(cuts).toEqual([3, 3, 3, 3]);
     expect(t.files[0]?.body).toBe(
-      "Call transcript (2023-11-14 22:13 UTC, 0:12, Alice, Bob, Carol, Unknown)\n\n" +
-        "[0:00] Alice: good morning\n[0:03] Bob: morning\n[0:06] Carol: who is that\n[0:09] Unknown: just me\n",
+      "Call transcript (2023-11-14 22:13 UTC, 0:12, Alice, Bob, Carol, Member 4bae)\n\n" +
+        "[0:00] Alice: good morning\n[0:03] Bob: morning\n[0:06] Carol: who is that\n[0:09] Member 4bae: just me\n",
     );
     // Every transcript line is labelled.
     const body = (t.files[0]?.body ?? "").split("\n\n")[1] ?? "";
     for (const line of body.trim().split("\n")) {
-      expect(line).toMatch(/^\[\d+:\d{2}\] (Alice|Bob|Carol|Unknown): \S/);
+      expect(line).toMatch(/^\[\d+:\d{2}\] (Alice|Bob|Carol|Member 4bae): \S/);
     }
   });
 

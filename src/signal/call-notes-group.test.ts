@@ -386,4 +386,99 @@ describe("signal-group source", () => {
       }
     });
   });
+
+  describe("leave when everyone else has left (operator, 14 Dec)", () => {
+    it("an update for the running call sends peek with a fresh membership proof", async () => {
+      const t = fakeTunnel();
+      const rpcCalls: string[] = [];
+      let proof = "cHJvb2Y=";
+      const events: CallSourceEvent[] = [];
+      const logs: string[] = [];
+      const source = createSignalGroupCallSource({
+        groupTunnelBin: "/opt/tunnel/signal-group-call-tunnel",
+        rpc: async (method) => {
+          rpcCalls.push(method);
+          return method === "getGroupCallAuth"
+            ? {
+                membershipProof: proof,
+                groupId: "AAEC",
+                members: [{ aci: ALICE, memberId: "QQ==" }],
+              }
+            : [];
+        },
+        sink: () => (e) => events.push(e),
+        spawnTunnel: () => t.proc,
+        log: (m) => logs.push(m),
+        error: () => {},
+        exitGraceMs: 50,
+        readyTimeoutMs: 100,
+      });
+      source.onGroupCallUpdate({ groupId: GROUP, eraId: "e1", starter: { uuid: ALICE } });
+      await source.accept(offeredId(events));
+      proof = "bmV3cHJvb2Y=";
+      source.onGroupCallUpdate({ groupId: GROUP, eraId: "e1", starter: { uuid: ALICE } });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(t.written.filter((m) => m.type === "peek")).toEqual([
+        { type: "peek", membershipProof: "bmV3cHJvb2Y=" },
+      ]);
+      expect(rpcCalls.filter((m) => m === "getGroupCallAuth")).toHaveLength(2);
+      // No second offer: still one call.
+      expect(events.filter((e) => e.type === "offered")).toHaveLength(1);
+      await source.dispose();
+    });
+
+    it("a failed auth fetch still peeks (with the join proof); an ended call is not peeked", async () => {
+      const t = fakeTunnel();
+      let fail = false;
+      const events: CallSourceEvent[] = [];
+      const logs: string[] = [];
+      const source = createSignalGroupCallSource({
+        groupTunnelBin: "/opt/tunnel/signal-group-call-tunnel",
+        rpc: async (method) => {
+          if (fail) {
+            throw new Error("socket closed");
+          }
+          return method === "getGroupCallAuth"
+            ? {
+                membershipProof: "cHJvb2Y=",
+                groupId: "AAEC",
+                members: [{ aci: ALICE, memberId: "QQ==" }],
+              }
+            : [];
+        },
+        sink: () => (e) => events.push(e),
+        spawnTunnel: () => t.proc,
+        log: (m) => logs.push(m),
+        error: () => {},
+        exitGraceMs: 50,
+        readyTimeoutMs: 100,
+      });
+      source.onGroupCallUpdate({ groupId: GROUP, eraId: "e1", starter: { uuid: ALICE } });
+      const callId = offeredId(events);
+      await source.accept(callId);
+      fail = true;
+      source.onGroupCallUpdate({ groupId: GROUP, eraId: "e1", starter: { uuid: ALICE } });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(t.written.filter((m) => m.type === "peek")).toEqual([{ type: "peek" }]);
+      expect(logs).toContain(
+        "call notes (signal-group): fresh call auth failed (socket closed); peeking with the join proof",
+      );
+      await source.hangup(callId);
+      expect(t.written.filter((m) => m.type === "peek")).toHaveLength(1);
+    });
+
+    it("the tunnel's `empty` end marks the era left: later updates of that call do not rejoin", async () => {
+      const t = fakeTunnel();
+      const { source, events } = setup(t);
+      source.onGroupCallUpdate({ groupId: GROUP, eraId: "e9", starter: { uuid: ALICE } });
+      const callId = offeredId(events);
+      await source.accept(callId);
+      t.stdout.write(`${JSON.stringify({ type: "ended", reason: "empty" })}\n`);
+      await new Promise((r) => setTimeout(r, 10));
+      expect(events.at(-1)).toEqual({ type: "ended", callId, reason: "empty" });
+      source.onGroupCallUpdate({ groupId: GROUP, eraId: "e9", starter: { uuid: ALICE } });
+      expect(events.filter((e) => e.type === "offered")).toHaveLength(1);
+      await source.dispose();
+    });
+  });
 });

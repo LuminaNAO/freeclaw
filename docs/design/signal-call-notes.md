@@ -255,6 +255,20 @@ labels a requirement (operator, 12 Dec 19:48).
 4. **Tests:** a fake group tunnel emitting participants and speaking for three members gives labelled turns; a fake
    signal-cli answers `getGroupCallAuth`; a dry run of each build script checks paths and BUILD-INFO fields.
 
+### 6.10 Leave, labels and turn boundaries (operator, 14 Dec 2026, after the first live group call)
+
+- **Leave within 10 s of the last remote participant.** The tunnel leaves after 5 s with nobody else in the call. On
+  every group call update for the running call the source fetches a fresh membership proof (`getGroupCallAuth`) and
+  sends the tunnel `{type:"peek", membershipProof}`; the tunnel asks the SFU who is in the call and leaves at once when
+  only its own device is left. The call is never recorded on to `maxMinutes` in an empty call.
+- **Labels.** A member is labelled with the name signal-cli already gives (profile, else contact). With none (a
+  member the agent never chatted with), the label is `Member <4 hex>`, the first four hex digits of the SHA-256 of
+  the ACI: stable for the whole transcript and every call, never the ACI. No new lookups.
+- **Turn boundaries at pauses.** Each boundary between two speakers moves to the quietest 20 ms window within 1.5 s
+  (never past the middle of a neighbouring turn), and only when that window is at most half as loud as the boundary,
+  so a sentence is not split across two speakers.
+- Silence trimming is not done (leaving the empty call removes the long silence).
+
 ### 6.9 No call allow lists: the channel's message policy decides (operator, 13 Dec 2026, 20:27)
 
 The call notes allow lists are removed. Who may be in a call with the agent is decided by the same check that already

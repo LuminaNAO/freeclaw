@@ -1,8 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { buildSpeakerSpans, type CallTranscriptTurn, type SpeakingMark } from "./format.js";
+import {
+  buildSpeakerSpans,
+  snapSpansToPauses,
+  type CallTranscriptTurn,
+  type SpeakingMark,
+} from "./format.js";
 import type { CallNotesTranscription } from "./types.js";
-import { readWavInfo, wavDurationMs, writeWavSegment } from "./wav.js";
+import { readWavInfo, readWavRms, wavDurationMs, writeWavSegment } from "./wav.js";
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -46,7 +51,11 @@ export async function transcribeCallTurns(params: {
   let info: ReturnType<typeof readWavInfo>;
   try {
     info = readWavInfo(filePath);
-    spans = buildSpeakerSpans(params.speaking, wavDurationMs(info));
+    // §6.8: each boundary moves to the nearest pause, so a sentence stays with one speaker.
+    const wav = info;
+    spans = snapSpansToPauses(buildSpeakerSpans(params.speaking, wavDurationMs(wav)), (from, to) =>
+      readWavRms(filePath, wav, from, to, 20),
+    );
   } catch (err) {
     return await oneBlock(`the recording could not be cut: ${errorText(err)}`);
   }
