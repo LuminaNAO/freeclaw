@@ -484,7 +484,7 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
       expect(ctx.ChatType).toBe("group");
       expect(ctx.From).toBe(`group:${GROUP}`);
       expect(String(ctx.SessionKey)).toContain(GROUP.toLowerCase());
-      expect(ctx.BodyForAgent).toContain("note-taker");
+      expect(ctx.BodyForAgent).toContain("act on requests addressed to you");
       expect(ctx.BodyForAgent).toContain("echo\necho\necho\nlet us move the launch to friday");
       expect(ctx.BodyForAgent).toMatch(/\[0:0\d\] Bob B: echo\necho\necho\nfriday works for me/);
       expect(ctx.BodyForAgent).not.toContain("unrelated diagnostic");

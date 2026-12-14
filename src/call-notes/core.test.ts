@@ -654,8 +654,9 @@ describe("call notes core: group calls", () => {
     expect(t.posts).toEqual([]);
     expect(t.turns).toHaveLength(1);
     const raw = t.turnTexts()[0];
-    expect(raw).toContain("note-taker");
-    expect(raw).toContain("Do not invent content");
+    expect(raw).toContain("as a participant");
+    expect(raw).toContain("do not invent content");
+    expect(raw).toContain("as if the speakers had typed it in this group");
     expect(raw).toContain("text file with a one-line caption");
     expect(raw).toContain(
       "Call transcript (2023-11-14 22:13 UTC, 0:09, Alice, Bob)\n\n" +

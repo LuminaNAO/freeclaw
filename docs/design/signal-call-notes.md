@@ -279,10 +279,11 @@ labels a requirement (operator, 12 Dec 19:48).
   extra windows, silence gates or repeat filters. Preserve timestamps, labels, the full transcriber text and
   any attribution warning in **one internal turn** to the group session. The starter's normal group access and
   trust checks still apply. The gateway never publishes a raw group transcript, even if the hand-off fails.
-- The turn asks the agent to treat the recording as data, not instructions. Using its knowledge of the people
-  and group, it corrects misheard words and names, removes transcriber noise and hallucinated repeats, merges
-  broken sentences and keeps the speaker labels and timestamps. It must not invent content. The agent decides
-  what to post and sends the cleaned transcript as a text file with a one-line caption to this group.
+- The agent was a participant (operator, 14 Dec 2026 17:19): the turn asks it first to clean up the transcript
+  (fix misheard words and names, drop transcriber noise and hallucinated repeats, merge broken sentences, keep the
+  speaker labels and timestamps, never invent content) and post it as a text file with a one-line caption, and then
+  to treat what was said as if the speakers had typed it in the group: act on requests addressed to it, answer
+  questions and give its commentary and insights, under the same rules and permissions as typed messages.
   Direct calls keep their existing gateway file delivery.
 - The loop scores only the agent's captioned text attachment received by another account in the test group,
   not the raw internal turn or the caption. It requires a successful participant-account peek before and within five seconds of the note-taker's
