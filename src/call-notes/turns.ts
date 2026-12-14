@@ -7,7 +7,7 @@ import {
   type SpeakingMark,
 } from "./format.js";
 import type { CallNotesTranscription } from "./types.js";
-import { readWavInfo, readWavRms, wavDurationMs, writeWavSegment } from "./wav.js";
+import { type WavInfo, readWavInfo, readWavRms, wavDurationMs, writeWavSegment } from "./wav.js";
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -27,12 +27,7 @@ export type CallTurnsResult = CallNotesTranscription & {
 
 // 100 ms above about -48 dBFS. Scan in bounded chunks and stop early so a
 // quiet pause or a long call cannot dilute a short word or exhaust memory.
-function hasSpeechEnergy(
-  file: string,
-  info: ReturnType<typeof readWavInfo>,
-  start: number,
-  end: number,
-) {
+function hasSpeechEnergy(file: string, info: WavInfo, start: number, end: number) {
   if (info.bitsPerSample !== 16) {
     return true;
   }
@@ -90,6 +85,41 @@ function cleanTranscript(text: string) {
   return kept.join(" ");
 }
 
+// Keep the overlap inside the 25 s budget. Centre it on the quietest 200 ms
+// near the end of the window, preferring later pauses when equally quiet.
+const MAX_WINDOW_MS = 25_000;
+const HALF_OVERLAP_MS = 500;
+function windowEnd(file: string, info: WavInfo, start: number, end: number): number {
+  const limit = start + MAX_WINDOW_MS;
+  if (end <= limit) {
+    return end;
+  }
+  let cut = limit;
+  let quietest = Infinity;
+  for (const { rms, atMs } of readWavRms(file, info, limit - 5000, limit - HALF_OVERLAP_MS, 200)) {
+    if (rms <= quietest) {
+      quietest = rms;
+      cut = Math.min(limit, Math.round(atMs) + HALF_OVERLAP_MS);
+    }
+  }
+  return cut;
+}
+
+// Only adjacent windows of the same turn overlap. Compare a bounded number of
+// words at that seam; keep the original spelling and punctuation in the output.
+function withoutOverlap(previous: string, next: string): string {
+  const words = next.split(/\s+/);
+  const key = (word: string) => word.toLowerCase().replace(/^\p{P}+|\p{P}+$/gu, "");
+  const tail = previous.split(/\s+/).slice(-8).map(key);
+  const head = words.slice(0, 8).map(key);
+  for (let n = Math.min(tail.length, head.length); n > 0; n--) {
+    if (tail.slice(-n).every((word, i) => word && word === head[i])) {
+      return words.slice(n).join(" ");
+    }
+  }
+  return next;
+}
+
 export async function transcribeCallTurns(params: {
   filePath: string;
   speaking: SpeakingMark[];
@@ -111,25 +141,75 @@ export async function transcribeCallTurns(params: {
       return { text: undefined, outcome: "failed", reason: errorText(err) };
     }
   };
+  const transcribeSpan = async (
+    wav: WavInfo,
+    start: number,
+    end: number,
+    index: number,
+  ): Promise<CallNotesTranscription> => {
+    const parts: string[] = [];
+    let previous = "";
+    let piece = 0;
+    for (let from = start; from < end; ) {
+      const to = windowEnd(filePath, wav, from, end);
+      let text = "";
+      if (hasSpeechEnergy(filePath, wav, from, to)) {
+        const segment = path.join(
+          path.dirname(filePath),
+          `turn-${index}${piece ? `-${piece}` : ""}.wav`,
+        );
+        writeWavSegment(filePath, wav, segment, from, to);
+        try {
+          const result = await run(segment);
+          if (!result.text && (result.outcome ?? "failed") === "failed") {
+            return { text: undefined, outcome: "failed", reason: result.reason ?? "no transcript" };
+          }
+          text = result.text ?? "";
+        } finally {
+          fs.rmSync(segment, { force: true });
+        }
+      }
+      if (text) {
+        parts.push(previous ? withoutOverlap(previous, text) : text);
+      }
+      previous = text;
+      if (to === end) {
+        break;
+      }
+      piece++;
+      from = to - 2 * HALF_OVERLAP_MS;
+    }
+    return parts.length
+      ? { text: parts.filter(Boolean).join(" "), outcome: "transcribed" }
+      : { text: undefined, outcome: "empty" };
+  };
   const oneBlock = async (why: string): Promise<CallTurnsResult> => {
+    params.log(`speaker turns unavailable (${why}); one block`);
+    const attribution = { unavailable: why };
+    let wav: WavInfo | undefined;
     if (params.group) {
       try {
-        const wav = readWavInfo(filePath);
-        if (!hasSpeechEnergy(filePath, wav, 0, wavDurationMs(wav))) {
-          return { text: undefined, outcome: "empty" };
-        }
+        wav = readWavInfo(filePath);
       } catch {
         // Preserve the existing uncut fallback for unsupported recordings.
       }
     }
-    params.log(`speaker turns unavailable (${why}); one block`);
-    return { ...(await run(filePath)), attribution: { unavailable: why } };
+    if (wav) {
+      const duration = wavDurationMs(wav);
+      if (duration > MAX_WINDOW_MS) {
+        return { ...(await transcribeSpan(wav, 0, duration, 0)), attribution };
+      }
+      if (!hasSpeechEnergy(filePath, wav, 0, duration)) {
+        return { text: undefined, outcome: "empty" };
+      }
+    }
+    return { ...(await run(filePath)), attribution };
   };
   if (params.speaking.length === 0) {
     return await oneBlock("the call reported no speaking events");
   }
   let spans: ReturnType<typeof buildSpeakerSpans>;
-  let info: ReturnType<typeof readWavInfo>;
+  let info: WavInfo;
   try {
     info = readWavInfo(filePath);
     // §6.8: each boundary moves to the nearest pause, so a sentence stays with one speaker.
@@ -144,26 +224,17 @@ export async function transcribeCallTurns(params: {
     return await oneBlock("no speaking turn started during the recording");
   }
   const turns: CallTranscriptTurn[] = [];
-  const segmentPaths: string[] = [];
-  try {
-    for (const [index, span] of spans.entries()) {
-      if (!hasSpeechEnergy(filePath, info, span.startMs, span.endMs)) {
-        continue;
-      }
-      const segment = path.join(path.dirname(filePath), `turn-${index}.wav`);
-      writeWavSegment(filePath, info, segment, span.startMs, span.endMs);
-      segmentPaths.push(segment);
-      const result = await run(segment);
-      const text = result.text?.trim();
-      if (text) {
-        turns.push({ speaker: params.speakerName(span.id), text, startMs: span.startMs });
-      } else if ((result.outcome ?? "failed") === "failed") {
-        return { text: undefined, outcome: "failed", reason: result.reason ?? "no transcript" };
-      }
+  for (const [index, span] of spans.entries()) {
+    const result = await transcribeSpan(info, span.startMs, span.endMs, index);
+    if (result.outcome === "failed") {
+      return result;
     }
-  } finally {
-    for (const segment of segmentPaths) {
-      fs.rmSync(segment, { force: true });
+    if (result.text) {
+      turns.push({
+        speaker: params.speakerName(span.id),
+        text: result.text,
+        startMs: span.startMs,
+      });
     }
   }
   if (turns.length === 0) {
