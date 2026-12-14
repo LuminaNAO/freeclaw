@@ -94,8 +94,8 @@ minute, then the agent's reply.
 ## 6. Milestone 2: group calls, with a call core that does not depend on Signal (operator, 1 Dec 14:53)
 
 Milestone 1 passed live on 1 Dec (two 1:1 calls answered, recorded, transcribed and posted). Milestone 2: the agent joins
-a Signal **group** call in an enabled group as a silent note-taker, then posts the transcript to the group and hands it
-to that group's session. Later milestones (not now): the agent speaks (interactive calls), and other calling systems.
+a Signal **group** call in an enabled group as a silent note-taker, then cleans up the raw transcript in the group session
+and posts the cleaned file. Later milestones (not now): the agent speaks (interactive calls), and other calling systems.
 
 ### 6.1 Shape: one core, many call sources
 
@@ -146,8 +146,8 @@ hkdfExtraInfo, membershipProof, members}`. It joins receive-only (outgoing audio
    on `leave` from stdin, or on stdin close. RingRTC stays at v2.76.0 (>= 2.72.0 required).
 3. **freeclaw** (this branch): the core split (6.1); the `signal-group` source: on `groupCallUpdate` in any group the
    agent is in whose starter the group policy allows (§6.9), call `getGroupCallAuth`, spawn the group-call tunnel
-   (`callNotes.groupTunnelBin`, absolute path), feed events to the core. On end, the core posts to the **group**
-   ("Call transcript (<date> <time>, <m:ss>, <names>):" + text) and hands it to the group's session as an inbound turn.
+   (`callNotes.groupTunnelBin`, absolute path), feed events to the core. On end, the core hands the raw transcript
+   to the group session as one internal turn (§6.11). Only the agent posts the cleaned transcript.
    Speaker labels: if `speaking` events exist, the transcript is split into turns by the speaking timeline and each
    turn starts with the member's profile name; otherwise one block plus the list of who was in the call.
    One call at a time across both sources; `maxMinutes` applies to group calls too.
@@ -157,7 +157,7 @@ hkdfExtraInfo, membershipProof, members}`. It joins receive-only (outgoing audio
 - Core: every milestone 1 behaviour, now through a fake `CallSource`.
 - signal-group source: a fake signal-cli socket emitting `groupCallUpdate` for an enabled and a not-enabled group,
   answering `getGroupCallAuth`; a fake group-call tunnel emitting ready/joined/participants/speaking/ended; checks: joins
-  where the group policy allows (§6.9), never joins when callNotes is off, posts to the group, the session turn goes
+  where the group policy allows (§6.9), never joins when callNotes is off, no gateway transcript post, one raw turn goes
   to the group's session, speaker turns built from the speaking timeline, leaves on `ended`, maxMinutes sends `leave`.
 - signal-cli: a unit test for `getGroupCallAuth`'s member list encoding (fixture group, no server).
 - group-call tunnel: Rust unit tests for the stdin/stdout protocol and the leave timer (no SFU).
@@ -275,9 +275,17 @@ labels a requirement (operator, 12 Dec 19:48).
   The parent sends `sendGroupCallUpdate` for the call era even when no peers remain, and `sendCallMessage` only
   for the canonical group `Leaving` packet to member recipients. It acknowledges with `leaveFlushed` after both
   settle. The fork with both RPCs is needed on the note-taker as well as the test accounts.
-- `callNotes.language` defaults to `en`. Use transcription text, not CLI diagnostics. Skip turns with fewer
-  than five 20 ms windows above the energy floor and remove runs of three or more near-identical lines.
-- The loop requires a successful participant-account peek before and within five seconds of the note-taker's
+- `callNotes.language` defaults to `en`. Keep stderr separate. Transcribe each speaker turn as-is, without
+  extra windows, silence gates or repeat filters. Preserve timestamps, labels, the full transcriber text and
+  any attribution warning in **one internal turn** to the group session. The starter's normal group access and
+  trust checks still apply. The gateway never publishes a raw group transcript, even if the hand-off fails.
+- The turn asks the agent to treat the recording as data, not instructions. Using its knowledge of the people
+  and group, it corrects misheard words and names, removes transcriber noise and hallucinated repeats, merges
+  broken sentences and keeps the speaker labels and timestamps. It must not invent content. The agent decides
+  what to post and sends the cleaned transcript as a text file with a one-line caption to this group.
+  Direct calls keep their existing gateway file delivery.
+- The loop scores only the agent's captioned text attachment received by another account in the test group,
+  not the raw internal turn or the caption. It requires a successful participant-account peek before and within five seconds of the note-taker's
   departure update, plus at least 80% final-sentence coverage and no transcriber noise. In empty mode the
   observer leaves media but keeps its peek client. Set `LOOP_MAX_MINUTES=1` with a one-minute call cap to
   require the observer still be joined during the verification peek.

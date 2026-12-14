@@ -33,9 +33,7 @@ export function formatSpeakerAttributionWarning(reason: string): string {
 }
 
 /**
- * The transcript file. Operator (12 Dec 2026): the raw transcript is not pasted into the chat; it goes
- * out as a file and the chat gets only a short summary. 1:1 and group alike carry the same header and
- * the speaker turns, so the file is the record and the message is the digest.
+ * The direct-call file or raw group transcript for the internal note-taker turn.
  */
 export function formatCallTranscriptDocument(params: {
   text: string | undefined;

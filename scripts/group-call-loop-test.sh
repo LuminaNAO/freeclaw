@@ -4,8 +4,8 @@
 # Runs N real group calls in a test group and passes only when every run passes:
 #   1. the note-taker joins within 15 s of the group call update;
 #   2. its media keys arrive and audio is decrypted for every speaker (its log, when readable);
-#   3. it posts the transcript to the group after the call;
-#   4. every spoken sentence is in the transcript (>= 80% of the words, fuzzy) on a line labelled
+#   3. the agent posts a cleaned text file with a one-line caption after the call;
+#   4. every spoken sentence is in that file (>= 80% of the words, fuzzy) on a line labelled
 #      with the right speaker, including the final sentence, with no transcriber noise;
 #   5. a different account peeks the note-taker gone within 5 s of its departure update.
 #

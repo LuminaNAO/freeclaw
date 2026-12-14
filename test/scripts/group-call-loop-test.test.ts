@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error -- plain .mjs script without types
 import {
+  agentTranscriptFile,
   checkTranscript,
   parseTranscript,
   verifiedGone,
@@ -13,6 +14,20 @@ const FLUX = { label: "Flux", lines: ["the quarterly budget meeting moves to thu
 const DEV = { label: "devclaw128", lines: ["please send the slides before noon"] };
 
 describe("group call loop test verdict", () => {
+  it("scores only the agent's current captioned text file, not a gateway post or inline reply", () => {
+    const file = { id: "1", filename: "meeting-notes.txt" };
+    const post = { timestamp: 120, message: "Cleaned notes", attachments: [file] };
+    expect(agentTranscriptFile(post, 100)).toEqual(file);
+    expect(agentTranscriptFile(post, 121)).toBeUndefined();
+    expect(agentTranscriptFile({ ...post, attachments: [] }, 100)).toBeUndefined();
+    expect(
+      agentTranscriptFile({ ...post, attachments: [{ id: "2", filename: "photo.jpg" }] }, 100),
+    ).toBeUndefined();
+    for (const message of ["", "caption\ninline", "Call notes (0:42): transcript attached."]) {
+      expect(agentTranscriptFile({ ...post, message }, 100)).toBeUndefined();
+    }
+  });
+
   it("uses the final round's speaker and rejects diagnostics anywhere in the file", () => {
     const speakers = [
       { label: "A", lines: ["first topic", "last five words are here"] },

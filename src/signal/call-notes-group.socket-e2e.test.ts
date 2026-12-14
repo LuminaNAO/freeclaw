@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 
 // signal-call-notes §6.4/§6.6: the real Signal monitor, socket client, call notes core,
 // signal-group source, recorder process handling and transcribeAudioFile, against:
@@ -239,7 +240,7 @@ const fs = require("fs");
 const file = process.argv[2];
 if (process.argv[3] !== "--language" || process.argv[4] !== (process.env.FAKE_TUNNEL_MODE === "untilLeave" ? "fr" : "en")) process.exit(2);
 process.stderr.write("unrelated diagnostic\n");
-process.stdout.write("Detected language: English\n");
+if (process.env.FAKE_TUNNEL_MODE === "join") process.stdout.write("echo\necho\necho\n");
 fs.appendFileSync(process.env.FAKE_STT_LOG, file + "\n");
 const m = /turn-(\d+)\.wav$/.exec(file);
 const said = ["let us move the launch to friday", "friday works for me", "then I will book the room"];
@@ -435,11 +436,19 @@ async function startHarness(params: {
 }
 
 describe("signal-group call notes over a fake signal-cli socket and a fake group tunnel", () => {
-  it("joins where the group policy allows; posts speaker turns to the group; the turn goes to the group session", async () => {
+  it("hands raw turns to the group session; only the agent reply posts a file", async () => {
     const h = await startHarness({ scenario: "join" });
     try {
-      await waitFor(() => replyMock.mock.calls.length > 0);
-      await waitFor(() => h.sends().length >= 2);
+      const folder = fs.mkdtempSync(path.join(resolvePreferredOpenClawTmpDir(), "notes-reply-"));
+      roots.push(folder);
+      const cleaned = path.join(folder, "cleaned.txt");
+      replyMock.mockImplementationOnce(async () => {
+        fs.writeFileSync(cleaned, "[0:00] A: Move the launch to Friday.");
+        return { text: "Cleaned call notes", mediaUrl: cleaned };
+      });
+      await waitFor(() => h.sends().length >= 1);
+      expect(replyMock).toHaveBeenCalledTimes(1);
+      expect(h.sends()).toHaveLength(1);
       // getGroupCallAuth only for the call whose starter may message the agent, once.
       const auths = h.rpc().filter((e) => e.method === "getGroupCallAuth");
       expect(auths.map((e) => e.params?.groupId)).toEqual([GROUP]);
@@ -466,25 +475,21 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
           "--file-format=wav",
         ],
       ]);
-      // The post goes to the group, with names and speaker turns.
-      const [post, reply] = h.sends();
-      expect(post?.groupId).toBe(GROUP);
-      expect(post?.recipient).toBeUndefined();
-      expect(post?.message).toMatch(
-        /^Call notes \(0:0\d, Alice Archer, Bob B\): transcript attached\.$/,
-      );
-      expect(post?.attachments?.[0]).toMatch(/call-transcript-.*\.txt$/);
+      const [reply] = h.sends();
+      expect(reply?.recipient).toBeUndefined();
+      expect(reply?.message).toBe("Cleaned call notes");
+      expect(h.attachments().map((a) => a.body)).toEqual(["[0:00] A: Move the launch to Friday."]);
       // The session turn: the group's session, attributed to the member who started the call.
       const ctx = replyMock.mock.calls[0]?.[0] as Record<string, unknown>;
       expect(ctx.ChatType).toBe("group");
       expect(ctx.From).toBe(`group:${GROUP}`);
       expect(String(ctx.SessionKey)).toContain(GROUP.toLowerCase());
-      expect(ctx.BodyForAgent).toMatch(
-        /^\[Signal group call, 0:0\d, Alice Archer, Bob B\] Alice Archer: let us move the launch to friday\nBob B: friday works for me$/,
-      );
+      expect(ctx.BodyForAgent).toContain("note-taker");
+      expect(ctx.BodyForAgent).toContain("echo\necho\necho\nlet us move the launch to friday");
+      expect(ctx.BodyForAgent).toMatch(/\[0:0\d\] Bob B: echo\necho\necho\nfriday works for me/);
+      expect(ctx.BodyForAgent).not.toContain("unrelated diagnostic");
       expect(ctx.CommandAuthorized).toBe(false);
       expect(reply?.groupId).toBe(GROUP);
-      expect(reply?.message).toBe("noted: launch on friday");
       // Audio deleted after success.
       await waitFor(() => !fs.existsSync(h.audioRoot) || fs.readdirSync(h.audioRoot).length === 0);
       // Ended by the tunnel (empty call): the source does not send leave after the end.
@@ -531,7 +536,7 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
           .map((e) => e.params?.groupId),
       ).toEqual([OTHER_GROUP]);
       expect(h.sends()[0]?.groupId).toBe(OTHER_GROUP);
-      expect(h.sends()[0]?.message).toMatch(/^Call notes \(/);
+      expect(h.sends()[0]?.message).toBe("noted: launch on friday");
     } finally {
       await h.stop();
     }
@@ -606,7 +611,7 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
     }
   }, 30_000);
 
-  it("maxMinutes sends leave to the tunnel; the transcript is still posted to the group", async () => {
+  it("maxMinutes sends leave and the transcript still reaches the session", async () => {
     const h = await startHarness({
       scenario: "maxMinutes",
       tunnelMode: "untilLeave",
@@ -619,7 +624,8 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
       expect(h.tunnelStdin().at(-1)).toEqual({ type: "leaveFlushed" });
       expect(h.rpc().filter((e) => e.method === "sendGroupCallUpdate")).toHaveLength(1);
       expect(h.sends()[0]?.groupId).toBe(GROUP);
-      expect(h.sends()[0]?.message).toMatch(/^Call notes \([^)]*Alice Archer, Bob B\): transcript/);
+      expect(replyMock.mock.calls[0]?.[0].BodyForAgent).toContain("Call transcript (");
+      expect(h.attachments()).toEqual([]);
       // The update for the same call after we left does not rejoin it.
       expect(h.rpc().filter((e) => e.method === "getGroupCallAuth")).toHaveLength(1);
     } finally {
@@ -631,12 +637,9 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
     const h = await startHarness({ scenario: "noSpeaking" });
     try {
       await waitFor(() => h.sends().length >= 1);
-      expect(h.sends()[0]?.message).toMatch(
-        /^Call notes \([^)]*, Alice Archer, Bob B\): transcript attached\.$/,
-      );
-      const [file] = h.attachments();
-      expect(file?.body).toMatch(
-        /^Call transcript \([^)]*, Alice Archer, Bob B\)\n\nWarning: speaker attribution unavailable \(the call reported no speaking events\); the transcript is one block\.\n\nthe whole call in one block\n$/,
+      expect(h.attachments()).toEqual([]);
+      expect(replyMock.mock.calls[0]?.[0].BodyForAgent).toMatch(
+        /Call transcript \([^)]*, Alice Archer, Bob B\)\n\nWarning: speaker attribution unavailable \(the call reported no speaking events\); the transcript is one block\.\n\nthe whole call in one block\s*$/,
       );
     } finally {
       await h.stop();
@@ -654,11 +657,9 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
         .filter((e) => e.method === "listContacts")
         .flatMap((e) => (e.params?.recipient as string[]) ?? []);
       expect(new Set(lookups)).toEqual(new Set([ALICE, BOB, CAROL]));
-      expect(h.sends()[0]?.message).toMatch(
-        /^Call notes \([^)]*, Alice Archer, Bob B, Carol\): transcript attached\.$/,
-      );
-      const [file] = h.attachments();
-      const [header, body] = (file?.body ?? "").split("\n\n");
+      expect(h.attachments()).toEqual([]);
+      const ctx = replyMock.mock.calls[0]?.[0] as Record<string, unknown>;
+      const [, header, body] = String(ctx.BodyForAgent).split("\n\n");
       expect(header).toMatch(/^Call transcript \([^)]*, Alice Archer, Bob B, Carol\)$/);
       const lines = (body ?? "").trim().split("\n");
       expect(lines.map((l) => l.replace(/^\[\d+:\d{2}\] /, ""))).toEqual([
@@ -670,10 +671,7 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
       for (const line of lines) {
         expect(line).toMatch(/^\[\d+:\d{2}\] (Alice Archer|Bob B|Carol): \S/);
       }
-      expect(file?.body).not.toContain("Warning");
-      // The session turn carries the same labelled turns.
-      const ctx = replyMock.mock.calls[0]?.[0] as Record<string, unknown>;
-      expect(String(ctx.BodyForAgent)).toContain("Carol: then I will book the room");
+      expect(ctx.BodyForAgent).not.toContain("Warning");
     } finally {
       await h.stop();
     }
@@ -690,7 +688,7 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
       expect(h.methods().filter((m) => m === "subscribeReceive").length).toBeGreaterThanOrEqual(2);
       expect(h.tunnelLog().filter((e) => e.argv)).toHaveLength(2);
       expect(h.sends()[0]?.groupId).toBe(GROUP);
-      expect(h.sends()[0]?.message).toMatch(/^Call notes \(/);
+      expect(h.sends()[0]?.message).toBe("noted: launch on friday");
       const logs = h.logLines();
       expect(logs.some((l) => /tunnel exited \(SIGSEGV\)/.test(l))).toBe(true);
       expect(

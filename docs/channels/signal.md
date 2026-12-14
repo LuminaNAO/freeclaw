@@ -339,8 +339,9 @@ call) the agent.
 With `callNotes.groupTunnelBin` set, group calls are on: the agent joins a Signal group call in any group it is a
 member of, as a silent note-taker, when the member who started the call may message the agent in that group
 (`groupPolicy`/`groupAllowFrom` and the trust gate, the same check as for a group message). There is no list of
-groups. When the call ends it posts the transcript to the group and hands it to the group's session as a turn from
-the member who started the call. The chat gets one line
+groups. After the call the gateway sends the raw transcript to the group session in one internal turn.
+The agent corrects misheard names and words, removes noise and repeats, and joins broken sentences without
+inventing content. Only the agent posts the cleaned file. The chat gets one line
 (`Call notes (12:04, Alice Archer, Bob B): transcript attached.`) and the transcript as a file:
 
 ```
@@ -364,7 +365,7 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
   passed to it only from members of the group whose call is running.
 - **Ending:**
   - the agent records three seconds after the last remote participant leaves; `maxMinutes` and shutdown still end the call immediately;
-  - `callNotes.language` sets the transcription language code (default `en`). Near-silent turns, progress output and runs of repeated lines are omitted;
+  - `callNotes.language` sets the transcription language code (default `en`). The gateway keeps stderr out of the raw transcript;
   - the recording, transcription and retention rules are the same as for 1:1 calls;
   - the session turn follows the same `groupPolicy`/`groupAllowFrom` and trust gate check for the member who started
     the call.

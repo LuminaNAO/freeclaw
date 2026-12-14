@@ -3,11 +3,11 @@
 //
 // One run: the caller accounts' test signal-cli daemons (the fork, on test sockets) and the test
 // caller binary start a real Signal group call in the test group, post the group call update,
-// each speaker says its sentences in turn, everyone leaves; then the note-taker's transcript is
+// each speaker says its sentences in turn, everyone leaves; then the agent's cleaned transcript is
 // read from the group (as an attachment received by the first caller's daemon) and compared.
 //
 // PASS (every run): the note-taker joins within 15 s; it reports each speaker's media key and
-// first decrypt (its log, when readable); its transcript is posted to the group after the call;
+// first decrypt (its log, when readable); the agent posts a cleaned text file with a one-line caption;
 // each sentence is found (>= 80% of its words, fuzzy) on a line labelled with the right speaker.
 //
 // Never prints keys, payloads or message text other than the test sentences.
@@ -232,6 +232,27 @@ export function wordMatch(sentence, text) {
   return want.length ? found / want.length : 0;
 }
 
+// Do not require the old gateway filename. Only read the agent's captioned
+// text attachment for this run, never message text or a stale/raw gateway post.
+export function agentTranscriptFile(dm, leftAt) {
+  const caption = dm.message?.trim();
+  if (
+    !leftAt ||
+    !(dm.timestamp >= leftAt) ||
+    !caption ||
+    /[\r\n]/.test(caption) ||
+    /^Call notes \(.*\): transcript attached\.$/.test(caption)
+  ) {
+    return undefined;
+  }
+  return dm.attachments?.find(
+    (a) =>
+      a.id &&
+      (/\.(txt|md)$/i.test(a.filename ?? "") ||
+        /^text\/(plain|markdown)\b/i.test(a.contentType ?? "")),
+  );
+}
+
 /** Transcript lines: [{ speaker, text }] from "[m:ss] Name: text" lines. */
 export function parseTranscript(body) {
   return body
@@ -364,7 +385,10 @@ async function main() {
           ) {
             departure(dm.timestamp ?? env.timestamp);
           }
-          const att = (dm.attachments ?? []).find((a) => /call-transcript/.test(a.filename ?? ""));
+          const att = agentTranscriptFile(
+            { ...dm, timestamp: dm.timestamp ?? env.timestamp },
+            checks.leftAt,
+          );
           if (!att) {
             return;
           }
@@ -373,7 +397,6 @@ async function main() {
             const b64 = typeof got === "string" ? got : got?.data;
             transcript({
               at: Date.now(),
-              caption: dm.message ?? "",
               body: Buffer.from(b64, "base64").toString("utf8"),
             });
           } catch (err) {
@@ -471,20 +494,18 @@ async function main() {
     observer.proc.stdin.write('{"type":"leave"}\n');
     await Promise.all(callers.map((c) => Promise.race([c.exited, sleep(10_000)])));
     log(
-      `other account SFU removal: ${checks.goneAfterMs ?? "not confirmed"} ms; waiting for transcript`,
+      `other account SFU removal: ${checks.goneAfterMs ?? "not confirmed"} ms; waiting for the agent’s cleaned transcript`,
     );
     const got = await Promise.race([
       transcriptWaiter,
       sleep(TRANSCRIPT_WAIT_MS).then(() => undefined),
     ]);
     if (!got) {
-      log("FAIL: no transcript within the wait");
+      log("FAIL: no agent transcript file with a one-line caption within the wait");
     } else {
       fs.writeFileSync(path.join(OUT_DIR, "transcript.txt"), got.body);
       checks.transcriptAfterLeaveMs = got.at - checks.leftAt;
-      log(
-        `transcript posted ${checks.transcriptAfterLeaveMs} ms after the callers left: ${got.caption}`,
-      );
+      log(`agent transcript posted ${checks.transcriptAfterLeaveMs} ms after the callers left`);
     }
     const verdict = got
       ? checkTranscript(got.body, SPEAKERS)
@@ -516,7 +537,11 @@ async function main() {
       keys:
         !logChecks.readable ||
         (logChecks.keys >= SPEAKERS.length && logChecks.firstAudio >= SPEAKERS.length),
-      transcript: Boolean(got && got.at >= checks.leftAt),
+      transcript: Boolean(
+        got &&
+        got.at >= checks.leftAt &&
+        !got.body.includes("You were the note-taker on this call."),
+      ),
       words: verdict.pass,
     };
     const ok = Object.values(pass).every(Boolean);

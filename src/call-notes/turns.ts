@@ -25,75 +25,9 @@ export type CallTurnsResult = CallNotesTranscription & {
   attribution?: { unavailable: string };
 };
 
-// 100 ms above about -48 dBFS. Scan in bounded chunks and stop early so a
-// quiet pause or a long call cannot dilute a short word or exhaust memory.
-function hasSpeechEnergy(
-  file: string,
-  info: ReturnType<typeof readWavInfo>,
-  start: number,
-  end: number,
-) {
-  if (info.bitsPerSample !== 16) {
-    return true;
-  }
-  let active = 0;
-  for (let from = start; from < end; from += 5000) {
-    for (const { rms } of readWavRms(file, info, from, Math.min(from + 5000, end), 20)) {
-      if (rms >= 128 && ++active >= 5) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-// Some Whisper variants print diagnostics on stdout even with stderr separated.
-const progress =
-  /^(?:detecting language using\b|detected language\s*:|\d{1,3}%\s*\||whisper_\w+:|\[?progress\s*[:=]|\S+\.py:\d+: \w*Warning:)/i;
-// Allow one character slip in longer repeats without conflating short replies.
-function repeated(a: string, b: string) {
-  if (a === b) {
-    return true;
-  }
-  if (Math.min(a.length, b.length) < 7 || Math.abs(a.length - b.length) > 1) {
-    return false;
-  }
-  let i = 0;
-  while (i < a.length && a[i] === b[i]) {
-    i++;
-  }
-  return a.slice(i + Number(a.length >= b.length)) === b.slice(i + Number(b.length >= a.length));
-}
-
-function cleanTranscript(text: string) {
-  const lines = text
-    .split(/[\r\n]+/)
-    .map((line) => line.trim().replace(/^\[[\d:. ]+-->[\d:. ]+\]\s*/, ""))
-    .filter((line) => line && !progress.test(line));
-  const keys = lines.map((line) =>
-    line
-      .toLowerCase()
-      .replace(/\d+/g, "#")
-      .replace(/[^\p{L}#]+/gu, ""),
-  );
-  const kept: string[] = [];
-  for (let i = 0; i < lines.length; ) {
-    let j = i + 1;
-    while (j < lines.length && keys[i] && repeated(keys[i], keys[j])) {
-      j++;
-    }
-    if (j - i < 3) {
-      kept.push(...lines.slice(i, j));
-    }
-    i = j;
-  }
-  return kept.join(" ");
-}
-
 export async function transcribeCallTurns(params: {
   filePath: string;
   speaking: SpeakingMark[];
-  group?: boolean;
   transcribe: (filePath: string) => Promise<CallNotesTranscription>;
   speakerName: (id: string) => string;
   log: (message: string) => void;
@@ -101,27 +35,12 @@ export async function transcribeCallTurns(params: {
   const { filePath } = params;
   const run = async (file: string): Promise<CallNotesTranscription> => {
     try {
-      const result = await params.transcribe(file);
-      if (result.text === undefined) {
-        return result;
-      }
-      const text = cleanTranscript(result.text);
-      return text ? { ...result, text } : { text: undefined, outcome: "empty" };
+      return await params.transcribe(file);
     } catch (err) {
       return { text: undefined, outcome: "failed", reason: errorText(err) };
     }
   };
   const oneBlock = async (why: string): Promise<CallTurnsResult> => {
-    if (params.group) {
-      try {
-        const wav = readWavInfo(filePath);
-        if (!hasSpeechEnergy(filePath, wav, 0, wavDurationMs(wav))) {
-          return { text: undefined, outcome: "empty" };
-        }
-      } catch {
-        // Preserve the existing uncut fallback for unsupported recordings.
-      }
-    }
     params.log(`speaker turns unavailable (${why}); one block`);
     return { ...(await run(filePath)), attribution: { unavailable: why } };
   };
@@ -147,9 +66,6 @@ export async function transcribeCallTurns(params: {
   const segmentPaths: string[] = [];
   try {
     for (const [index, span] of spans.entries()) {
-      if (!hasSpeechEnergy(filePath, info, span.startMs, span.endMs)) {
-        continue;
-      }
       const segment = path.join(path.dirname(filePath), `turn-${index}.wav`);
       writeWavSegment(filePath, info, segment, span.startMs, span.endMs);
       segmentPaths.push(segment);

@@ -30,7 +30,7 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-/** A WAV of `seconds` of 48 kHz mono s16 above the energy gate (so it can be cut into turns). */
+/** A WAV of `seconds` of 48 kHz mono s16 silence (so it can be cut into turns). */
 function wavBytes(seconds: number): Buffer {
   const data = 48_000 * 2 * seconds;
   const header = Buffer.alloc(44);
@@ -46,7 +46,7 @@ function wavBytes(seconds: number): Buffer {
   header.writeUInt16LE(16, 34);
   header.write("data", 36);
   header.writeUInt32LE(0x7fffffff, 40);
-  return Buffer.concat([header, Buffer.alloc(data, 4)]);
+  return Buffer.concat([header, Buffer.alloc(data)]);
 }
 
 function fakeRecorder(seconds = 1) {
@@ -557,7 +557,7 @@ describe("call notes core: receive-only (§6.7)", () => {
 });
 
 describe("call notes core: group calls", () => {
-  it("joins any group the policy allows (no group list); posts and hands the turn to the group with the names", async () => {
+  it("joins any group the policy allows (no group list); hands one raw turn to the group session without posting", async () => {
     const t = setup();
     const s = fakeSource("group");
     const sink = t.core.attach(s.source);
@@ -582,14 +582,12 @@ describe("call notes core: group calls", () => {
       { action: "decline", callId: "g2", reason: "not-allowed" },
       { action: "accept", callId: "g1" },
     ]);
-    expect(t.files).toHaveLength(1);
-    expect(t.files[0]?.to).toEqual(group());
-    expect(t.files[0]?.caption).toBe("Call notes (1:05, Alice, Bob): transcript attached.");
-    expect(t.files[0]?.body).toContain("please move the budget meeting");
-    // §6.8: no speaking events, so the turn says the speakers are unknown.
-    expect(t.turnTexts()).toEqual([
-      "[Signal group call, 1:05, Alice, Bob] Warning: speaker attribution unavailable (the call reported no speaking events); the transcript is one block.\nplease move the budget meeting to thursday",
-    ]);
+    expect(t.files).toEqual([]);
+    expect(t.posts).toEqual([]);
+    expect(t.turns).toHaveLength(1);
+    expect(t.turns[0]?.to).toEqual(group());
+    expect(t.turnTexts()[0]).toContain("Warning: speaker attribution unavailable");
+    expect(t.turnTexts()[0]).toContain("please move the budget meeting to thursday");
   });
 
   it("a group listed nowhere is joined when its starter may message the agent there", async () => {
@@ -652,15 +650,17 @@ describe("call notes core: group calls", () => {
       { file: "turn-1.wav", seconds: 3 },
       { file: "turn-2.wav", seconds: 3 },
     ]);
-    expect(t.files[0]?.caption).toBe("Call notes (0:09, Alice, Bob): transcript attached.");
-    // §6.8: the file has one line per turn, `[m:ss] Name: text`, and no warning.
-    expect(t.files[0]?.body).toBe(
+    expect(t.files).toEqual([]);
+    expect(t.posts).toEqual([]);
+    expect(t.turns).toHaveLength(1);
+    const raw = t.turnTexts()[0];
+    expect(raw).toContain("note-taker");
+    expect(raw).toContain("Do not invent content");
+    expect(raw).toContain("text file with a one-line caption");
+    expect(raw).toContain(
       "Call transcript (2023-11-14 22:13 UTC, 0:09, Alice, Bob)\n\n" +
         "[0:00] Alice: hello everyone\n[0:03] Bob: hi alice\n[0:06] Alice: let us start\n",
     );
-    expect(t.turnTexts()).toEqual([
-      "[Signal group call, 0:09, Alice, Bob] Alice: hello everyone\nBob: hi alice\nAlice: let us start",
-    ]);
     // Segments are temporary; the whole call directory is gone after success.
     expect(fs.existsSync(path.join(root, "call-notes", "g1"))).toBe(false);
   });
@@ -675,9 +675,8 @@ describe("call notes core: group calls", () => {
     sink({ type: "ended", callId: "g1" });
     await t.core.idle();
     expect(t.transcribe).toHaveBeenCalledTimes(1);
-    expect(t.files[0]?.caption).toBe("Call notes (0:00, Alice, Member bdbb): transcript attached.");
-    // §6.8: who was in the call (header), the warning, then the one block.
-    expect(t.files[0]?.body).toBe(
+    expect(t.files).toEqual([]);
+    expect(t.turnTexts()[0]).toContain(
       "Call transcript (2023-11-14 22:13 UTC, 0:00, Alice, Member bdbb)\n\n" +
         "Warning: speaker attribution unavailable (the call reported no speaking events); the transcript is one block.\n\n" +
         "please move the budget meeting to thursday\n",
@@ -736,12 +735,12 @@ describe("call notes core: group calls", () => {
     sink({ type: "ended", callId: "g1" });
     await t.core.idle();
     expect(cuts).toEqual([3, 3, 3, 3]);
-    expect(t.files[0]?.body).toBe(
+    expect(t.turnTexts()[0]).toContain(
       "Call transcript (2023-11-14 22:13 UTC, 0:12, Alice, Bob, Carol, Member 4bae)\n\n" +
         "[0:00] Alice: good morning\n[0:03] Bob: morning\n[0:06] Carol: who is that\n[0:09] Member 4bae: just me\n",
     );
     // Every transcript line is labelled.
-    const body = (t.files[0]?.body ?? "").split("\n\n")[1] ?? "";
+    const body = t.turnTexts()[0]?.split("\n\n").at(-1) ?? "";
     for (const line of body.trim().split("\n")) {
       expect(line).toMatch(/^\[\d+:\d{2}\] (Alice|Bob|Carol|Member 4bae): \S/);
     }
@@ -769,7 +768,8 @@ describe("call notes core: group calls", () => {
       await vi.runAllTimersAsync();
       await t.core.idle();
       expect(g.kinds()).toEqual(["accept", "hangup"]);
-      expect(t.files).toHaveLength(1);
+      expect(t.files).toEqual([]);
+      expect(t.turns).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
