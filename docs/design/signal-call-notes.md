@@ -188,6 +188,26 @@ in the group.
 - Tests add: an opaque call message from a group member reaches the fake tunnel's stdin with sender and device; one
   from a non-member or while no call is running does not; the JSON envelope field is present for opaque call messages
   and absent otherwise (signal-cli unit test).
+- **No outgoing media key needed (checked after the 14 Dec live call).** A receive-only participant still gets every
+  member's key: RingRTC sends its media key to each newly added device as soon as the SFU lists it, with no reply or
+  key from the new device needed (`group_call.rs`: `advance_media_send_key_and_send_to_users_with_added_devices` on
+  every device update, `add_media_receive_key_or_store_for_later` on receipt). The only effect of the tunnel dropping
+  its own key is that others cannot decrypt the tunnel's media, and the tunnel sends none. RingRTC's first encrypted
+  RTP data (heartbeats) from a member can arrive before that member's key does, so a few "decryption failed" lines
+  in the first seconds are expected and stop once the key lands. The tunnel keeps dropping all of its own signaling;
+  signal-cli stays receive-only.
+- **Decision log (every group call explains itself; counts and tags only, never payloads, keys, ids or names):**
+  - Event handler: an opaque call message that does not reach the hook logs `opaque call message dropped: <reason>`
+    (not a receive event, malformed event, no envelope, no sender, sync message, trust gate with its reason, sender
+    has no uuid, no payload). Our own linked devices' messages, and any while call notes are off, log nothing.
+  - Group source, per call: received, forwarded, and rejected by reason (not a member, bad device, bad payload,
+    tunnel input closed); one line at each member's first forwarded message; the totals at the end; messages that
+    came with no call running are counted and logged once.
+  - Tunnel (stdout `mediaKey`, `audio`, `stats`, also on stderr): per remote device, when RingRTC first holds its
+    key and when its audio is first decrypted (a level above zero), with the time since joining; a `stats`
+    checkpoint 15 s after joining and at the end with the call message counts, devices seen, with key, with audio,
+    and the demux ids in the call still without a key or without audio. The gateway logs the checkpoint as an error
+    when a device in the call has no key.
 
 ### 6.7 Leave room for two-way voice calls (operator, 1 Dec 15:41; design only, nothing to build now)
 

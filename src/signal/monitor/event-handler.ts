@@ -728,9 +728,20 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       deps.runtime.log?.(`call notes (signal-group): group call update dropped: ${why}`);
     const mentionsCallUpdate =
       typeof event.data === "string" && event.data.includes('"groupCallUpdate"');
+    // §6.6: while group call notes are on, an opaque call message (a member's media key) is
+    // never dropped silently either (reason only; never the payload, ids or names).
+    const opaqueDrop = (why: string) => {
+      if (callNotesHooks) {
+        deps.runtime.log?.(`call notes (signal-group): opaque call message dropped: ${why}`);
+      }
+    };
+    const mentionsOpaque = typeof event.data === "string" && event.data.includes('"opaqueMessage"');
     if (event.event !== "receive" || !event.data) {
       if (mentionsCallUpdate) {
         earlyCallUpdateDrop("not a receive event");
+      }
+      if (mentionsOpaque) {
+        opaqueDrop("not a receive event");
       }
       return;
     }
@@ -743,6 +754,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       if (mentionsCallUpdate) {
         earlyCallUpdateDrop("malformed event");
       }
+      if (mentionsOpaque) {
+        opaqueDrop("malformed event");
+      }
       return;
     }
     if (payload?.exception?.message) {
@@ -753,8 +767,12 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       if (mentionsCallUpdate) {
         earlyCallUpdateDrop("event without an envelope");
       }
+      if (mentionsOpaque) {
+        opaqueDrop("event without an envelope");
+      }
       return;
     }
+    const carriesOpaque = Boolean(envelope.callMessage?.opaqueMessage);
     const syncSent = (envelope.syncMessage as { sentMessage?: SignalDataMessage | null } | null)
       ?.sentMessage;
     const carriesCallUpdate = Boolean(
@@ -769,6 +787,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     if (!sender) {
       if (carriesCallUpdate) {
         earlyCallUpdateDrop("no sender on the envelope");
+      }
+      if (carriesOpaque) {
+        opaqueDrop("no sender on the envelope");
       }
       return;
     }
@@ -785,6 +806,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       if (carriesCallUpdate) {
         earlyCallUpdateDrop("sent by our own account");
       }
+      // Our own linked devices' call messages are not for the tunnel: no log line.
       return;
     }
 
@@ -796,6 +818,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       if (carriesCallUpdate) {
         // A call started from another device of this account: not a call to take notes of.
         earlyCallUpdateDrop("sync message from a linked device");
+      }
+      if (carriesOpaque) {
+        opaqueDrop("sync message");
       }
       return;
     }
@@ -839,6 +864,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       if (groupCallUpdate) {
         dropCallUpdate(`sender denied by the trust gate (${gateResult.reason})`);
       }
+      if (carriesOpaque) {
+        opaqueDrop(`sender denied by the trust gate (${gateResult.reason})`);
+      }
       return;
     }
     if (gateGroupId) {
@@ -854,7 +882,13 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     const senderAci = sender.kind === "uuid" ? sender.raw.toLowerCase() : undefined;
     const opaqueMessage = envelope.callMessage?.opaqueMessage;
     if (opaqueMessage) {
-      if (hooks && senderAci && typeof opaqueMessage.opaque === "string") {
+      if (!hooks) {
+        // Call notes off: media keys are not for anyone; no log line per message.
+      } else if (!senderAci) {
+        opaqueDrop("sender has no uuid");
+      } else if (typeof opaqueMessage.opaque !== "string") {
+        opaqueDrop("no payload");
+      } else {
         hooks.onOpaqueCallMessage({
           senderAci,
           senderDeviceId: typeof envelope.sourceDevice === "number" ? envelope.sourceDevice : 0,

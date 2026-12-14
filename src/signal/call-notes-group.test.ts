@@ -56,12 +56,13 @@ function fakeTunnel(opts: { ready?: boolean; ignoreLeave?: boolean } = {}) {
       }
     }
   });
-  return { proc: proc as unknown as GroupTunnelProcess, written, kill: proc.kill };
+  return { proc: proc as unknown as GroupTunnelProcess, written, kill: proc.kill, stdout };
 }
 
 function setup(tunnel: ReturnType<typeof fakeTunnel>) {
   const events: CallSourceEvent[] = [];
   const errors: string[] = [];
+  const logs: string[] = [];
   const spawnTunnel = vi.fn(() => tunnel.proc);
   const source = createSignalGroupCallSource({
     groupTunnelBin: "/opt/tunnel/signal-group-call-tunnel",
@@ -75,12 +76,12 @@ function setup(tunnel: ReturnType<typeof fakeTunnel>) {
         : [],
     sink: () => (e) => events.push(e),
     spawnTunnel,
-    log: () => {},
+    log: (m) => logs.push(m),
     error: (m) => errors.push(m),
     exitGraceMs: 50,
     readyTimeoutMs: 100,
   });
-  return { source, events, errors, spawnTunnel };
+  return { source, events, errors, logs, spawnTunnel };
 }
 
 const offeredId = (events: CallSourceEvent[]) =>
@@ -216,5 +217,173 @@ describe("signal-group source", () => {
     // The group can be offered again later.
     source.onGroupCallUpdate({ groupId: GROUP, starter: { uuid: ALICE } });
     expect(events.filter((e) => e.type === "offered")).toHaveLength(2);
+  });
+
+  describe("media key decision log (§6.6)", () => {
+    const BOB = "b2b2b2b2-0000-4000-8000-000000000002";
+
+    function setupTwoMembers(tunnel: ReturnType<typeof fakeTunnel>) {
+      const events: CallSourceEvent[] = [];
+      const logs: string[] = [];
+      const errors: string[] = [];
+      const source = createSignalGroupCallSource({
+        groupTunnelBin: "/opt/tunnel/signal-group-call-tunnel",
+        rpc: async (method) =>
+          method === "getGroupCallAuth"
+            ? {
+                membershipProof: "cHJvb2Y=",
+                groupId: "AAEC",
+                members: [
+                  { aci: ALICE, memberId: "QQ==" },
+                  { aci: BOB, memberId: "Qg==" },
+                ],
+              }
+            : [],
+        sink: () => (e) => events.push(e),
+        spawnTunnel: () => tunnel.proc,
+        log: (m) => logs.push(m),
+        error: (m) => errors.push(m),
+        exitGraceMs: 50,
+        readyTimeoutMs: 100,
+      });
+      return { source, events, logs, errors };
+    }
+
+    it("counts every decision per call with its reason and logs the totals at the end", async () => {
+      const t = fakeTunnel();
+      const { source, events, logs } = setupTwoMembers(t);
+      // Before any call: counted as idle, logged once when the next call starts.
+      source.onOpaqueCallMessage({ senderAci: ALICE, senderDeviceId: 1, opaque: "AQ==" });
+      source.onGroupCallUpdate({ groupId: GROUP, starter: { uuid: ALICE } });
+      const callId = offeredId(events);
+      await source.accept(callId);
+      expect(logs).toContain(
+        "call notes (signal-group): 1 opaque call message(s) arrived with no group call running before this call",
+      );
+      source.onOpaqueCallMessage({ senderAci: ALICE, senderDeviceId: 2, opaque: "Ag==" });
+      source.onOpaqueCallMessage({ senderAci: ALICE, senderDeviceId: 2, opaque: "Aw==" });
+      source.onOpaqueCallMessage({ senderAci: BOB, senderDeviceId: 1, opaque: "BA==" });
+      source.onOpaqueCallMessage({ senderAci: MALLORY, senderDeviceId: 1, opaque: "BQ==" });
+      source.onOpaqueCallMessage({ senderAci: ALICE, senderDeviceId: 0, opaque: "Bg==" });
+      source.onOpaqueCallMessage({ senderAci: ALICE, senderDeviceId: 1, opaque: "not base64!" });
+      source.onOpaqueCallMessage({ senderAci: ALICE, senderDeviceId: 1, opaque: "" });
+      // One "first message" line per member, never one per message.
+      const firsts = logs.filter((l) => l.includes("first call message from member#"));
+      expect(firsts).toHaveLength(2);
+      expect(firsts[0]).toMatch(
+        new RegExp(
+          `^call notes \\(signal-group\\): call ${callId}: first call message from member#[0-9a-f]{8} forwarded to the tunnel \\(1 member\\(s\\) so far\\)$`,
+        ),
+      );
+      expect(logs).toContain("call notes (signal-group): call message from a non-member dropped");
+      expect(logs).toContain(
+        "call notes (signal-group): call message without a valid sender device dropped",
+      );
+      expect(
+        logs.filter(
+          (l) => l === "call notes (signal-group): call message with a malformed payload dropped",
+        ),
+      ).toHaveLength(2);
+      await source.hangup(callId);
+      expect(logs).toContain(
+        `call notes (signal-group): call ${callId} media keys (gateway, end): opaque call messages received 7, forwarded 3 from 2 member(s), rejected 4 (not a member 1, bad device 1, bad payload 2, tunnel closed 0)`,
+      );
+      expect(t.written.filter((m) => m.type === "callMessage")).toHaveLength(3);
+    });
+
+    it("a message after the tunnel's input closed is counted as tunnel closed, not forwarded", async () => {
+      const t = fakeTunnel();
+      const { source, events, logs } = setupTwoMembers(t);
+      source.onGroupCallUpdate({ groupId: GROUP, starter: { uuid: ALICE } });
+      const callId = offeredId(events);
+      await source.accept(callId);
+      t.proc.stdin?.destroy();
+      source.onOpaqueCallMessage({ senderAci: ALICE, senderDeviceId: 2, opaque: "Ag==" });
+      expect(logs).toContain(
+        "call notes (signal-group): call message dropped: the tunnel's input is closed",
+      );
+      t.stdout.write(`${JSON.stringify({ type: "ended", reason: "leave" })}\n`);
+      await new Promise((r) => setTimeout(r, 10));
+      expect(logs.find((l) => l.includes("media keys (gateway, end)"))).toContain(
+        "received 1, forwarded 0 from 0 member(s), rejected 1 (not a member 0, bad device 0, bad payload 0, tunnel closed 1)",
+      );
+      await source.dispose();
+    });
+
+    it("logs the tunnel's per-device key and first audio, and its stats (error when a device has no key)", async () => {
+      const t = fakeTunnel();
+      const { source, events, logs, errors } = setupTwoMembers(t);
+      source.onGroupCallUpdate({ groupId: GROUP, starter: { uuid: ALICE } });
+      const callId = offeredId(events);
+      await source.accept(callId);
+      source.onOpaqueCallMessage({ senderAci: ALICE, senderDeviceId: 2, opaque: "Ag==" });
+      const line = (v: Record<string, unknown>) => t.stdout.write(`${JSON.stringify(v)}\n`);
+      line({ type: "mediaKey", aci: ALICE, demuxId: 32, afterMs: 1500 });
+      line({ type: "audio", aci: ALICE, demuxId: 32, afterMs: 1700 });
+      line({ type: "mediaKey", aci: null, demuxId: 96, afterMs: 20 });
+      line({
+        type: "stats",
+        at: "checkpoint",
+        callMessages: { received: 1, accepted: 1, rejectedNotMember: 0, badLines: 0 },
+        devices: 2,
+        withKey: 1,
+        withAudio: 1,
+        noKey: [64],
+        noAudio: [],
+      });
+      line({
+        type: "stats",
+        at: "end",
+        callMessages: { received: 1, accepted: 1, rejectedNotMember: 0, badLines: 0 },
+        devices: 2,
+        withKey: 2,
+        withAudio: 1,
+        noKey: [],
+        noAudio: [64],
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(logs).toContainEqual(
+        expect.stringMatching(
+          new RegExp(
+            `^call notes \\(signal-group\\): call ${callId}: media key received for member#[0-9a-f]{8} \\(demux 32, 1500 ms after joining\\)$`,
+          ),
+        ),
+      );
+      expect(logs).toContainEqual(
+        expect.stringMatching(/first decrypted audio for member#[0-9a-f]{8} \(demux 32, 1700 ms/),
+      );
+      expect(logs).toContain(
+        `call notes (signal-group): call ${callId}: media key received for a device with no ACI (demux 96, 20 ms after joining)`,
+      );
+      // A device in the call without a key is an error line (the live failure would show here).
+      expect(errors).toEqual([
+        `call notes (signal-group): call ${callId} media keys (checkpoint): opaque call messages received 1, forwarded 1 from 1 member(s), rejected 0 (not a member 0, bad device 0, bad payload 0, tunnel closed 0); tunnel accepted 1 of 1 (rejected 0 not a member, 0 bad lines); devices 2, with key 1, with audio 1; without key now: 64; key but no audio yet: none`,
+      ]);
+      expect(logs).toContain(
+        `call notes (signal-group): call ${callId} media keys (end): opaque call messages received 1, forwarded 1 from 1 member(s), rejected 0 (not a member 0, bad device 0, bad payload 0, tunnel closed 0); tunnel accepted 1 of 1 (rejected 0 not a member, 0 bad lines); devices 2, with key 2, with audio 1; without key now: none; key but no audio yet: 64`,
+      );
+      await source.dispose();
+    });
+
+    it("never logs an ACI, key bytes or the payload", async () => {
+      const t = fakeTunnel();
+      const { source, events, logs, errors } = setupTwoMembers(t);
+      source.onGroupCallUpdate({ groupId: GROUP, starter: { uuid: ALICE } });
+      const callId = offeredId(events);
+      await source.accept(callId);
+      const secret = "U0VDUkVUS0VZQllURVM=";
+      source.onOpaqueCallMessage({ senderAci: ALICE, senderDeviceId: 2, opaque: secret });
+      source.onOpaqueCallMessage({ senderAci: MALLORY, senderDeviceId: 2, opaque: secret });
+      t.stdout.write(
+        `${JSON.stringify({ type: "mediaKey", aci: ALICE, demuxId: 32, afterMs: 1 })}\n`,
+      );
+      await source.hangup(callId);
+      for (const l of [...logs, ...errors]) {
+        expect(l).not.toContain(secret);
+        expect(l).not.toContain(ALICE);
+        expect(l).not.toContain(BOB);
+        expect(l).not.toContain(MALLORY);
+      }
+    });
   });
 });

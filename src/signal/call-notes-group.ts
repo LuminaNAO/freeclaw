@@ -14,7 +14,9 @@ import type { CallParticipant, CallSource, CallSourceSink } from "../call-notes/
  * - Join: `getGroupCallAuth {groupId}`, then spawn the tunnel and write the join config.
  * - Media keys: opaque call messages from members of the group whose call is running go to
  *   the tunnel's stdin. Others, and any that arrive with no call running, are dropped and never
- *   logged in full.
+ *   logged in full. Every decision is counted per call and logged as counts with reasons (never
+ *   content or keys): at the first forward, with the tunnel's checkpoint and at the end, plus the
+ *   tunnel's per-device "media key received" and "first decrypted audio".
  * - Leave: `{"type":"leave"}` on stdin, then stdin close. A tunnel that does not exit within
  *   the grace period is killed.
  * - The source never sends a Signal message and never starts a call.
@@ -90,7 +92,33 @@ type Running = {
   joined: boolean;
   /** We asked the tunnel to leave (hang-up, maxMinutes, channel stop). */
   leaving: boolean;
+  /** Opaque call message decisions for this call (counts only). */
+  keys: OpaqueCounts;
 };
+
+/** What happened to the opaque call messages (media keys) of one call. Counts only. */
+export type OpaqueCounts = {
+  received: number;
+  forwarded: number;
+  rejected: { notMember: number; badDevice: number; badPayload: number; tunnelClosed: number };
+  /** Senders (ACI tags) whose message reached the tunnel. */
+  senders: Set<string>;
+};
+
+const newCounts = (): OpaqueCounts => ({
+  received: 0,
+  forwarded: 0,
+  rejected: { notMember: 0, badDevice: 0, badPayload: 0, tunnelClosed: 0 },
+  senders: new Set(),
+});
+
+/** One log line for the counts (no ids, no content). */
+export function formatOpaqueCounts(c: OpaqueCounts): string {
+  const r = c.rejected;
+  return `opaque call messages received ${c.received}, forwarded ${c.forwarded} from ${c.senders.size} member(s), rejected ${
+    r.notMember + r.badDevice + r.badPayload + r.tunnelClosed
+  } (not a member ${r.notMember}, bad device ${r.badDevice}, bad payload ${r.badPayload}, tunnel closed ${r.tunnelClosed})`;
+}
 
 /**
  * Tunnel end reasons after which the call is over for us, so later updates of the same era
@@ -158,12 +186,16 @@ export function createSignalGroupCallSource(params: {
   const seenNames = new Map<string, string>();
   const lookedUp = new Set<string>();
 
-  const send = (call: Running, line: Record<string, unknown>) => {
+  const send = (call: Running, line: Record<string, unknown>): boolean => {
     const stdin = call.tunnel?.stdin;
     if (stdin && !stdin.destroyed && stdin.writable) {
       stdin.write(`${JSON.stringify(line)}\n`);
+      return true;
     }
+    return false;
   };
+  /** Opaque messages that arrived with no group call running (counted, logged once per call). */
+  let idleOpaque = 0;
 
   const lookupNames = async (acis: string[]) => {
     const missing = acis.filter((aci) => !lookedUp.has(aci));
@@ -268,6 +300,42 @@ export function createSignalGroupCallSource(params: {
         }
         return;
       }
+      case "mediaKey":
+      case "audio": {
+        const demux = typeof msg.demuxId === "number" ? msg.demuxId : -1;
+        const after = typeof msg.afterMs === "number" ? Math.round(msg.afterMs) : -1;
+        const aci = typeof msg.aci === "string" ? msg.aci.toLowerCase() : "";
+        const who = ACI_RE.test(aci) ? `member#${logTag(aci)}` : "a device with no ACI";
+        params.log(
+          `call notes (signal-group): call ${call.callId}: ${
+            msg.type === "mediaKey" ? "media key received" : "first decrypted audio"
+          } for ${who} (demux ${demux}, ${after} ms after joining)`,
+        );
+        return;
+      }
+      case "stats": {
+        const at = msg.at === "end" ? "end" : "checkpoint";
+        const cm = (msg.callMessages ?? {}) as Record<string, unknown>;
+        const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+        const list = (v: unknown) =>
+          Array.isArray(v) ? v.filter((d) => typeof d === "number").join(",") || "none" : "none";
+        const noKey = Array.isArray(msg.noKey) ? msg.noKey.length : 0;
+        const line = `call notes (signal-group): call ${call.callId} media keys (${at}): ${formatOpaqueCounts(
+          call.keys,
+        )}; tunnel accepted ${num(cm.accepted)} of ${num(cm.received)} (rejected ${num(
+          cm.rejectedNotMember,
+        )} not a member, ${num(cm.badLines)} bad lines); devices ${num(msg.devices)}, with key ${num(
+          msg.withKey,
+        )}, with audio ${num(msg.withAudio)}; without key now: ${list(msg.noKey)}; key but no audio yet: ${list(
+          msg.noAudio,
+        )}`;
+        if (noKey > 0) {
+          params.error(line);
+        } else {
+          params.log(line);
+        }
+        return;
+      }
       case "ended":
         finish(call, typeof msg.reason === "string" ? msg.reason : "ended");
         return;
@@ -298,6 +366,12 @@ export function createSignalGroupCallSource(params: {
           : "the next update for this group is offered again"
       }`,
     );
+    params.log(
+      `call notes (signal-group): call ${call.callId} media keys (gateway, end): ${formatOpaqueCounts(call.keys)}${
+        idleOpaque > 0 ? `; ${idleOpaque} arrived with no group call running` : ""
+      }`,
+    );
+    idleOpaque = 0;
     if (running === call) {
       running = undefined;
     }
@@ -349,7 +423,14 @@ export function createSignalGroupCallSource(params: {
       ended: false,
       joined: false,
       leaving: false,
+      keys: newCounts(),
     };
+    if (idleOpaque > 0) {
+      params.log(
+        `call notes (signal-group): ${idleOpaque} opaque call message(s) arrived with no group call running before this call`,
+      );
+      idleOpaque = 0;
+    }
     running = call;
     let tunnel: GroupTunnelProcess;
     try {
@@ -493,19 +574,42 @@ export function createSignalGroupCallSource(params: {
       const call = running;
       const aci = senderAci.toLowerCase();
       if (!call || call.ended || !call.tunnel) {
-        // No group call running: ignored, never logged in full.
+        // No group call running: ignored, never logged in full (counted, see `finish`/`join`).
+        idleOpaque += 1;
         return;
       }
+      const keys = call.keys;
+      keys.received += 1;
       if (!call.members.has(aci)) {
+        keys.rejected.notMember += 1;
         params.log("call notes (signal-group): call message from a non-member dropped");
         return;
       }
-      if (!Number.isInteger(senderDeviceId) || senderDeviceId < 1 || !BASE64_RE.test(opaque)) {
+      if (!Number.isInteger(senderDeviceId) || senderDeviceId < 1) {
+        keys.rejected.badDevice += 1;
+        params.log("call notes (signal-group): call message without a valid sender device dropped");
+        return;
+      }
+      if (opaque.length === 0 || !BASE64_RE.test(opaque)) {
+        keys.rejected.badPayload += 1;
+        params.log("call notes (signal-group): call message with a malformed payload dropped");
         return;
       }
       const ageMs =
         typeof sentAt === "number" && sentAt > 0 ? Math.max(0, (receivedAt ?? now()) - sentAt) : 0;
-      send(call, { type: "callMessage", senderAci: aci, senderDeviceId, opaque, ageMs });
+      if (!send(call, { type: "callMessage", senderAci: aci, senderDeviceId, opaque, ageMs })) {
+        keys.rejected.tunnelClosed += 1;
+        params.log("call notes (signal-group): call message dropped: the tunnel's input is closed");
+        return;
+      }
+      keys.forwarded += 1;
+      const tag = logTag(aci);
+      if (!keys.senders.has(tag)) {
+        keys.senders.add(tag);
+        params.log(
+          `call notes (signal-group): call ${call.callId}: first call message from member#${tag} forwarded to the tunnel (${keys.senders.size} member(s) so far)`,
+        );
+      }
     },
     noteName: (aci, name) => {
       const id = aci.toLowerCase();
