@@ -23,7 +23,7 @@ import {
   coercePdfAssistantText,
   coercePdfModelConfig,
   parsePageRange,
-  providerSupportsNativePdf,
+  resolveNativePdfApi,
   resolvePdfToolMaxTokens,
 } from "./pdf-tool.helpers.js";
 import {
@@ -208,40 +208,69 @@ async function runPdfPrompt(params: {
         authStorage,
       });
 
-      if (providerSupportsNativePdf(provider)) {
+      const nativeApi = resolveNativePdfApi(model);
+      if (nativeApi) {
         if (params.pageNumbers && params.pageNumbers.length > 0) {
           throw new Error(
             `pages is not supported with native PDF providers (${provider}/${modelId}). Remove pages, or use a non-native model for page filtering.`,
           );
         }
 
-        const pdfs = params.pdfBuffers.map((p) => ({
-          base64: p.base64,
-          filename: p.filename,
-        }));
-
-        if (provider === "anthropic") {
-          const text = await anthropicAnalyzePdf({
+        const pdfs = params.pdfBuffers;
+        const maxTokens = resolvePdfToolMaxTokens(model.maxTokens);
+        let text: string;
+        if (nativeApi === "anthropic") {
+          text = await anthropicAnalyzePdf({
             apiKey,
             modelId,
             prompt: params.prompt,
             pdfs,
-            maxTokens: resolvePdfToolMaxTokens(model.maxTokens),
+            maxTokens,
             baseUrl: model.baseUrl,
           });
-          return { text, provider, model: modelId, native: true };
-        }
-
-        if (provider === "google") {
-          const text = await geminiAnalyzePdf({
+        } else if (nativeApi === "google") {
+          text = await geminiAnalyzePdf({
             apiKey,
             modelId,
             prompt: params.prompt,
             pdfs,
             baseUrl: model.baseUrl,
           });
-          return { text, provider, model: modelId, native: true };
+        } else {
+          // OpenAI chat completions: the PDFs go as `file` parts before the prompt.
+          const fileParts = pdfs.map((pdf) => ({
+            type: "file",
+            file: {
+              filename: pdf.filename,
+              file_data: `data:application/pdf;base64,${pdf.base64}`,
+            },
+          }));
+          const message = await complete(
+            model,
+            {
+              messages: [
+                {
+                  role: "user",
+                  content: [{ type: "text", text: params.prompt }],
+                  timestamp: Date.now(),
+                },
+              ],
+            },
+            {
+              apiKey,
+              maxTokens,
+              onPayload: (payload) => {
+                const user = (payload as { messages: Array<{ content: unknown[] }> }).messages.at(
+                  -1,
+                );
+                user?.content.unshift(...fileParts);
+                return payload;
+              },
+            },
+          );
+          text = coercePdfAssistantText({ message, provider, model: modelId });
         }
+        return { text, provider, model: modelId, native: true };
       }
 
       const extractions = await getExtractions();
@@ -333,7 +362,7 @@ export function createPdfTool(options?: {
   });
 
   const description =
-    "Analyze one or more PDF documents with a model. Supports native PDF analysis for Anthropic and Google models, with text/image extraction fallback for other providers. Use pdf for a single path/URL, or pdfs for multiple (up to 10). Provide a prompt describing what to analyze.";
+    "Analyze one or more PDF documents with a model. Sends the PDF natively to Anthropic Messages, Gemini and image-capable OpenAI chat completions endpoints, with text/image extraction fallback for other models. Use pdf for a single path/URL, or pdfs for multiple (up to 10). Provide a prompt describing what to analyze.";
 
   return {
     label: "PDF",

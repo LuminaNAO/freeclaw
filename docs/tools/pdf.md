@@ -13,8 +13,8 @@ read_when:
 
 Quick behavior:
 
-- Native provider mode for Anthropic and Google model providers.
-- Extraction fallback mode for other providers (extract text first, then page images when needed).
+- Native mode when the model's endpoint takes PDFs: Anthropic Messages, Gemini, and OpenAI chat completions models with image input, whatever the provider id.
+- Extraction fallback mode for other models (extract text first, then page images when needed).
 - Supports single (`pdf`) or multi (`pdfs`) input, max 10 PDFs per call.
 
 ## Availability
@@ -59,8 +59,14 @@ Reference notes:
 
 ### Native provider mode
 
-Native mode is used for provider `anthropic` and `google`.
-The tool sends raw PDF bytes directly to provider APIs.
+Native mode is chosen by the model's `api`, not its provider id:
+
+- `anthropic-messages`: the PDF goes as a `document` block to the model's base URL.
+- `google-generative-ai`: the PDF goes as `inline_data` to Gemini.
+- `openai-completions` with `image` in the model's `input`: the PDF goes as an OpenAI `file` part
+  (`data:application/pdf;base64,...`) in the user message.
+
+If the endpoint refuses the file, its error is the tool's error; there is no fallback to extraction.
 
 Native mode limits:
 
@@ -68,7 +74,7 @@ Native mode limits:
 
 ### Extraction fallback mode
 
-Fallback mode is used for non-native providers.
+Fallback mode is used for every other model (for example a text-only `openai-completions` model).
 
 Flow:
 

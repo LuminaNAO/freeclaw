@@ -9,17 +9,24 @@ import { extractAssistantText } from "../pi-embedded-utils.js";
 export type PdfModelConfig = { primary?: string; fallbacks?: string[] };
 
 /**
- * Providers known to support native PDF document input.
- * When the model's provider is in this set, the tool sends raw PDF bytes
- * via provider-specific API calls instead of extracting text/images first.
+ * Native PDF input is decided by the model's wire protocol, not its provider id:
+ * Anthropic Messages takes a `document` block, OpenAI chat completions with image input a `file` part,
+ * Gemini `inline_data`. Anything else uses local extraction.
  */
-export const NATIVE_PDF_PROVIDERS = new Set(["anthropic", "google"]);
-
-/**
- * Check whether a provider supports native PDF document input.
- */
-export function providerSupportsNativePdf(provider: string): boolean {
-  return NATIVE_PDF_PROVIDERS.has(provider.toLowerCase().trim());
+export function resolveNativePdfApi(model: {
+  api: string;
+  input?: string[];
+}): "anthropic" | "openai" | "google" | null {
+  switch (model.api) {
+    case "anthropic-messages":
+      return "anthropic";
+    case "google-generative-ai":
+      return "google";
+    case "openai-completions":
+      return model.input?.includes("image") ? "openai" : null;
+    default:
+      return null;
+  }
 }
 
 /**

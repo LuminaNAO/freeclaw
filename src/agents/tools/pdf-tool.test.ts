@@ -7,7 +7,6 @@ import {
   coercePdfAssistantText,
   coercePdfModelConfig,
   parsePageRange,
-  providerSupportsNativePdf,
   resolvePdfToolMaxTokens,
 } from "./pdf-tool.helpers.js";
 import { createPdfTool, resolvePdfModelConfigForTool } from "./pdf-tool.js";
@@ -127,6 +126,8 @@ async function stubPdfToolInfra(
   agentDir: string,
   params?: {
     provider?: string;
+    api?: string;
+    baseUrl?: string;
     input?: string[];
     modelFound?: boolean;
   },
@@ -141,9 +142,12 @@ async function stubPdfToolInfra(
   const find =
     params?.modelFound === false
       ? () => null
-      : () =>
+      : (_provider: string, modelId: string) =>
           ({
+            id: modelId,
             provider: params?.provider ?? "anthropic",
+            api: params?.api,
+            baseUrl: params?.baseUrl,
             maxTokens: 8192,
             input: params?.input ?? ["text", "document"],
           }) as never;
@@ -205,33 +209,6 @@ describe("parsePageRange", () => {
 
   it("handles empty parts gracefully", () => {
     expect(parsePageRange("1,,3", 20)).toEqual([1, 3]);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// providerSupportsNativePdf tests
-// ---------------------------------------------------------------------------
-
-describe("providerSupportsNativePdf", () => {
-  it("returns true for anthropic", () => {
-    expect(providerSupportsNativePdf("anthropic")).toBe(true);
-  });
-
-  it("returns true for google", () => {
-    expect(providerSupportsNativePdf("google")).toBe(true);
-  });
-
-  it("returns false for openai", () => {
-    expect(providerSupportsNativePdf("openai")).toBe(false);
-  });
-
-  it("returns false for minimax", () => {
-    expect(providerSupportsNativePdf("minimax")).toBe(false);
-  });
-
-  it("is case-insensitive", () => {
-    expect(providerSupportsNativePdf("Anthropic")).toBe(true);
-    expect(providerSupportsNativePdf("GOOGLE")).toBe(true);
   });
 });
 
@@ -434,7 +411,11 @@ describe("createPdfTool", () => {
 
   it("uses native PDF path without eager extraction", async () => {
     await withTempAgentDir(async (agentDir) => {
-      await stubPdfToolInfra(agentDir, { provider: "anthropic", input: ["text", "document"] });
+      await stubPdfToolInfra(agentDir, {
+        provider: "anthropic",
+        api: "anthropic-messages",
+        input: ["text", "document"],
+      });
 
       const nativeProviders = await import("./pdf-native-providers.js");
       vi.spyOn(nativeProviders, "anthropicAnalyzePdf").mockResolvedValue("native summary");
@@ -460,7 +441,11 @@ describe("createPdfTool", () => {
 
   it("rejects pages parameter for native PDF providers", async () => {
     await withTempAgentDir(async (agentDir) => {
-      await stubPdfToolInfra(agentDir, { provider: "anthropic", input: ["text", "document"] });
+      await stubPdfToolInfra(agentDir, {
+        provider: "anthropic",
+        api: "anthropic-messages",
+        input: ["text", "document"],
+      });
       const cfg = withPdfModel(ANTHROPIC_PDF_MODEL);
       const tool = requirePdfTool(createPdfTool({ config: cfg, agentDir }));
 
@@ -476,7 +461,11 @@ describe("createPdfTool", () => {
 
   it("uses extraction fallback for non-native models", async () => {
     await withTempAgentDir(async (agentDir) => {
-      await stubPdfToolInfra(agentDir, { provider: "openai", input: ["text"] });
+      await stubPdfToolInfra(agentDir, {
+        provider: "openai",
+        api: "openai-completions",
+        input: ["text"],
+      });
 
       const extractModule = await import("../../media/pdf-extract.js");
       const extractSpy = vi.spyOn(extractModule, "extractPdfContent").mockResolvedValue({
@@ -505,6 +494,102 @@ describe("createPdfTool", () => {
         content: [{ type: "text", text: "fallback summary" }],
         details: { native: false, model: OPENAI_PDF_MODEL },
       });
+    });
+  });
+
+  describe("native PDF by the model's api, not its provider id (fake endpoint)", () => {
+    const PROXY_MODEL = "proxy/opus-pdf";
+    const pdfBase64 = FAKE_PDF_MEDIA.buffer.toString("base64");
+
+    async function runWithFakeEndpoint(
+      model: { api: string; input: string[]; baseUrl: string },
+      response: Response,
+    ) {
+      return await withTempAgentDir(async (agentDir) => {
+        await stubPdfToolInfra(agentDir, {
+          provider: "proxy",
+          ...model,
+        });
+        const piAi = await import("@mariozechner/pi-ai");
+        const actual =
+          await vi.importActual<typeof import("@mariozechner/pi-ai")>("@mariozechner/pi-ai");
+        vi.mocked(piAi.complete).mockImplementation(actual.complete);
+        const extractModule = await import("../../media/pdf-extract.js");
+        const extractSpy = vi.spyOn(extractModule, "extractPdfContent");
+        const fetchMock = vi.fn(async (..._args: unknown[]) => response);
+        global.fetch = Object.assign(fetchMock, { preconnect: vi.fn() }) as typeof global.fetch;
+        const tool = requirePdfTool(createPdfTool({ config: withPdfModel(PROXY_MODEL), agentDir }));
+        const run = await tool.execute("t1", { prompt: "summarize", pdf: "/tmp/doc.pdf" }).then(
+          (result) => ({ result, error: undefined }),
+          (error: unknown) => ({ result: undefined, error }),
+        );
+        return { ...run, fetchMock, extractSpy };
+      });
+    }
+
+    const requestBody = (fetchMock: ReturnType<typeof vi.fn>) => {
+      const init = fetchMock.mock.calls[0][1] as { body: string };
+      return JSON.parse(init.body);
+    };
+
+    it("openai-completions with image input sends a file part and no extracted text", async () => {
+      const sse = new Response(
+        'data: {"choices":[{"index":0,"delta":{"content":"read natively"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { headers: { "content-type": "text/event-stream" } },
+      );
+      const { result, fetchMock, extractSpy } = await runWithFakeEndpoint(
+        { api: "openai-completions", input: ["text", "image"], baseUrl: "http://fake.endpoint/v1" },
+        sse,
+      );
+      expect(result).toMatchObject({
+        content: [{ type: "text", text: "read natively" }],
+        details: { native: true, model: PROXY_MODEL },
+      });
+      expect(String(fetchMock.mock.calls[0][0])).toBe("http://fake.endpoint/v1/chat/completions");
+      const user = requestBody(fetchMock).messages.at(-1);
+      expect(user.content).toEqual([
+        {
+          type: "file",
+          file: { filename: "doc.pdf", file_data: `data:application/pdf;base64,${pdfBase64}` },
+        },
+        { type: "text", text: "summarize" },
+      ]);
+      expect(extractSpy).not.toHaveBeenCalled();
+    });
+
+    it("anthropic-messages with a custom provider id sends a document block", async () => {
+      const { result, fetchMock, extractSpy } = await runWithFakeEndpoint(
+        { api: "anthropic-messages", input: ["text", "image"], baseUrl: "http://fake.endpoint" },
+        Response.json({ content: [{ type: "text", text: "document read" }] }),
+      );
+      expect(result).toMatchObject({
+        content: [{ type: "text", text: "document read" }],
+        details: { native: true, model: PROXY_MODEL },
+      });
+      expect(String(fetchMock.mock.calls[0][0])).toBe("http://fake.endpoint/v1/messages");
+      const body = requestBody(fetchMock);
+      expect(body.model).toBe("opus-pdf");
+      expect(body.messages[0].content[0]).toEqual({
+        type: "document",
+        source: { type: "base64", media_type: "application/pdf", data: pdfBase64 },
+      });
+      expect(extractSpy).not.toHaveBeenCalled();
+    });
+
+    it("an endpoint 400 is the tool error, with no fallback to extraction", async () => {
+      const { error, fetchMock, extractSpy } = await runWithFakeEndpoint(
+        { api: "openai-completions", input: ["text", "image"], baseUrl: "http://fake.endpoint/v1" },
+        Response.json(
+          { error: { message: "file parts are not supported", type: "invalid_request_error" } },
+          { status: 400 },
+        ),
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(
+        /PDF model failed \(proxy\/opus-pdf\): 400 .*file parts are not supported/,
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(extractSpy).not.toHaveBeenCalled();
     });
   });
 
