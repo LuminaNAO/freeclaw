@@ -98,7 +98,6 @@ async function startProvider(api: Api) {
 let runEmbeddedPiAgent: typeof import("./pi-embedded-runner/run.js").runEmbeddedPiAgent;
 let runWithModelFallback: typeof import("./model-fallback.js").runWithModelFallback;
 let resetProviderQuotaWindowsForTest: typeof import("./provider-quota-window.js").resetProviderQuotaWindowsForTest;
-let PLAIN_UNAVAILABLE_TEXT: string;
 let NO_AGENT_TIMEOUT_MS: number;
 let ws: EmbeddedPiRunnerTestWorkspace | undefined;
 const providers: Partial<Record<Api, Awaited<ReturnType<typeof startProvider>>>> = {};
@@ -109,7 +108,6 @@ beforeAll(async () => {
   ({ runEmbeddedPiAgent } = await import("./pi-embedded-runner/run.js"));
   ({ runWithModelFallback } = await import("./model-fallback.js"));
   ({ resetProviderQuotaWindowsForTest } = await import("./provider-quota-window.js"));
-  ({ PLAIN_UNAVAILABLE_TEXT } = await import("./plain-failure.js"));
   ({ NO_AGENT_TIMEOUT_MS } = await import("./timeout.js"));
   ws = await createEmbeddedPiRunnerTestWorkspace("openclaw-retry-after-");
   providers["openai-completions"] = await startProvider("openai-completions");
@@ -218,7 +216,7 @@ const errorText = (r: Awaited<ReturnType<typeof turn>>) =>
 
 describe.each(["openai-completions", "anthropic-messages"] as const)("retry-after (%s)", (api) => {
   it(
-    "503 + retry-after 86400: the turn ends within the cap with the plain error, the lock is released and the next turn runs",
+    "503 + retry-after 86400: the turn ends within the cap with the provider error, the lock is released and the next turn runs",
     { timeout: 60_000 },
     async () => {
       const p = providers[api]!;
@@ -228,8 +226,7 @@ describe.each(["openai-completions", "anthropic-messages"] as const)("retry-afte
       const r = await turn(api, s, config(api));
       const took = Date.now() - t0;
       expect(took).toBeLessThan(15_000);
-      expect(errorText(r)).toBe(PLAIN_UNAVAILABLE_TEXT);
-      expect(r.meta.failure).toMatchObject({ provider: "upstream", status: 503 });
+      expect(errorText(r)).toContain("no subscription available, retry after 86400s");
       expect(p.hits.map((h) => h.status)).toEqual([503]); // no SDK retry, no session auto-retry
       expect(fs.existsSync(`${s.sessionFile}.lock`)).toBe(false);
       // the session (lane + lock) is free: a second turn runs at once
@@ -261,16 +258,19 @@ describe.each(["openai-completions", "anthropic-messages"] as const)("retry-afte
     },
   );
 
-  it("429 + retry-after 86400: the same — plain error, no wait", { timeout: 60_000 }, async () => {
-    const p = providers[api]!;
-    p.set([{ status: 429, retryAfter: "86400" }]);
-    const t0 = Date.now();
-    const r = await turn(api, nextSession(), config(api));
-    expect(Date.now() - t0).toBeLessThan(15_000);
-    expect(errorText(r)).toBe(PLAIN_UNAVAILABLE_TEXT);
-    expect(r.meta.failure).toMatchObject({ reason: "rate_limit", status: 429 });
-    expect(p.hits.map((h) => h.status)).toEqual([429]);
-  });
+  it(
+    "429 + retry-after 86400: the same — provider error, no wait",
+    { timeout: 60_000 },
+    async () => {
+      const p = providers[api]!;
+      p.set([{ status: 429, retryAfter: "86400" }]);
+      const t0 = Date.now();
+      const r = await turn(api, nextSession(), config(api));
+      expect(Date.now() - t0).toBeLessThan(15_000);
+      expect(errorText(r)).toContain("no subscription available, retry after 86400s");
+      expect(p.hits.map((h) => h.status)).toEqual([429]);
+    },
+  );
 
   it("429 + retry-after 2: one retry, then success", { timeout: 60_000 }, async () => {
     const p = providers[api]!;
@@ -316,7 +316,7 @@ describe.each(["openai-completions", "anthropic-messages"] as const)("retry-afte
         { status: 503, retryAfter: "2" },
       ]);
       const r = await turn(api, nextSession(), config(api, { maxWait: 30, maxTotal: 3 }));
-      expect(errorText(r)).toBe(PLAIN_UNAVAILABLE_TEXT);
+      expect(errorText(r)).toContain("no subscription available, retry after 2s");
       expect(p.hits.map((h) => h.status)).toEqual([503, 503]);
     },
   );
@@ -337,7 +337,7 @@ describe("give-up log line", () => {
     expect(res.headers.get("x-should-retry")).toBe("false");
     expect(res.status).toBe(503);
     expect(logged).toEqual([
-      "upstream 503 86400 not waiting; the turn ends with the plain unavailable error",
+      "upstream 503 86400 not waiting; the turn ends with the provider error",
     ]);
     expect(budget.attemptGiveUps).toHaveLength(1);
   });

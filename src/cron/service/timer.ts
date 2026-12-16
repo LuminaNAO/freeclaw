@@ -1,5 +1,4 @@
 import { resolveFailoverReasonFromError } from "../../agents/failover-error.js";
-import { plainFailureLineFor } from "../../agents/plain-failure.js";
 import type { CronConfig, CronRetryOn } from "../../config/types.cron.js";
 import type { HeartbeatRunResult } from "../../infra/heartbeat-wake.js";
 import { DEFAULT_AGENT_ID } from "../../routing/session-key.js";
@@ -258,15 +257,9 @@ function emitFailureAlert(
 ) {
   const safeJobName = params.job.name || params.job.id;
   const truncatedError = (params.error?.trim() || "unknown error").slice(0, 200);
-  // gateway-plain-errors §1: a chat channel gets a plain line, never the raw error (logged when the
-  // run failed); a webhook is not a chat and keeps the detail.
-  const lastError =
-    params.mode === "webhook"
-      ? truncatedError
-      : plainFailureLineFor(params.error?.trim() || "unknown error");
   const text = [
     `Cron job "${safeJobName}" failed ${params.consecutiveErrors} times`,
-    `Last error: ${lastError}`,
+    `Last error: ${truncatedError}`,
   ].join("\n");
 
   if (state.deps.sendCronFailureAlert) {

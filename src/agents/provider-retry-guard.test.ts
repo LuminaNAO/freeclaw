@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { validateConfigObject } from "../config/config.js";
 import { FIELD_HELP } from "../config/schema.help.js";
 import { FIELD_LABELS } from "../config/schema.labels.js";
-import { PLAIN_UNAVAILABLE_TEXT, toPlainFailureText } from "./plain-failure.js";
 import {
   beginProviderRetryAttempt,
   createProviderRetryBudget,
@@ -70,7 +69,7 @@ describe("provider retry guard", () => {
       status: 503,
       retryAfterSeconds: 2,
     });
-    expect(budget.attemptGiveUps[0]?.action).toMatch(/plain unavailable error/);
+    expect(budget.attemptGiveUps[0]?.action).toMatch(/provider error/);
   });
 
   it("success, non-retried statuses and answers without retry-after are untouched", () => {
@@ -121,13 +120,6 @@ describe("provider retry guard", () => {
       ensureProviderRetryFetchGuard();
       expect(globalThis.fetch).toBe(first);
     });
-  });
-});
-
-describe("the plain unavailable line", () => {
-  it("passes through as is (one plain sentence, no second log entry)", () => {
-    expect(toPlainFailureText(PLAIN_UNAVAILABLE_TEXT)).toBe(PLAIN_UNAVAILABLE_TEXT);
-    expect(PLAIN_UNAVAILABLE_TEXT).toBe("The model is unavailable right now, try again later.");
   });
 });
 

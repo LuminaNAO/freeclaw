@@ -227,10 +227,10 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     mockState.dispatchError = undefined;
   });
 
-  it("a failed chat.send gives the plain line, also on the cached idempotent retry (gateway-plain-errors §1)", async () => {
-    const { plainFailureLog, PLAIN_FAILURE_TEXT } = await import("../../agents/plain-failure.js");
+  it("a failed chat.send gives the real error, also on the cached idempotent retry (gateway-plain-errors §1)", async () => {
+    const { runFailureLog } = await import("../../agents/plain-failure.js");
     const logged: string[] = [];
-    const logSpy = vi.spyOn(plainFailureLog, "error").mockImplementation((message: string) => {
+    const logSpy = vi.spyOn(runFailureLog, "error").mockImplementation((message: string) => {
       logged.push(message);
     });
     createTranscriptFixture("openclaw-chat-send-plain-failure-");
@@ -245,10 +245,10 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       idempotencyKey: "idem-plain-failure",
     });
     expect(first).toEqual(
-      expect.objectContaining({ state: "error", errorMessage: PLAIN_FAILURE_TEXT }),
+      expect.objectContaining({ state: "error", errorMessage: `Error: ${raw}` }),
     );
 
-    // Same idempotency key: the cached response must carry the plain line, never the raw error.
+    // Same idempotency key: the cached response carries the same real error.
     const retry = vi.fn();
     await runNonStreamingChatSend({
       context,
@@ -262,9 +262,8 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       { message?: string },
     ];
     expect(ok).toBe(false);
-    expect(payload.summary).toBe(PLAIN_FAILURE_TEXT);
-    expect(error.message).toBe(PLAIN_FAILURE_TEXT);
-    expect(JSON.stringify(retry.mock.calls[0]?.slice(0, 3))).not.toMatch(/ENOENT|\/home\//);
+    expect(payload.summary).toBe(`Error: ${raw}`);
+    expect(error.message).toBe(`Error: ${raw}`);
     expect(
       logged.some((line) => line.includes(raw) && line.includes("runId=idem-plain-failure")),
     ).toBe(true);

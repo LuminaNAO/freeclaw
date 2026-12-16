@@ -44,11 +44,6 @@ export type EmbeddedPiRunMeta = {
       | "retry_limit";
     message: string;
   };
-  /**
-   * Structured cause when the run ended on a provider error (gateway-plain-errors §1): the
-   * classified failover reason, the provider and model ids, and the matching HTTP status.
-   */
-  failure?: { reason: string; provider?: string; model?: string; status?: number };
   /** Stop reason for the agent run (e.g., "completed", "tool_calls"). */
   stopReason?: string;
   /** Pending tool calls when stopReason is "tool_calls". */

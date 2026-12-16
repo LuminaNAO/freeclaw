@@ -60,7 +60,6 @@ import {
   pickFallbackThinkingLevel,
   type FailoverReason,
 } from "../pi-embedded-helpers.js";
-import { PLAIN_UNAVAILABLE_TEXT as PROVIDER_UNAVAILABLE_TEXT } from "../plain-failure.js";
 import { markProviderQuotaExhausted, shouldOpenQuotaWindow } from "../provider-quota-window.js";
 import {
   createProviderRetryBudget,
@@ -1580,7 +1579,7 @@ export async function runEmbeddedPiAgent(
           }
 
           // A long retry-after (over the cap) = unavailable now: the configured fallbacks, else
-          // one plain line; never a profile rotation or a wait on the same upstream.
+          // the provider's error; never a profile rotation or a wait on the same upstream.
           if (
             retryGiveUp &&
             !aborted &&
@@ -1588,9 +1587,10 @@ export async function runEmbeddedPiAgent(
             lastAssistant?.stopReason === "error"
           ) {
             const reason: FailoverReason = retryGiveUp.status === 429 ? "rate_limit" : "overloaded";
+            const providerErrorText = assistantErrorText || "LLM request failed.";
             if (fallbackConfigured) {
               logAssistantFailoverDecision("fallback_model", { status: retryGiveUp.status });
-              throw new FailoverError(PROVIDER_UNAVAILABLE_TEXT, {
+              throw new FailoverError(providerErrorText, {
                 reason,
                 provider: activeErrorContext.provider,
                 model: activeErrorContext.model,
@@ -1600,7 +1600,7 @@ export async function runEmbeddedPiAgent(
             }
             logAssistantFailoverDecision("surface_error");
             return {
-              payloads: [{ text: PROVIDER_UNAVAILABLE_TEXT, isError: true }],
+              payloads: [{ text: providerErrorText, isError: true }],
               meta: {
                 durationMs: Date.now() - started,
                 agentMeta: buildErrorAgentMeta({
@@ -1614,12 +1614,6 @@ export async function runEmbeddedPiAgent(
                 }),
                 aborted: false,
                 systemPromptReport: attempt.systemPromptReport,
-                failure: {
-                  reason,
-                  provider: activeErrorContext.provider,
-                  model: activeErrorContext.model,
-                  status: retryGiveUp.status,
-                },
               },
               didSendViaMessagingTool: attempt.didSendViaMessagingTool,
               didSendDeterministicApprovalPrompt: attempt.didSendDeterministicApprovalPrompt,
@@ -1995,16 +1989,6 @@ export async function runEmbeddedPiAgent(
               agentMeta,
               aborted,
               systemPromptReport: attempt.systemPromptReport,
-              // gateway-plain-errors §1: the structured cause of a provider error, for the plain line.
-              failure:
-                lastAssistant?.stopReason === "error" && assistantFailoverReason
-                  ? {
-                      reason: assistantFailoverReason,
-                      provider: activeErrorContext.provider,
-                      model: activeErrorContext.model,
-                      status: resolveFailoverStatus(assistantFailoverReason),
-                    }
-                  : undefined,
               // Handle client tool calls (OpenResponses hosted tools)
               // Propagate the LLM stop reason so callers (lifecycle events)
               // can distinguish end_turn from max_tokens.

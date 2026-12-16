@@ -155,7 +155,8 @@ export const AgentDefaultsSchema = z
       .optional(),
     reasoningDefault: z.union([z.literal("on"), z.literal("off"), z.literal("stream")]).optional(),
     silentReply: z.union([z.literal("tool"), z.literal("token")]).optional(),
-    plainErrors: z.boolean().optional(),
+    /** @deprecated Removed (16 Dec 2026, gateway-plain-errors §1): accepted and ignored. */
+    plainErrors: z.unknown().optional().meta({ deprecated: true }),
     verboseDefault: z.union([z.literal("off"), z.literal("on"), z.literal("full")]).optional(),
     elevatedDefault: z
       .union([z.literal("off"), z.literal("on"), z.literal("ask"), z.literal("full")])

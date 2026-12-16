@@ -732,7 +732,8 @@ export const AgentEntrySchema = z
     humanDelay: HumanDelaySchema.optional(),
     reasoningDefault: z.union([z.literal("on"), z.literal("off"), z.literal("stream")]).optional(),
     silentReply: z.union([z.literal("tool"), z.literal("token")]).optional(),
-    plainErrors: z.boolean().optional(),
+    /** @deprecated Removed (16 Dec 2026, gateway-plain-errors §1): accepted and ignored. */
+    plainErrors: z.unknown().optional().meta({ deprecated: true }),
     heartbeat: HeartbeatSchema,
     identity: IdentitySchema,
     groupChat: GroupChatSchema,

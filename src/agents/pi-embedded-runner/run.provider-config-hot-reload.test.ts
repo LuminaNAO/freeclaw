@@ -241,9 +241,6 @@ describe("runEmbeddedPiAgent after a models.providers hot reload", () => {
     });
     // Nothing was sent to the removed provider's old endpoint.
     expect(captured.turns).toHaveLength(1);
-    // The chat gets the plain line, never the raw error.
-    const { toPlainFailureText, PLAIN_FAILURE_TEXT } = await import("../plain-failure.js");
-    expect(toPlainFailureText(failure)).toBe(PLAIN_FAILURE_TEXT);
   });
 
   it("keeps the stored auth profile key when config does not set an apiKey", async () => {

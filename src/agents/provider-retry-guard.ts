@@ -11,7 +11,7 @@
  *   (default 120 s);
  * - above either cap the response is handed to the SDK with `x-should-retry: false` (both SDKs obey
  *   it), so the request fails at once with the provider's own error; the run then counts it as
- *   "unavailable now": no retry of the turn, the configured model fallbacks, else one plain line;
+ *   "unavailable now": no retry of the turn, the configured model fallbacks, else that error;
  * - one log line per give-up: provider, status, retry-after seconds, what was done.
  *
  * Scope: only requests to the current model's origin, only inside a run's budget (AsyncLocalStorage),
@@ -162,7 +162,7 @@ type GuardedFetch = typeof fetch & { [GUARDED]?: true };
 function giveUpAction(budget: ProviderRetryBudget): string {
   return budget.fallbackConfigured
     ? "not waiting; the turn moves to the configured model fallbacks"
-    : "not waiting; the turn ends with the plain unavailable error";
+    : "not waiting; the turn ends with the provider error";
 }
 
 /**

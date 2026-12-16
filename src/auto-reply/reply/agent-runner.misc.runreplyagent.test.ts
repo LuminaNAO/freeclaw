@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PLAIN_FAILURE_TEXT } from "../../agents/plain-failure.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { loadSessionStore, saveSessionStore } from "../../config/sessions.js";
 import { peekSystemEvents, resetSystemEventsForTest } from "../../infra/system-events.js";
@@ -175,8 +174,10 @@ describe("runReplyAgent onAgentRunStart", () => {
     });
 
     expect(onAgentRunStart).not.toHaveBeenCalled();
-    // gateway-plain-errors §1: one plain line on the channel; the full error is only logged.
-    expect(result).toMatchObject({ text: PLAIN_FAILURE_TEXT, isError: true });
+    expect(result).toMatchObject({
+      text: 'No API key found for provider "anthropic".',
+      isError: true,
+    });
   });
 
   it("emits start callback when the embedded runner reports activity", async () => {
@@ -1598,8 +1599,8 @@ describe("runReplyAgent billing error classification", () => {
   // Regression guard for the runner-level catch block in runAgentTurnWithFallback.
   // Billing errors from providers like OpenRouter can contain token/size wording that
   // matches context overflow heuristics. This test verifies the final user-visible
-  // message is the billing-specific one, not the "Context overflow" fallback.
-  it("returns billing message for mixed-signal error (billing text + overflow patterns)", async () => {
+  // message is the real billing error (gateway-plain-errors §1), not the "Context overflow" fallback.
+  it("returns the real error for mixed-signal error (billing text + overflow patterns)", async () => {
     runEmbeddedPiAgentMock.mockRejectedValueOnce(
       new Error("402 Payment Required: request token limit exceeded for this billing plan"),
     );
@@ -1657,10 +1658,10 @@ describe("runReplyAgent billing error classification", () => {
       typingMode: "instant",
     });
 
-    // gateway-plain-errors §1: a failed run is one plain line (billing details are logged only),
-    // and never the context-overflow notice.
     const payload = Array.isArray(result) ? result[0] : result;
-    expect(payload?.text).toBe(PLAIN_FAILURE_TEXT);
+    expect(payload?.text).toBe(
+      "402 Payment Required: request token limit exceeded for this billing plan",
+    );
     expect(payload?.text).not.toContain("Context overflow");
   });
 });

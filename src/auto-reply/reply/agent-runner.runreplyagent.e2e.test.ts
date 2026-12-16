@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { PLAIN_FAILURE_TEXT } from "../../agents/plain-failure.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import * as sessions from "../../config/sessions.js";
 import type { TypingMode } from "../../config/types.js";
@@ -1209,8 +1208,9 @@ describe("runReplyAgent typing (heartbeat)", () => {
 
       expect(state.runEmbeddedPiAgentMock).toHaveBeenCalledTimes(1);
       const payload = Array.isArray(res) ? res[0] : res;
-      // gateway-plain-errors §1: one plain line; the reset and its reason are logged.
-      expect(payload).toMatchObject({ text: PLAIN_FAILURE_TEXT });
+      // gateway-plain-errors §1: the real error, with the reset.
+      expect(payload?.text).toContain("session reset");
+      expect(payload?.text).toContain("prompt is too long");
       expect(sessionStore.main.sessionId).not.toBe(sessionId);
       expect(sessionStore.main.fallbackNoticeSelectedModel).toBeUndefined();
       expect(sessionStore.main.fallbackNoticeActiveModel).toBeUndefined();
@@ -1258,7 +1258,8 @@ describe("runReplyAgent typing (heartbeat)", () => {
 
       expect(state.runEmbeddedPiAgentMock).toHaveBeenCalledTimes(1);
       const payload = Array.isArray(res) ? res[0] : res;
-      expect(payload).toMatchObject({ text: PLAIN_FAILURE_TEXT });
+      expect(payload?.text).toContain("session reset");
+      expect(payload?.text).toContain("prompt is too long");
       expect(sessionStore.main.sessionId).not.toBe(sessionId);
 
       const persisted = JSON.parse(await fs.readFile(storePath, "utf-8"));
@@ -1354,7 +1355,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
     const { run } = createMinimalRun();
     const res = await run();
     const payload = Array.isArray(res) ? res[0] : res;
-    expect(payload).toMatchObject({ text: PLAIN_FAILURE_TEXT });
+    expect(payload?.text).toContain("prompt is too long");
   });
 
   it("surfaces overflow fallback when embedded payload text is whitespace-only", async () => {
@@ -1372,7 +1373,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
     const { run } = createMinimalRun();
     const res = await run();
     const payload = Array.isArray(res) ? res[0] : res;
-    expect(payload).toMatchObject({ text: PLAIN_FAILURE_TEXT });
+    expect(payload?.text).toContain("prompt is too long");
   });
 
   it("resets the session after role ordering payloads", async () => {
@@ -1408,7 +1409,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
       const res = await run();
 
       const payload = Array.isArray(res) ? res[0] : res;
-      expect(payload).toMatchObject({ text: PLAIN_FAILURE_TEXT });
+      expect(payload?.text).toContain("roles must alternate");
       expect(sessionStore.main.sessionId).not.toBe(sessionId);
       await expect(fs.access(transcriptPath)).rejects.toBeDefined();
 
@@ -1441,7 +1442,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
       const res = await run();
 
       expect(res).toMatchObject({
-        text: PLAIN_FAILURE_TEXT,
+        text: expect.stringContaining("function call turn comes immediately after"),
       });
       expect(sessionStore.main).toBeUndefined();
       await expect(fs.access(transcriptPath)).rejects.toThrow();
@@ -1477,9 +1478,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
       });
       const res = await run();
 
-      expect(res).toMatchObject({
-        text: PLAIN_FAILURE_TEXT,
-      });
+      expect(res).toMatchObject({ text: "INVALID_ARGUMENT: some other failure" });
       expect(sessionStore.main).toBeDefined();
       await expect(fs.access(transcriptPath)).resolves.toBeUndefined();
 
@@ -1516,7 +1515,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
         const res = await run();
 
         expect(res).toMatchObject({
-          text: PLAIN_FAILURE_TEXT,
+          text: expect.stringContaining("function call turn comes immediately after"),
         });
         expect(sessionStore.main).toBeUndefined();
         await expect(fs.access(transcriptPath)).rejects.toThrow();
@@ -1526,7 +1525,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
     });
   });
 
-  it("returns the plain failure line for role ordering errors thrown as exceptions", async () => {
+  it("returns the real error for role ordering errors thrown as exceptions", async () => {
     state.runEmbeddedPiAgentMock.mockImplementationOnce(async () => {
       throw new Error("400 Incorrect role information");
     });
@@ -1534,10 +1533,10 @@ describe("runReplyAgent typing (heartbeat)", () => {
     const { run } = createMinimalRun({});
     const res = await run();
 
-    expect(res).toMatchObject({ text: PLAIN_FAILURE_TEXT });
+    expect(res).toMatchObject({ text: "400 Incorrect role information" });
   });
 
-  it("turns Bun socket errors into the plain failure line", async () => {
+  it("posts Bun socket errors as the real error", async () => {
     state.runEmbeddedPiAgentMock.mockImplementationOnce(async () => ({
       payloads: [
         {
@@ -1552,7 +1551,7 @@ describe("runReplyAgent typing (heartbeat)", () => {
     const res = await run();
     const payloads = Array.isArray(res) ? res : res ? [res] : [];
     expect(payloads.length).toBe(1);
-    expect(payloads[0]?.text).toBe(PLAIN_FAILURE_TEXT);
+    expect(payloads[0]?.text).toContain("socket connection was closed unexpectedly");
   });
 });
 

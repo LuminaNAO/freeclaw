@@ -132,11 +132,6 @@ export type AgentDefaultsConfig = {
    * "token" keeps the old NO_REPLY text token and offers no tool.
    */
   silentReply?: "tool" | "token";
-  /**
-   * gateway-plain-errors §1: true (default) sends the generic plain line for every failed run;
-   * false sends the cause as one short fixed sentence (refusal, model not allowed, credentials).
-   */
-  plainErrors?: boolean;
   /** Default verbose level when no /verbose directive is present. */
   verboseDefault?: "off" | "on" | "full";
   /** Default elevated level when no /elevated directive is present. */

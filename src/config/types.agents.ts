@@ -45,8 +45,6 @@ export type AgentConfig = {
   reasoningDefault?: AgentDefaultsConfig["reasoningDefault"];
   /** Per-agent silent-reply mode (overrides agents.defaults.silentReply). */
   silentReply?: AgentDefaultsConfig["silentReply"];
-  /** Per-agent failed-run wording (overrides agents.defaults.plainErrors). */
-  plainErrors?: AgentDefaultsConfig["plainErrors"];
   /** Optional per-agent heartbeat overrides. */
   heartbeat?: AgentDefaultsConfig["heartbeat"];
   identity?: IdentityConfig;

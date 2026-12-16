@@ -1,7 +1,4 @@
-import {
-  hasSessionControlCommandWithRuntime,
-  toPlainFailureText,
-} from "openclaw/plugin-sdk/msteams";
+import { hasSessionControlCommandWithRuntime } from "openclaw/plugin-sdk/msteams";
 import {
   DEFAULT_ACCOUNT_ID,
   buildPendingHistoryContextFromMap,
@@ -623,11 +620,13 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     } catch (err) {
       log.error("dispatch failed", { error: String(err) });
       runtime.error?.(`msteams dispatch failed: ${String(err)}`);
-      await sendMSTeamsDispatchFailure({
-        error: err,
-        sessionKey: route.sessionKey,
-        send: (text) => context.sendActivity(text),
-      });
+      try {
+        await context.sendActivity(
+          `⚠️ Agent failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      } catch {
+        // Best effort.
+      }
     }
   };
 
@@ -712,24 +711,4 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       implicitMention,
     });
   };
-}
-
-/**
- * gateway-plain-errors §1: a failed dispatch reaches the Teams chat as one plain line; the full
- * error goes to the gateway log (with the session key), never to the chat.
- */
-export async function sendMSTeamsDispatchFailure(params: {
-  error: unknown;
-  sessionKey?: string;
-  send: (text: string) => Promise<unknown>;
-}): Promise<void> {
-  const text = toPlainFailureText(params.error, {
-    sessionKey: params.sessionKey,
-    source: "msteams dispatch",
-  });
-  try {
-    await params.send(text);
-  } catch {
-    // Best effort.
-  }
 }

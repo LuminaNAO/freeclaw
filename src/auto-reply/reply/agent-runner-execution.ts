@@ -10,7 +10,7 @@ import {
   sanitizeUserFacingText,
 } from "../../agents/pi-embedded-helpers.js";
 import { runEmbeddedPiAgent } from "../../agents/pi-embedded.js";
-import { toPlainFailureText } from "../../agents/plain-failure.js";
+import { logRunFailure } from "../../agents/plain-failure.js";
 import {
   assertRunDeadline,
   createRunDeadline,
@@ -74,12 +74,7 @@ export type AgentRunLoopResult =
       /** Payload keys sent directly (not via pipeline) during tool flush. */
       directlySentBlockKeys?: Set<string>;
     }
-  | {
-      kind: "final";
-      payload: ReplyPayload;
-      /** Full error behind a plain failure line: operator-facing only (log, quiet-session status). */
-      errorText?: string;
-    };
+  | { kind: "final"; payload: ReplyPayload };
 
 export async function runAgentTurnWithFallback(params: {
   commandBody: string;
@@ -116,20 +111,12 @@ export async function runAgentTurnWithFallback(params: {
   const directlySentBlockKeys = new Set<string>();
 
   const runId = params.opts?.runId ?? crypto.randomUUID();
-  // gateway-plain-errors §1: every failure notice is one plain line; the full error is logged.
-  const plainFinal = (error: unknown): AgentRunLoopResult => ({
-    kind: "final",
-    errorText: error instanceof Error ? error.message : String(error),
-    payload: {
-      text: toPlainFailureText(error, {
-        runId,
-        sessionKey: params.sessionKey,
-        source: "agent run",
-        agent: { cfg: params.followupRun.run.config },
-      }),
-      isError: true,
-    },
-  });
+  // gateway-plain-errors §1: the channel gets the real error; the full error is logged with the run id.
+  const errorFinal = (error: unknown): AgentRunLoopResult => {
+    logRunFailure(error, { runId, sessionKey: params.sessionKey, source: "agent run" });
+    const text = error instanceof Error ? error.message : String(error);
+    return { kind: "final", payload: { text, isError: true } };
+  };
   const normalizeReplyMediaPaths = createReplyMediaPathNormalizer({
     cfg: params.followupRun.run.config,
     sessionKey: params.sessionKey,
@@ -445,14 +432,14 @@ export async function runAgentTurnWithFallback(params: {
         (await params.resetSessionAfterCompactionFailure(embeddedError.message))
       ) {
         didResetAfterCompactionFailure = true;
-        return plainFinal(
+        return errorFinal(
           `context limit exceeded; session reset (raise agents.defaults.compaction.reserveTokensFloor): ${embeddedError.message}`,
         );
       }
       if (embeddedError?.kind === "role_ordering") {
         const didReset = await params.resetSessionAfterRoleOrderingConflict(embeddedError.message);
         if (didReset) {
-          return plainFinal(`message ordering conflict; session reset: ${embeddedError.message}`);
+          return errorFinal(`message ordering conflict; session reset: ${embeddedError.message}`);
         }
       }
 
@@ -471,14 +458,14 @@ export async function runAgentTurnWithFallback(params: {
         (await params.resetSessionAfterCompactionFailure(message))
       ) {
         didResetAfterCompactionFailure = true;
-        return plainFinal(
+        return errorFinal(
           `context limit exceeded during compaction; session reset (raise agents.defaults.compaction.reserveTokensFloor): ${message}`,
         );
       }
       if (isRoleOrderingError) {
         const didReset = await params.resetSessionAfterRoleOrderingConflict(message);
         if (didReset) {
-          return plainFinal(`message ordering conflict; session reset: ${message}`);
+          return errorFinal(`message ordering conflict; session reset: ${message}`);
         }
       }
 
@@ -519,12 +506,12 @@ export async function runAgentTurnWithFallback(params: {
           );
         }
 
-        return plainFinal(`session history corrupted; session reset: ${message}`);
+        return errorFinal(`session history corrupted; session reset: ${message}`);
       }
 
       // Whole-run limit spent (before a fallback candidate or retry could start): say so honestly.
       if (err instanceof RunDeadlineExceededError) {
-        return plainFinal(err);
+        return errorFinal(err);
       }
 
       if (
@@ -546,10 +533,9 @@ export async function runAgentTurnWithFallback(params: {
         continue;
       }
 
-      // gateway-plain-errors §1: the full error goes to the log (with the run id), the channel gets
-      // one plain line. This log line's prefix is parsed by `openclaw status --all`: keep it.
+      // This log line's prefix is parsed by `openclaw status --all`: keep it.
       defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
-      return plainFinal(err);
+      return errorFinal(err);
     }
   }
 
@@ -561,7 +547,7 @@ export async function runAgentTurnWithFallback(params: {
   const finalEmbeddedError = runResult?.meta?.error;
   const hasPayloadText = runResult?.payloads?.some((p) => p.text?.trim());
   if (finalEmbeddedError && isContextOverflowError(finalEmbeddedError.message) && !hasPayloadText) {
-    return plainFinal(`context overflow: ${finalEmbeddedError.message}`);
+    return errorFinal(`context overflow: ${finalEmbeddedError.message}`);
   }
 
   return {
