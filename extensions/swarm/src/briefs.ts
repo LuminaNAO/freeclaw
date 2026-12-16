@@ -34,6 +34,23 @@ export const MEMBER_BODY_RULE =
   "them as your body alone: no event name, role, sha or note. Write that body as one plain " +
   "question or statement in everyday words, written for that member; one line, nothing else.";
 
+/** ARCH §10d.1: the audit worker compares the diff to the contract and the ARCH before any code check. */
+const AUDIT_SCOPE_DUTY =
+  "Scope duty: before any code check, compare the diff to the contract and the ARCH sections it " +
+  "cites. Send AUDIT_FAIL for anything added that neither the contract nor the ARCH asks for " +
+  "(features, options, defaults, gates, sections, abstractions, refactors), a deterministic " +
+  "shortcut where the ARCH asks for model or agent judgement, a default value the ARCH does not " +
+  "state, or growth where the task asks for reduction. Each finding names the ARCH line it " +
+  "exceeds. Passing tests never outweigh a scope finding.";
+
+/** ARCH §10d.2: the lead checks the same list before audit and says what it built beyond the contract. */
+const LEAD_SCOPE_DUTY =
+  "- Scope duty: on BUILD_DONE and before DONE, check the same list the audit checks (anything " +
+  "added that neither the contract nor the ARCH asks for; a deterministic shortcut where the " +
+  "ARCH asks for model or agent judgement; a default value the ARCH does not state; growth " +
+  "where the task asks for reduction) and send overshoot back with RETRY before audit spends " +
+  "time on it.";
+
 export function workerBrief(contract: Contract, role: string): string {
   const canEmit = eventsFrom(contract, role);
   const commitRule =
@@ -45,6 +62,7 @@ export function workerBrief(contract: Contract, role: string): string {
     ...common(contract),
     `Events you may emit: ${canEmit.join(", ") || "BLOCKED"}.`,
     WORKER_PLAN_RULE,
+    ...(role === "audit" ? [AUDIT_SCOPE_DUTY] : []),
     commitRule,
     "End EVERY turn by calling swarm_emit exactly once. If you cannot proceed, emit BLOCKED " +
       "with the reason. A turn that ends without swarm_emit is reported to the taskmaster.",
@@ -80,7 +98,9 @@ export function taskmasterBrief(contract: Contract): string {
     ...common(contract),
     `Workers: ${workers}. They hand work to each other directly; you do not relay it.`,
     "Your duties:",
-    "- On `gate passed`: check done_when, then call swarm_emit DONE with the sha and a summary.",
+    "- On `gate passed`: check done_when, then call swarm_emit DONE with the sha and a summary. " +
+      'DONE carries one line: what was built beyond the contract (normally "nothing").',
+    LEAD_SCOPE_DUTY,
     ...(canRetry
       ? [
           "- On `worker X ended without exit`: re-prompt once with swarm_emit " +
