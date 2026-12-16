@@ -277,6 +277,21 @@ ceremony group does. Cause: on 6 Nov a done holon's group stayed up because the 
    records `GROUP_CLOSE_FAILED` with the step; retry succeeds on the next try; resume re-closes a group left open;
    failed and cancelled holons close too; an agent-only holon (no group) records nothing.
 
+## 10d. Leads and auditors hold the scope (operator, 2026-12-16)
+
+Swarms kept overshooting their architecture: unrequested defaults, extra sections and gates, deterministic
+substitutes where the ARCH asked for agent judgement, and audits that passed mechanics without checking intent.
+The lead and the audit role now carry a fixed scope duty in their briefs (no new contract fields, no new events):
+
+1. **Audit brief.** Before any code check, compare the diff to the contract and the ARCH sections it cites. AUDIT_FAIL
+   for: anything added that neither asks for (features, options, defaults, gates, sections, abstractions,
+   refactors); a deterministic shortcut where the ARCH asks for model or agent judgement; a default value the
+   ARCH does not state; growth where the task asks for reduction. Each finding names the ARCH line it exceeds.
+   Passing tests never outweigh a scope finding.
+2. **Lead brief.** On BUILD_DONE and before DONE, the lead checks the same list and sends overshoot back with RETRY
+   before audit spends time on it. DONE carries one line: what was built beyond the contract (normally "nothing").
+3. **Tests:** both briefs contain the scope duty; an audit brief without it fails the docs test.
+
 ## 11. Compatibility
 Every v1 contract, `continue` round and resume behaviour keeps working unchanged. v1 tests stay green. A v1
 contract is a root holon whose lead is the gateway default model (as today) unless `lead` is given.
