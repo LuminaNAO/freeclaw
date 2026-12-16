@@ -1,36 +1,21 @@
-# Gateway: plain user-facing failures, and no stale working directory after an agent is removed (operator, 6 Dec 2026)
+# Gateway: real errors in the chat, and no stale working directory after an agent is removed (operator, 6 Dec 2026)
 
 Found in the operator's live test with FreeClaw Desktop on a test gateway.
 
-## 1. Failures shown to the human are one plain line
+## 1. Failures shown to the human carry the real error (operator, 16 Dec 2026)
 
-Today, when an embedded run fails before replying, the channel receives the raw error, for example
-"Agent failed before reply: ENOENT: no such file or directory, chdir '<home>/...' -> '<path>'. Logs: openclaw logs
---follow". It is ugly and leaks host paths and internals to the person in the chat.
+A failed run posts the real error to the channel, as it did before 7 Dec 2026: the error from the layer that failed
+(provider, tool, runtime), so the operator, the principal and clients see the actual cause and problems get fixed
+faster. There is no generic apology line and no mapping of causes to fixed sentences. The gateway log keeps the full
+error and stack with the run id. A session set to `errorReplies: false` (agent-peers-and-quiet-sessions §3) still
+posts nothing.
 
-- Every channel reply for a failed run (any channel: Signal, Teams, webchat, CLI delivery) is one plain sentence in the
-  user's language register, with no paths, stack, error codes, file names, commands or log hints:
-  "Sorry, something went wrong on my side and I couldn't answer. Please try again in a moment."
-  Rate-limit and timeout failures keep their own short plain wording (e.g. "I'm being rate-limited, please try again
-  shortly."), still with no internals.
-- The full error stays in the gateway log, unchanged, with the run id; the user-facing line carries no id.
-- Per-agent cause line: `plainErrors` (boolean) under `agents.defaults` and on each `agents.list[]` entry, read
-  for the agent that owns the failed run (from its session key; never another agent's entry). Default `true`:
-  the behaviour above, unchanged. With `false` the channel gets the cause as one fixed sentence when a structured
-  cause is known, and the generic line otherwise:
-  - model not allowed (structured `model_not_allowed` reason from model selection): "That model is not allowed in
-    this configuration." The model id is added in brackets only when it matches a strict shape (letters, digits,
-    `. _ : -`, at most 64 characters, starting with a letter or digit, containing a letter);
-  - credentials (failover reason `auth`/`auth_permanent` with status 401/403): "<Provider> rejected the
-    credentials.", where the provider id must match a strict shape;
-  - rate limit and timeout: their lines above;
-  - provider refusals: the generic line until a structured refusal record exists;
-  - anything else: the generic line.
-- No-prose rule: every cause sentence is a fixed literal; only a provider id and a model id that pass their strict
-  shape are inserted, so no upstream error text, path, stack, command or log hint can reach a channel. The log
-  entry (full error and stack, with the run id) is the same for both settings.
-- Tests: an injected ENOENT/chdir failure, a generic thrown error and a rate-limit failure each produce the plain line
-  on the channel and the full error in the log; no host path or "openclaw logs" ever reaches a channel.
+Removed, and archived at tag `archive/plain-errors-20261216` for a possible return once the platform is stable: the
+generic failure line, the fixed rate-limit, timeout and unavailable lines, and `plainErrors` under
+`agents.defaults` and `agents.list[]` (config files that still carry it load without error; the key is ignored).
+
+Tests: an injected ENOENT/chdir failure, a generic thrown error, a rate limit and a timeout each post their real error
+to the channel and the full error to the log.
 
 ## 2. Removing an agent by hot reload never leaves the process in its workspace
 
