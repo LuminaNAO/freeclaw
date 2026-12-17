@@ -81,11 +81,14 @@ export function pickPrivateAddress(
       .filter((a) => !a.internal && !a.address.includes("%"))
       .map((a) => ({ name, address: a.address })),
   );
-  const tunnel = entries.find(
-    (e) =>
-      TUNNEL_INTERFACE_RE.test(e.name) &&
-      (isRfc1918Address(e.address) || isUlaAddress(e.address) || isTailscaleIpv4(e.address)),
-  );
+  // §1: several tunnels -> the lowest interface name (wg0 before wg1), never the OS listing order.
+  const tunnel = entries
+    .filter(
+      (e) =>
+        TUNNEL_INTERFACE_RE.test(e.name) &&
+        (isRfc1918Address(e.address) || isUlaAddress(e.address) || isTailscaleIpv4(e.address)),
+    )
+    .toSorted((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))[0];
   if (tunnel) {
     return tunnel.address;
   }

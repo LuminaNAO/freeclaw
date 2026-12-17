@@ -64,6 +64,17 @@ describe("picked bind (§1)", () => {
     expect(pickPrivateAddress({ ...LO, eth0: [iface("fd12:3456::7")] })).toBe("fd12:3456::7");
   });
 
+  it("with several tunnels picks the lowest interface name, not the OS listing order", () => {
+    expect(
+      pickPrivateAddress({
+        ...LO,
+        wlan0: [iface("10.20.0.142")],
+        wg1: [iface("10.9.2.7")],
+        wg0: [iface("10.9.1.7")],
+      }),
+    ).toBe("10.9.1.7");
+  });
+
   it("never picks 0.0.0.0, loopback, link-local or a public address", () => {
     expect(pickPrivateAddress(LO)).toBeNull();
     expect(
