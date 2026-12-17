@@ -19,13 +19,17 @@ is a separate repository; its contract with the gateway is section 4.
   - `tls` unset: a self-signed key pair is created at first start in `<state>/desktop/` (key 0600) and reused. Its
     SHA-256 fingerprint is what the pairing message pins.
   - The listener is separate from the main gateway port, which stays where it is (loopback). TLS only.
+  - The private-address rule is for the **picked** address only. An explicit `bind` is used as written; only 0.0.0.0
+    (and `::`) is refused, as before. Tests may keep binding 127.0.0.1 explicitly.
 - Its own WebSocket endpoint `/desktop`. Plain JSON messages. There is no other route on that listener.
 
 ## 2. Pairing: one simple path, no model judgement (operator 17 Dec 2026, replaces the old 2 and 2.1)
 
 The human only asks; nothing to paste, read or configure. The same function does the work for both ways of asking:
 
-- **`/pair`** in a Signal DM: a gateway command, answered without the model.
+- **`/pair`** in a Signal DM: a gateway command, answered without the model. The bundled `device-pair` plugin also
+  registers `/pair` (phone node setup codes): in a **Signal DM**, a bare `/pair` (no argument) is desktop pairing; every
+  `/pair <argument>` and `/pair` on any other channel stay with `device-pair`, unchanged. No new command name.
 - **"pair my desktop"** (plain words) in a Signal DM: the agent calls `desktop_pair` (no arguments). The tool runs the
   same function and returns one short line for the agent to pass on. The tool is offered in every Signal DM session
   while the link is on.
@@ -101,7 +105,8 @@ gateway streams, per allowed session:
 
 - On by default: with no `desktopLink` config the listener starts on a picked private address, a free port kept across
   restarts, and a created key pair; `enabled: false` = no listener; no private address = no listener + log/doctor line.
-- Refuses a bind of 0.0.0.0, loopback-only or a public address. TLS is required.
+- Picked bind is never 0.0.0.0, loopback or public; an explicit bind is used as written except 0.0.0.0/::. TLS is
+  required. Bare `/pair` in a Signal DM pairs the desktop; `/pair approve` etc. still reach device-pair.
 - Pairing, through `/pair` and through `desktop_pair` alike: DM only; trust 3 allowed, trust 2, no profile, no trust
   graph and no uuid refused with their one line; `allowFrom` content changes nothing; an edit to the trust graph or the
   config between two asks in the same session applies to the second ask; the token is single use, expires and only its
