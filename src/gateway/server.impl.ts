@@ -1,5 +1,9 @@
 import path from "node:path";
-import { resolveAgentWorkspaceDir, resolveDefaultAgentId } from "../agents/agent-scope.js";
+import {
+  listAgentIds,
+  resolveAgentWorkspaceDir,
+  resolveDefaultAgentId,
+} from "../agents/agent-scope.js";
 import { getActiveEmbeddedRunCount } from "../agents/pi-embedded-runner/runs.js";
 import { registerSkillsChangeListener } from "../agents/skills/refresh.js";
 import { initSubagentRegistry } from "../agents/subagent-registry.js";
@@ -73,6 +77,7 @@ import { startGatewayConfigReloader } from "./config-reload.js";
 import type { ControlUiRootState } from "./control-ui.js";
 import { setActiveDesktopLinkServer, setDesktopLinkOffReason } from "./desktop-link/runtime.js";
 import { type DesktopLinkServer, startDesktopLinkServer } from "./desktop-link/server.js";
+import { ensureTrustGraph } from "./desktop-link/trust-graph-bootstrap.js";
 import {
   GATEWAY_EVENT_UPDATE_AVAILABLE,
   type GatewayUpdateAvailableEventPayload,
@@ -475,6 +480,15 @@ export async function startGatewayServer(
   initSubagentRegistry();
   const defaultAgentId = resolveDefaultAgentId(cfgAtStart);
   const defaultWorkspaceDir = resolveAgentWorkspaceDir(cfgAtStart, defaultAgentId);
+  // desktop-link §2: the first start of an upgraded gateway creates each agent's trust graph
+  // when it is missing (empty; an existing one is never touched).
+  if (!minimalTestGateway) {
+    for (const agentId of listAgentIds(cfgAtStart)) {
+      await ensureTrustGraph(resolveAgentWorkspaceDir(cfgAtStart, agentId)).catch((err) =>
+        log.warn(`trust graph: could not create for agent ${agentId}: ${String(err)}`),
+      );
+    }
+  }
   const baseMethods = listGatewayMethods();
   const emptyPluginRegistry = createEmptyPluginRegistry();
   const { pluginRegistry, gatewayMethods: baseGatewayMethods } = minimalTestGateway

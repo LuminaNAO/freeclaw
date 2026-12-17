@@ -1,3 +1,4 @@
+import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { resolveHumanDelayConfig } from "../../agents/identity.js";
 import { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
 import {
@@ -27,6 +28,7 @@ import { recordInboundSession } from "../../channels/session.js";
 import { createTypingCallbacks } from "../../channels/typing.js";
 import { resolveChannelGroupRequireMention } from "../../config/group-policy.js";
 import { readSessionUpdatedAt, resolveStorePath } from "../../config/sessions.js";
+import { anchorFirstContact } from "../../gateway/desktop-link/trust-graph-bootstrap.js";
 import { danger, logVerbose, shouldLogVerbose } from "../../globals.js";
 import { emitDesktopDelivery } from "../../infra/desktop-delivery-events.js";
 import { kindFromMime } from "../../media/mime.js";
@@ -1034,6 +1036,15 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       groupId,
       senderPeerId,
     });
+    // desktop-link §2: the first accepted DM sender with a uuid anchors an empty trust graph
+    // (trust 5, once), before the message runs, so a first `/pair` works straight away.
+    if (!isGroup && sender.kind === "uuid") {
+      await anchorFirstContact({
+        workspaceDir: resolveAgentWorkspaceDir(deps.cfg, route.agentId),
+        senderUuid: sender.raw,
+        name: envelope.sourceName ?? undefined,
+      }).catch((err) => logVerbose(`signal: trust graph anchor failed: ${String(err)}`));
+    }
     // Quiet sessions ARCH §3.1: in a `slashCommands: false` session, `/…` text is ordinary text,
     // so it neither bypasses mention gating nor is dropped as an unauthorized command. `/session`
     // stays a command (the reply pipeline decides whether the sender is an operator).
