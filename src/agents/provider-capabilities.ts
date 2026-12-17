@@ -81,15 +81,15 @@ const PROVIDER_CAPABILITIES: Record<string, Partial<ProviderCapabilities>> = {
     dropThinkingBlockModelHints: ["claude"],
   },
   // llama.cpp serves local models via the Anthropic Messages API. When
-  // --reasoning is active, it produces native thinking blocks in the stream
-  // but cannot consume them back in history (it regenerates reasoning each
-  // turn). Drop thinking blocks for all models to prevent leaking prior
+  // --reasoning is active, it produces native thinking blocks in the stream.
+  // Drop thinking blocks for these model families to prevent leaking prior
   // reasoning into subsequent requests. Gemma 4 is particularly affected:
   // its <|channel>thought...<|channel|> tags get stored as thinking blocks
   // that, if replayed as text, confuse the model and leak into output.
+  // Qwen is not listed: it keeps its reasoning (see KEEP_THINKING_BLOCK_MODEL_HINTS).
   "llama.cpp": {
     preserveAnthropicThinkingSignatures: false,
-    dropThinkingBlockModelHints: ["gemma", "qwen", "llama", "mistral", "phi", "deepseek", "gguf"],
+    dropThinkingBlockModelHints: ["gemma", "llama", "mistral", "phi", "deepseek", "gguf"],
   },
 };
 
@@ -142,10 +142,23 @@ export function isAnthropicProviderFamily(provider?: string | null): boolean {
   return resolveProviderCapabilities(provider).providerFamily === "anthropic";
 }
 
+// Qwen chat templates keep reasoning in history and render a turn without it
+// as an empty think block; after many of those the model stops thinking. Qwen
+// models keep their reasoning in history on every provider, even when their id
+// also matches a provider drop hint (e.g. "gguf").
+const KEEP_THINKING_BLOCK_MODEL_HINTS = ["qwen"];
+
+export function keepsThinkingBlocksForModel(modelId?: string | null): boolean {
+  return modelIncludesAnyHint(modelId, KEEP_THINKING_BLOCK_MODEL_HINTS);
+}
+
 export function shouldDropThinkingBlocksForModel(params: {
   provider?: string | null;
   modelId?: string | null;
 }): boolean {
+  if (keepsThinkingBlocksForModel(params.modelId)) {
+    return false;
+  }
   return modelIncludesAnyHint(
     params.modelId,
     resolveProviderCapabilities(params.provider).dropThinkingBlockModelHints,
