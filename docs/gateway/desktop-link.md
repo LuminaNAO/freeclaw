@@ -13,49 +13,76 @@ details the app needs.
 
 ## Config
 
+The link is on by default on every install; nothing needs to be set. `enabled: false` is the only
+way to turn it off. Every key is optional, and an explicit value is used as written:
+
 ```json5
 {
   gateway: {
     desktopLink: {
-      enabled: true, // default false: nothing listens
-      bind: "192.0.2.10", // an explicit IP (for example the WireGuard address); 0.0.0.0 and :: are refused
-      port: 18800,
+      enabled: true, // default on; false = nothing listens
+      bind: "192.0.2.10", // unset: picked at start (see below); 0.0.0.0 and :: are refused
+      port: 18800, // unset: picked once and kept
       tls: { certFile: "~/.openclaw/desktop/cert.pem", keyFile: "~/.openclaw/desktop/key.pem" },
     },
   },
 }
 ```
 
-A self-signed pair is fine:
-
-```bash
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -sha256 -days 3650 -nodes \
-  -keyout key.pem -out cert.pem -subj "/CN=freeclaw-desktop-link"
-chmod 600 key.pem
-```
+- `bind` unset: a WireGuard or Tailscale interface address first, else the first RFC 1918 / ULA
+  address. Never 0.0.0.0, loopback-only or a public address. With no private address the link does
+  not listen; the gateway log and `openclaw doctor` each say so in one line (set
+  `gateway.desktopLink.bind`).
+- `port` unset: the first free port from the gateway port + 1 upward (at most 20 tries), kept in
+  `<state>/desktop/link.json` so it stays the same across restarts.
+- `tls` unset: a self-signed key pair is created at first start in `<state>/desktop/`
+  (`link-cert.pem`, `link-key.pem` 0600) and reused.
 
 The pairing block pins the certificate's SHA-256 (`fp`, lowercase hex, no separators). A new
 certificate means devices pair again. The main gateway port stays where it is; the link is a
-separate HTTPS server with only the `/desktop` WebSocket route. Config changes need a restart.
+separate HTTPS server (TLS only) with only the `/desktop` WebSocket route. Config changes need a
+restart.
 
 ## Pairing
 
-In a Signal DM the person asks the agent to pair their FreeClaw Desktop. The agent calls
-`desktop_pair` (Signal DM only, sender must be in `channels.signal.allowFrom` by id; a `*` wildcard
-does not count). The tool sends the pairing message to that DM itself, through the same Signal
-account: the body "FreeClaw Desktop pairing" with one attachment, `freeclaw-pair.json`
+The person only asks, in a Signal DM: `/pair` (answered by the gateway, without the model) or
+"pair my desktop" in plain words (the agent calls `desktop_pair`, offered in every Signal DM session
+while the link is on). Both run the same function. A `/pair <argument>`, and `/pair` on any other
+channel, stay with the `device-pair` plugin.
+
+Who may pair: the DM sender whose profile in the agent's trust graph
+(`<workspace>/trustgraph.yaml`, `profiles["uuid:<sender uuid>"].trust`, number or numeric string) is
+3 or higher. `allowFrom`, `ownerAllowFrom` and wildcards play no part. The trust graph and the config
+are read at the moment of the request, so an edit applies to the very next ask. Each refusal is one
+line:
+
+- not a Signal DM: "Pairing works in a direct chat with me."
+- link off or no listener: "The desktop link is off on this gateway (<reason>)."
+- trust below 3 (no uuid, no profile or no graph counts as 0): "Pairing needs trust 3 or higher in
+  my trust graph; you are at <n>."
+- the asking Signal device already has a paired, unrevoked desktop: "This desktop is already paired."
+
+Every install (and the first start of an upgraded gateway) creates an empty trust graph when it is
+missing. While it has no trust-5 profile and no `anchor`, the first Signal DM sender with a uuid that
+the channel accepts is written in as trust 5 with `anchor: { uuid, at }`, once; that person can pair
+straight away.
+
+Otherwise the gateway sends the pairing message to that DM itself, through the same Signal account:
+the body "FreeClaw Desktop pairing" with one attachment, `freeclaw-pair.json`
 (`application/vnd.freeclaw-pair+json`), holding exactly:
 
 ```json
 {"v":1,"agent":"<name>","url":"wss://<bind>:<port>/desktop","fp":"<sha256>","token":"<base64url>","exp":<unix s>}
 ```
 
-`agent` is the configured name with any parenthesised note stripped. The model only learns
-`{ sent, agent, expiresAt }` and replies with one short sentence; it never sees the token or the
-block. If the send fails, the tool returns a plain error and the token is burnt.
+plus `forDevice` when the request came from a linked Signal device (id > 1). `agent` is the
+identity name with any parenthesised note stripped. `/pair` posts nothing else; the tool result is
+only "Pairing sent." (never the token or the block). If the send fails, the token is burnt and the
+answer is "The pairing message could not be sent; try again in a minute."
 
 The token is 32 random bytes, valid 10 minutes, single use; only its SHA-256 is stored
 (`<state>/desktop/pair-tokens.json`, 0600). Devices live in `<state>/desktop/devices.json` (0600).
+Devices paired before this change stay paired.
 
 ## Protocol (plain JSON text frames)
 
