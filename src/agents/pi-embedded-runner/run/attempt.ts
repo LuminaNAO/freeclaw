@@ -135,6 +135,7 @@ import {
   sanitizeToolsForGoogle,
 } from "../google.js";
 import { getDmHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
+import { createKeepThinkingWrapper } from "../keep-thinking.js";
 import {
   createOpenClawLlamaHeadersWrapper,
   resolveOpenClawLlamaCachePolicy,
@@ -2189,6 +2190,10 @@ export async function runEmbeddedAttempt(
           return inner(model, nextContext as typeof context, options);
         };
       }
+
+      // Qwen keeps its past reasoning as reasoning on anthropic-messages and
+      // openai-completions, never as text (docs/design/qwen-keep-thinking.md).
+      activeSession.agent.streamFn = createKeepThinkingWrapper(activeSession.agent.streamFn);
 
       // Mistral (and other strict providers) reject tool call IDs that don't match their
       // format requirements (e.g. [a-zA-Z0-9]{9}). sanitizeSessionHistory only processes
