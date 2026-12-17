@@ -23,7 +23,7 @@ export const SIGNAL_CALL_KIT_PIN = {
   assets: {
     x86_64: {
       url: "https://codeberg.org/LuminaNAO/signal-call-kit/releases/download/v0.14.10-fc1/signal-call-kit-0.14.10-fc1-linux-x86_64.tar.gz",
-      sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+      sha256: "98e2eda050c985c3b1febdbc4a065f66ac11fb50530094f7fc61c8273c241b6b",
     },
   } as Partial<Record<CallKitArch, { url: string; sha256: string }>>,
 };
