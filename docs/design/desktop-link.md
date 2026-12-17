@@ -12,7 +12,9 @@ is a separate repository; its contract with the gateway is section 4.
   - **On by default on every install.** `enabled: false` is the only way to turn it off; nothing else is needed to turn
     it on. An existing explicit config is used as it is.
   - `bind` unset: the gateway picks a private address at start: a WireGuard or Tailscale interface address first,
-    else the first RFC 1918 / ULA address. Never 0.0.0.0, never loopback-only, never a public address. No private
+    else the first RFC 1918 / ULA address. With more than one tunnel interface, the lowest interface name wins (`wg0`
+    before `wg1`, the host's primary tunnel is the first one set up), never the first one the OS lists. The log line
+    names the interface picked, and `desktopLink.bind` overrides it. Never 0.0.0.0, never loopback-only, never a public address. No private
     address: no listener, and one log line and one doctor line say so (`gateway.desktopLink.bind` to set it).
   - `port` unset: the first free port in the house range **40850-40899** (operator, 18 Dec 2026: every node already
     lets 40700-40900 in from the WireGuard and LAN networks, so the link is reachable without a firewall change),
