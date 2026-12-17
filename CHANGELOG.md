@@ -19,6 +19,11 @@ Docs: https://docs.openclaw.ai
 - Model badge: ask mode (`ask.mode`, default `ask`): a new group with no known purpose is painted only after the agent asks its members; `paint` keeps the old behaviour. Signal replies now fire `message_sent` with the turn's `sessionKey`.
 - Signal: add an opt-in ingress trust gate (`OPENCLAW_SIGNAL_TRUST_GATE=enforce`) backed by a per-account trust store managed with `openclaw signal trust`. Untrusted senders never reach the agent, and denied attempts are logged and flagged.
 - Signal/iMessage: files an agent sends keep their file name (the recipient sees `Report Q3.pdf`, not a random id); each send gets its own folder under `media/outbound/`, removed by the normal media cleanup.
+- Gateway: a failed run posts its real error to the channel again instead of a generic line; `plainErrors` is removed (a config that still sets it loads and the key is ignored), and `errorReplies: false` still posts nothing.
+- PDF tool: native PDF mode follows the model's `api`, not its provider id: `anthropic-messages` sends a document block, image-capable `openai-completions` a file part, Gemini as before; an endpoint refusal is the tool's error.
+- Swarm: audit and lead briefs carry a scope duty (anything built beyond the contract or its ARCH is an audit failure), and DONE names what was built beyond the contract.
+- Signal call notes: group calls log every media key and call message decision, end when everyone else leaves, label unnamed members stably, and hand the raw transcript to the group session, which posts a cleaned transcript and then acts on what was said as a participant.
+- Desktop link: silent control tokens (`NO_REPLY`, heartbeat and skip tokens) never stream to FreeClaw Desktop; a run that ends as one is retracted.
 
 ## 1.1.0 - 2026-05-08
 
