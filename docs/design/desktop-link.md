@@ -14,14 +14,29 @@ is a separate repository; its contract with the gateway is section 4.
   - `bind` unset: the gateway picks a private address at start: a WireGuard or Tailscale interface address first,
     else the first RFC 1918 / ULA address. Never 0.0.0.0, never loopback-only, never a public address. No private
     address: no listener, and one log line and one doctor line say so (`gateway.desktopLink.bind` to set it).
-  - `port` unset: the first free port from the gateway port + 1 upward (at most 20 tries), chosen once and kept in
-    `<state>/desktop/link.json` so it stays the same across restarts.
+  - `port` unset: the first free port in the house range **40850-40899** (operator, 18 Dec 2026: every node already
+    lets 40700-40900 in from the WireGuard and LAN networks, so the link is reachable without a firewall change),
+    chosen once and kept in `<state>/desktop/link.json` so it stays the same across restarts. A port kept from an
+    earlier start outside the range is moved into it once. An explicit `port` is used as written; a `port` outside
+    40700-40900 gets one doctor WARN that a firewall may block it.
   - `tls` unset: a self-signed key pair is created at first start in `<state>/desktop/` (key 0600) and reused. Its
     SHA-256 fingerprint is what the pairing message pins.
   - The listener is separate from the main gateway port, which stays where it is (loopback). TLS only.
   - The private-address rule is for the **picked** address only. An explicit `bind` is used as written; only 0.0.0.0
     (and `::`) is refused, as before. Tests may keep binding 127.0.0.1 explicitly.
 - Its own WebSocket endpoint `/desktop`. Plain JSON messages. There is no other route on that listener.
+
+### 1.1 Reachability is checked and named (operator, 18 Dec 2026)
+
+Found live: a desktop could not reach an agent's link (the host firewall dropped the port) and reported "the pairing
+block had expired" ten minutes later. A connection problem is never reported as a token problem.
+
+- **Gateway:** at start, the listener logs the address and port it is on and whether the port is inside 40700-40900;
+  `openclaw doctor` says the same and, outside the range, names the firewall rule to add.
+- **Desktop app (FreeClaw Desktop, its own design):** pairing first tries the TCP connection; a refused or timed-out
+  connection is reported at once as "Can't reach <agent> at <host>:<port> — a firewall or network is blocking it" with
+  the kind (refused, timed out, no route), never as "expired". "Expired" is only used when the block's `exp` had passed
+  before the first attempt. Retries go on in the background with the same honest line.
 
 ## 2. Pairing: one simple path, no model judgement (operator 17 Dec 2026, replaces the old 2 and 2.1)
 
@@ -103,8 +118,8 @@ gateway streams, per allowed session:
 
 ## 5. Tests
 
-- On by default: with no `desktopLink` config the listener starts on a picked private address, a free port kept across
-  restarts, and a created key pair; `enabled: false` = no listener; no private address = no listener + log/doctor line.
+- On by default: with no `desktopLink` config the listener starts on a picked private address, a free port in
+  40850-40899 kept across restarts (an old kept port outside the range moves in once), and a created key pair; `enabled: false` = no listener; no private address = no listener + log/doctor line.
 - Picked bind is never 0.0.0.0, loopback or public; an explicit bind is used as written except 0.0.0.0/::. TLS is
   required. Bare `/pair` in a Signal DM pairs the desktop; `/pair approve` etc. still reach device-pair.
 - Pairing, through `/pair` and through `desktop_pair` alike: DM only; trust 3 allowed, trust 2, no profile, no trust
