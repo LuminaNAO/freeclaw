@@ -309,7 +309,7 @@ afterEach(async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-/** An OS-picked free port with the next one free too, never in 40700-40899. */
+/** An OS-picked free port with the next one free too, never in 40700-40899 (test pick range). */
 async function freeGatewayPort(): Promise<number> {
   for (let i = 0; i < 50; i += 1) {
     const port = await new Promise<number>((resolve) => {
@@ -329,11 +329,14 @@ async function freeGatewayPort(): Promise<number> {
 describe("desktop link on by default (desktop-link §1, §5)", () => {
   it("no config: listens on the picked address, a free port kept across restarts, and a created key pair", async () => {
     const stateDir = path.join(dir, "desktop");
-    const gatewayPort = await freeGatewayPort();
+    // The real pick range is 40850-40899 (listen-defaults.test.ts); tests never touch it here.
+    const lo = await freeGatewayPort();
+    const info = vi.fn();
     const opts = {
       config: {} as OpenClawConfig,
       store: createDesktopLinkStore({ dir: stateDir }),
-      gatewayPort,
+      portRange: [lo, lo + 1] as const,
+      log: { info, warn: () => {} },
       // Tests may bind 127.0.0.1; the real picker is covered in listen-defaults.test.ts.
       pickBind: () => "127.0.0.1",
       listGroups: async () => [],
@@ -342,8 +345,12 @@ describe("desktop link on by default (desktop-link §1, §5)", () => {
     const first = (await startDesktopLinkServer(opts))!;
     expect(first).not.toBeNull();
     expect(first.host).toBe("127.0.0.1");
-    expect(first.port).toBeGreaterThan(gatewayPort);
-    expect(first.port).toBeLessThanOrEqual(gatewayPort + 20);
+    expect(first.port).toBeGreaterThanOrEqual(lo);
+    expect(first.port).toBeLessThanOrEqual(lo + 1);
+    // §1.1: the start line names the address, the port, and whether it is inside 40700-40900.
+    expect(info).toHaveBeenCalledWith(
+      `desktop link listening on wss://127.0.0.1:${first.port}/desktop; port ${first.port} is outside 40700-40900, so a firewall may block it (openclaw doctor names the rule to add)`,
+    );
     expect(fs.statSync(path.join(stateDir, "link-key.pem")).mode & 0o777).toBe(0o600);
     expect(JSON.parse(fs.readFileSync(path.join(stateDir, "link.json"), "utf8")).port).toBe(
       first.port,

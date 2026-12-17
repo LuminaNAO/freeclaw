@@ -22,7 +22,7 @@ way to turn it off. Every key is optional, and an explicit value is used as writ
     desktopLink: {
       enabled: true, // default on; false = nothing listens
       bind: "192.0.2.10", // unset: picked at start (see below); 0.0.0.0 and :: are refused
-      port: 18800, // unset: picked once and kept
+      port: 40850, // unset: picked once from 40850-40899 and kept
       tls: { certFile: "~/.openclaw/desktop/cert.pem", keyFile: "~/.openclaw/desktop/key.pem" },
     },
   },
@@ -33,8 +33,13 @@ way to turn it off. Every key is optional, and an explicit value is used as writ
   address. Never 0.0.0.0, loopback-only or a public address. With no private address the link does
   not listen; the gateway log and `openclaw doctor` each say so in one line (set
   `gateway.desktopLink.bind`).
-- `port` unset: the first free port from the gateway port + 1 upward (at most 20 tries), kept in
-  `<state>/desktop/link.json` so it stays the same across restarts.
+- `port` unset: the first free port in **40850-40899**, kept in `<state>/desktop/link.json` so it
+  stays the same across restarts. Every node already lets 40700-40900 in from the WireGuard and LAN
+  networks, so no firewall change is needed. A port kept from an earlier start outside the range is
+  moved into it once. An explicit `port` is used as written; outside 40700-40900, `openclaw doctor`
+  warns and names the firewall rule to add.
+- At start the gateway logs the address and port the link listens on and whether the port is inside
+  40700-40900; `openclaw doctor` says the same.
 - `tls` unset: a self-signed key pair is created at first start in `<state>/desktop/`
   (`link-cert.pem`, `link-key.pem` 0600) and reused.
 

@@ -972,7 +972,6 @@ export async function startGatewayServer(
     try {
       desktopLink = await startDesktopLinkServer({
         config: cfgAtStart,
-        gatewayPort: port,
         getConfig: () => loadConfig(),
         log: {
           info: (msg) => log.info(msg),

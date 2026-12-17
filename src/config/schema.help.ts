@@ -111,7 +111,7 @@ export const FIELD_HELP: Record<string, string> = {
   "gateway.desktopLink.bind":
     "IP address for the desktop listener, used as written (0.0.0.0 and :: are refused). Unset: a WireGuard or Tailscale address is picked, else the first RFC 1918 / ULA address; with none the link does not listen.",
   "gateway.desktopLink.port":
-    "TCP port for the desktop listener, separate from the main gateway port. Unset: the first free port from the gateway port + 1 (at most 20 tries), kept in <state>/desktop/link.json.",
+    "TCP port for the desktop listener, separate from the main gateway port. Unset: the first free port in 40850-40899, kept in <state>/desktop/link.json (a kept port outside that range moves in once). Set: used as written; outside 40700-40900 doctor warns and names the firewall rule to add.",
   "gateway.desktopLink.tls":
     "TLS key pair for the desktop listener (TLS only). Unset: a self-signed pair is created at first start in <state>/desktop/ and reused; its SHA-256 fingerprint is pinned in the pairing block.",
   "gateway.desktopLink.tls.certFile":

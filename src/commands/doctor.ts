@@ -332,7 +332,7 @@ export async function doctorCommand(
   await noteMemorySearchHealth(cfg, { gatewayMemoryProbe });
   await noteMailConnectorHealth(cfg);
   await noteSignalCallNotesHealth(cfg);
-  noteDesktopLinkHealth(cfg);
+  await noteDesktopLinkHealth(cfg);
   await maybeRepairGatewayDaemon({
     cfg,
     runtime,

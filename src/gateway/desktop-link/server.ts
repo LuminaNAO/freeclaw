@@ -10,7 +10,6 @@ import {
   isUnspecifiedAddress,
   resolveDesktopLinkConfig,
 } from "../../config/desktop-link.js";
-import { resolveGatewayPort } from "../../config/paths.js";
 import { resolveStorePath } from "../../config/sessions/paths.js";
 import { resolveSessionStoreTargets } from "../../config/sessions/targets.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
@@ -33,7 +32,9 @@ import { createDesktopLinkHub, type DesktopLinkHub, type DesktopSubscriber } fro
 import {
   DESKTOP_LINK_NO_PRIVATE_ADDRESS,
   DESKTOP_LINK_NO_PRIVATE_ADDRESS_REASON,
+  DESKTOP_LINK_PORT_RANGE,
   ensureDesktopLinkTlsFiles,
+  formatDesktopLinkListeningLine,
   pickPrivateAddress,
   resolveDesktopLinkPort,
 } from "./listen-defaults.js";
@@ -179,8 +180,8 @@ export type StartDesktopLinkParams = {
   /** §13: log pull inactivity timeout and total bound (tests lower them). */
   logsTimeoutMs?: number;
   logsMaxBytes?: number;
-  /** §1: the main gateway port; an unset link port is the first free one above it. */
-  gatewayPort?: number;
+  /** §1: where an unset link port is picked (default 40850-40899; tests use another range). */
+  portRange?: readonly [number, number];
   /** §1: where link.json and the self-signed pair live (default `<state>/desktop`). */
   stateDir?: string;
   /** §1: picks the bind when none is set (tests inject one); defaults to the host's interfaces. */
@@ -248,16 +249,13 @@ export async function startDesktopLinkServer(
   if (isUnspecifiedAddress(bind)) {
     throw new Error("desktop link: refusing to bind 0.0.0.0 / ::");
   }
+  // §1: an explicit port is used as written; unset, the first free one in 40850-40899, kept.
+  const portRange = params.portRange ?? DESKTOP_LINK_PORT_RANGE;
   const port =
-    linkCfg.port ??
-    (await resolveDesktopLinkPort({
-      dir: stateDir,
-      host: bind,
-      gatewayPort: params.gatewayPort ?? resolveGatewayPort(params.config),
-    }));
+    linkCfg.port ?? (await resolveDesktopLinkPort({ dir: stateDir, host: bind, range: portRange }));
   if (port === null) {
     throw new Error(
-      "desktop link: no free port in the 20 above the gateway port; set gateway.desktopLink.port",
+      `desktop link: no free port in ${portRange[0]}-${portRange[1]}; set gateway.desktopLink.port`,
     );
   }
   const tlsFiles =
@@ -1021,7 +1019,8 @@ export async function startDesktopLinkServer(
 
   accepting = true;
   setDesktopLinkOffReason(null);
-  log?.info(`desktop link listening on wss://${resolved.bind}:${address.port}${DESKTOP_LINK_PATH}`);
+  // §1.1: the address and port it is on, and whether the port is inside 40700-40900.
+  log?.info(formatDesktopLinkListeningLine(resolved.bind, address.port));
 
   return {
     port: address.port,
