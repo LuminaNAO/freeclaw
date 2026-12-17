@@ -1,10 +1,16 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
-import { SIGNAL_CALL_KIT_PIN } from "./call-kit.js";
+import {
+  CALL_KIT_BINARIES,
+  CALL_KIT_BUNDLE_MARKER,
+  SIGNAL_CALL_KIT_PIN,
+  findInstalledCallKit,
+} from "./call-kit.js";
 import { checkCallNotes, rpcErrorCode, type CallNotesCheckDeps } from "./call-notes-doctor.js";
 
 // signal-call-notes §6.8.7: the doctor cases. A local fake kit tree (no network) and a fake
@@ -41,13 +47,14 @@ function fakeKit() {
   const run = path.join(root, "run");
   fs.mkdirSync(run, { mode: 0o700 });
   fs.chmodSync(run, 0o700);
-  const findKit = (() => ({
+  const findKit: NonNullable<CallNotesCheckDeps["findKit"]> = async () => ({
     ok: true,
     dir,
     version: SIGNAL_CALL_KIT_PIN.version,
     bundleSha256: "ab".repeat(32),
+    shared: false,
     paths,
-  })) as unknown as CallNotesCheckDeps["findKit"];
+  });
   return { root, dir, paths, run, findKit };
 }
 
@@ -129,12 +136,53 @@ describe("call notes doctor (§6.8.5)", () => {
     const cfg = cfgFor(kit, await fakeDaemon(kit.run, STOCK), {});
     const r = await checkCallNotes(
       cfg,
-      host(kit, { findKit: (() => ({ ok: false, reason: "no kit tree" })) as never }),
+      host(kit, { findKit: async () => ({ ok: false, reason: "no kit tree" }) }),
     );
     expect(byId(r, "kit")).toMatchObject({ status: "fail" });
     expect(byId(r, "kit")?.fix).toContain("call-notes install");
     expect(byId(r, "tunnels")?.status).toBe("fail");
     expect(byId(r, "cliPath")).toBeUndefined();
+  });
+
+  it("the real kit lookup (async): an installed pinned tree is found and cliPath is checked", async () => {
+    const kit = fakeKit();
+    // A pinned tree as the installer leaves it: <root>/<version>/{bin,SHA256SUMS,BUNDLE-SHA256}.
+    const sha = SIGNAL_CALL_KIT_PIN.assets.x86_64!.sha256;
+    const dir = path.join(
+      kit.root,
+      "data",
+      "freeclaw",
+      "signal-call-kit",
+      SIGNAL_CALL_KIT_PIN.version,
+    );
+    const sums = CALL_KIT_BINARIES.map((bin) => {
+      const file = path.join(dir, "bin", bin);
+      exe(file);
+      return `${createHash("sha256").update(fs.readFileSync(file)).digest("hex")}  bin/${bin}`;
+    });
+    fs.writeFileSync(path.join(dir, "SHA256SUMS"), `${sums.join("\n")}\n`);
+    fs.writeFileSync(path.join(dir, CALL_KIT_BUNDLE_MARKER), `${sha}\n`);
+    const findKit: NonNullable<CallNotesCheckDeps["findKit"]> = () =>
+      findInstalledCallKit({
+        env: { XDG_DATA_HOME: path.join(kit.root, "data") },
+        sharedRoot: path.join(kit.root, "opt"),
+        arch: "x86_64",
+      });
+    const socketPath = await fakeDaemon(kit.run, KIT);
+    const bin = (b: string) => path.join(dir, "bin", b);
+    const cfg = cfgFor(kit, socketPath, {
+      enabled: true,
+      tunnelBin: bin("signal-call-tunnel"),
+      groupTunnelBin: bin("signal-group-call-tunnel"),
+    });
+    cfg.channels!.signal!.cliPath = bin("signal-cli");
+    const ok = await checkCallNotes(cfg, host(kit, { findKit }));
+    expect(byId(ok, "kit")).toMatchObject({ status: "ok" });
+    expect(byId(ok, "kit")?.detail).toContain(sha.slice(0, 12));
+    expect(byId(ok, "cliPath")).toMatchObject({ status: "ok" });
+    cfg.channels!.signal!.cliPath = "/usr/bin/signal-cli";
+    const off = await checkCallNotes(cfg, host(kit, { findKit }));
+    expect(byId(off, "cliPath")).toMatchObject({ status: "fail" });
   });
 
   it("cliPath outside the kit fails with the setup fix", async () => {

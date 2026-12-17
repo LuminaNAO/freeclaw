@@ -142,6 +142,19 @@ describe("installCallKit (§6.8.3, §6.8.7)", () => {
     expect(urls).toEqual(["https://kit.invalid/never-fetched.tar.gz"]);
   });
 
+  it("a pin without a public URL (private kit) needs --url and touches nothing", async () => {
+    const bundle = await makeFakeBundle();
+    const env = { XDG_DATA_HOME: path.join(tmp, "data") };
+    const pin: CallKitPin = {
+      version: VERSION,
+      assets: { x86_64: { url: null, sha256: bundle.sha256 } },
+    };
+    await expect(installCallKit({ env, pin, arch: "x86_64", fetchImpl: noFetch })).rejects.toThrow(
+      /no public download yet.*--url/,
+    );
+    await expect(fs.access(callKitUserRoot(env))).rejects.toThrow();
+  });
+
   it("shared install: only as root, then read by two users without a per-user copy", async () => {
     const bundle = await makeFakeBundle();
     const sharedRoot = path.join(tmp, "opt/freeclaw/signal-call-kit");
