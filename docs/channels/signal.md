@@ -421,7 +421,7 @@ openclaw signal call-notes setup              # point the config at the kit (aft
   or with `--shared` into `/opt/freeclaw/signal-call-kit/<version>/` (root-owned, read-only, shared by every agent
   user). A second run with the tree in place does nothing. `--url` takes the bundle from another place (a file or
   your artifact store); the sha256 is still the pin. While the kit repo is private the pin has no public URL, so
-  `--url` is required: provisioned agents get the bundle from the fccc registry.
+  `--url` is required: provisioned agents get the bundle from the artifact store.
 - **Default on:** when Signal is set up and the kit is installed, `install`, `setup` and the Signal onboarding step
   set `callNotes.enabled: true` and point `cliPath`, `callNotes.tunnelBin` and `callNotes.groupTunnelBin` at the kit
   tree (the per-user tree first, then the shared one). An explicit `callNotes.enabled: false` is never touched. A stock

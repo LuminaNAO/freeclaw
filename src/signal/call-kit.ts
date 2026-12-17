@@ -20,7 +20,7 @@ import { listSignalAccountIds, resolveSignalAccount } from "./accounts.js";
 /**
  * The one place the kit is pinned: version, and per architecture the bundle URL and sha256.
  * While the kit repo is private (§6.8.3) there is no public URL: the bundle comes from the artifact
- * store (`install --url`, the fccc registry for provisioned agents) and is still checked against
+ * store (`install --url`, our artifact store for provisioned agents) and is still checked against
  * this sha256. Once public, `url` is the repo's release asset.
  */
 export const SIGNAL_CALL_KIT_PIN = {
