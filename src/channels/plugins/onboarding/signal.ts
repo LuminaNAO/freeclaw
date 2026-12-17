@@ -12,6 +12,7 @@ import {
   resolveDefaultSignalAccountId,
   resolveSignalAccount,
 } from "../../../signal/accounts.js";
+import { onboardCallNotesDefault } from "../../../signal/call-kit.js";
 import { formatDocsLink } from "../../../terminal/links.js";
 import { normalizeE164 } from "../../../utils.js";
 import type { WizardPrompter } from "../../../wizard/prompts.js";
@@ -347,6 +348,12 @@ export const signalOnboardingAdapter: ChannelOnboardingAdapter = {
         );
       }
     }
+
+    // signal-call-notes §6.8.4: call notes are on once Signal is set up and the call kit is
+    // installed (never over an explicit callNotes.enabled false).
+    const callNotes = await onboardCallNotesDefault(next);
+    next = callNotes.cfg;
+    await prompter.note(callNotes.message, "Signal call notes");
 
     return { cfg: next, accountId: signalAccountId };
   },
