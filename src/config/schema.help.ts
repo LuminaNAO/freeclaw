@@ -105,15 +105,15 @@ export const FIELD_HELP: Record<string, string> = {
   "gateway.channelHealthCheckMinutes":
     "Interval in minutes for automatic channel health probing and status updates. Use lower intervals for faster detection, or higher intervals to reduce periodic probe noise.",
   "gateway.desktopLink":
-    "FreeClaw Desktop link: a separate TLS-only WebSocket listener (/desktop) that streams a paired human's own chats to their desktop app. Default: off; when off nothing listens.",
+    "FreeClaw Desktop link: a separate TLS-only WebSocket listener (/desktop) that streams a paired human's own chats to their desktop app. Default: on; unset bind, port and TLS are picked at start. Set enabled: false to turn it off.",
   "gateway.desktopLink.enabled":
-    "Enables the desktop link listener. Default: false. Keep off unless a paired FreeClaw Desktop needs it.",
+    "Desktop link listener switch. Default: on; enabled: false is the only way to turn it off.",
   "gateway.desktopLink.bind":
-    "Explicit IP address for the desktop listener, for example the WireGuard address. 0.0.0.0 and :: are refused; use a private interface address.",
+    "IP address for the desktop listener, used as written (0.0.0.0 and :: are refused). Unset: a WireGuard or Tailscale address is picked, else the first RFC 1918 / ULA address; with none the link does not listen.",
   "gateway.desktopLink.port":
-    "TCP port for the desktop listener. Use a port separate from the main gateway port, which stays on loopback.",
+    "TCP port for the desktop listener, separate from the main gateway port. Unset: the first free port from the gateway port + 1 (at most 20 tries), kept in <state>/desktop/link.json.",
   "gateway.desktopLink.tls":
-    "TLS key pair for the desktop listener (required). A self-signed pair is fine; its SHA-256 fingerprint is pinned in the pairing block.",
+    "TLS key pair for the desktop listener (TLS only). Unset: a self-signed pair is created at first start in <state>/desktop/ and reused; its SHA-256 fingerprint is pinned in the pairing block.",
   "gateway.desktopLink.tls.certFile":
     "PEM certificate path for the desktop listener. Keep it stable: a new certificate changes the pinned fingerprint and devices must pair again.",
   "gateway.desktopLink.tls.keyFile":

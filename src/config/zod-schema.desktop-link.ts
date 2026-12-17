@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { listDesktopLinkConfigIssues } from "./desktop-link.js";
 
-/** gateway.desktopLink (docs/design/desktop-link.md §1). Off by default. */
+/** gateway.desktopLink (docs/design/desktop-link.md §1). On by default. */
 export const GatewayDesktopLinkSchema = z
   .object({
     statusMinMs: z.number().int().positive().max(2147483647).optional(),

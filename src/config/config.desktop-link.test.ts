@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  isDesktopLinkEnabled,
   isUnspecifiedAddress,
   listDesktopLinkConfigIssues,
   resolveDesktopLinkConfig,
@@ -9,11 +10,30 @@ import { validateConfigObject } from "./validation.js";
 const TLS = { certFile: "/tmp/desktop-cert.pem", keyFile: "/tmp/desktop-key.pem" };
 
 describe("gateway.desktopLink config (desktop-link §1, §5)", () => {
-  it("is off by default: no config resolves to no listener", () => {
-    expect(resolveDesktopLinkConfig(undefined)).toBeNull();
-    expect(resolveDesktopLinkConfig({})).toBeNull();
-    expect(resolveDesktopLinkConfig({ bind: "192.0.2.10", port: 18800, tls: TLS })).toBeNull();
+  it("is on by default: no config resolves to a link with everything picked at start", () => {
+    const picked = {
+      bind: null,
+      port: null,
+      certFile: null,
+      keyFile: null,
+      deskHosts: [],
+      deskPorts: [40830, 40839],
+    };
+    expect(resolveDesktopLinkConfig(undefined)).toEqual(picked);
+    expect(resolveDesktopLinkConfig({})).toEqual(picked);
+    expect(resolveDesktopLinkConfig({ bind: "192.0.2.10", port: 18800, tls: TLS })).toMatchObject({
+      bind: "192.0.2.10",
+      port: 18800,
+    });
     expect(validateConfigObject({}).ok).toBe(true);
+    expect(validateConfigObject({ gateway: { desktopLink: {} } }).ok).toBe(true);
+  });
+
+  it("enabled: false is the only way off", () => {
+    expect(isDesktopLinkEnabled(undefined)).toBe(true);
+    expect(isDesktopLinkEnabled({})).toBe(true);
+    expect(isDesktopLinkEnabled({ enabled: false })).toBe(false);
+    expect(resolveDesktopLinkConfig({ enabled: false, bind: "192.0.2.10" })).toBeNull();
   });
 
   it("refuses a bind of 0.0.0.0 and ::", () => {
@@ -47,9 +67,10 @@ describe("gateway.desktopLink config (desktop-link §1, §5)", () => {
     }
   });
 
-  it("refuses a missing bind or a host name", () => {
+  it("an unset bind is picked; an empty bind or a host name is refused", () => {
+    expect(listDesktopLinkConfigIssues({ enabled: true, port: 18800, tls: TLS })).toEqual([]);
     expect(
-      listDesktopLinkConfigIssues({ enabled: true, port: 18800, tls: TLS }).map((i) => i.path),
+      listDesktopLinkConfigIssues({ bind: " ", port: 18800, tls: TLS }).map((i) => i.path),
     ).toEqual(["bind"]);
     expect(
       listDesktopLinkConfigIssues({ enabled: true, bind: "localhost", port: 18800, tls: TLS }).map(
@@ -58,8 +79,11 @@ describe("gateway.desktopLink config (desktop-link §1, §5)", () => {
     ).toEqual(["bind"]);
   });
 
-  it("requires TLS (cert and key)", () => {
-    const issues = listDesktopLinkConfigIssues({ enabled: true, bind: "192.0.2.10", port: 18800 });
+  it("TLS is required: unset creates a pair; a set tls needs both files", () => {
+    expect(listDesktopLinkConfigIssues({ enabled: true, bind: "192.0.2.10", port: 18800 })).toEqual(
+      [],
+    );
+    const issues = listDesktopLinkConfigIssues({ bind: "192.0.2.10", tls: {} });
     expect(issues.map((i) => i.path)).toEqual(["tls.certFile", "tls.keyFile"]);
     const res = validateConfigObject({
       gateway: { desktopLink: { enabled: true, bind: "192.0.2.10", port: 18800, tls: {} } },

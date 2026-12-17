@@ -19,6 +19,7 @@ import {
   readConfigFileSnapshot,
   writeConfigFile,
 } from "../config/config.js";
+import { isDesktopLinkEnabled } from "../config/desktop-link.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
 import { resolveMainSessionKey } from "../config/sessions.js";
@@ -70,7 +71,7 @@ import { createAuthRateLimiter, type AuthRateLimiter } from "./auth-rate-limit.j
 import { startChannelHealthMonitor } from "./channel-health-monitor.js";
 import { startGatewayConfigReloader } from "./config-reload.js";
 import type { ControlUiRootState } from "./control-ui.js";
-import { setActiveDesktopLinkServer } from "./desktop-link/runtime.js";
+import { setActiveDesktopLinkServer, setDesktopLinkOffReason } from "./desktop-link/runtime.js";
 import { type DesktopLinkServer, startDesktopLinkServer } from "./desktop-link/server.js";
 import {
   GATEWAY_EVENT_UPDATE_AVAILABLE,
@@ -943,12 +944,21 @@ export async function startGatewayServer(
         logTailscale,
       });
 
-  // desktop-link §1: a separate TLS listener, only when enabled (off by default).
+  // desktop-link §1: a separate TLS listener, on by default (`enabled: false` turns it off).
   let desktopLink: DesktopLinkServer | null = null;
-  if (!minimalTestGateway && cfgAtStart.gateway?.desktopLink?.enabled === true) {
+  // Test gateways (like the canvas host) do not start the default listener on a host address
+  // unless a test sets gateway.desktopLink itself.
+  const desktopLinkSkippedInTests =
+    Boolean(process.env.VITEST) && cfgAtStart.gateway?.desktopLink === undefined;
+  if (
+    !minimalTestGateway &&
+    !desktopLinkSkippedInTests &&
+    isDesktopLinkEnabled(cfgAtStart.gateway?.desktopLink)
+  ) {
     try {
       desktopLink = await startDesktopLinkServer({
         config: cfgAtStart,
+        gatewayPort: port,
         getConfig: () => loadConfig(),
         log: {
           info: (msg) => log.info(msg),
@@ -959,6 +969,7 @@ export async function startGatewayServer(
       });
       setActiveDesktopLinkServer(desktopLink);
     } catch (err) {
+      setDesktopLinkOffReason("it failed to start; see the gateway log");
       log.warn(`desktop link failed to start: ${String(err)}`);
     }
   }

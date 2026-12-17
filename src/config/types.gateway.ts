@@ -390,13 +390,13 @@ export type GatewayToolsConfig = {
 export type GatewayDesktopLinkConfig = {
   /** Minimum interval between status pushes for one session (default 1000 ms). */
   statusMinMs?: number;
-  /** Default: false. When off nothing listens and nothing changes. */
+  /** Default: on (§1). `false` is the only way off; then nothing listens. */
   enabled?: boolean;
-  /** Explicit IP address to bind (never 0.0.0.0 / ::), e.g. the WireGuard address. */
+  /** IP address to bind (never 0.0.0.0 / ::). Unset: a private address is picked at start. */
   bind?: string;
-  /** TCP port of the desktop listener (separate from the main gateway port). */
+  /** TCP port (separate from the gateway port). Unset: picked once, kept in link.json. */
   port?: number;
-  /** TLS is required: PEM certificate and key (self-signed is fine; its SHA-256 is pinned). */
+  /** TLS only: PEM certificate and key. Unset: a self-signed pair in `<state>/desktop/`. */
   tls?: {
     certFile?: string;
     keyFile?: string;

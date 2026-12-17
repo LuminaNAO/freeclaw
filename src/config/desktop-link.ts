@@ -11,10 +11,13 @@ export const DESKTOP_LINK_PATH = "/desktop";
 export const DEFAULT_DESK_PORTS: [number, number] = [40830, 40839];
 
 export type ResolvedDesktopLinkConfig = {
-  bind: string;
-  port: number;
-  certFile: string;
-  keyFile: string;
+  /** Explicit bind, or null: a private address is picked at start (§1). */
+  bind: string | null;
+  /** Explicit port, or null: picked once and kept in `<state>/desktop/link.json` (§1). */
+  port: number | null;
+  /** Explicit TLS files, or null: a self-signed pair in `<state>/desktop/` (§1). */
+  certFile: string | null;
+  keyFile: string | null;
   /** §7: addresses a desk link may point at besides `bind` (brackets stripped). */
   deskHosts: string[];
   /** §7: the agentdesk VNC + web port block, inclusive. */
@@ -115,19 +118,22 @@ export function isUnspecifiedAddress(address: string): boolean {
 }
 
 /**
- * §1 rules for an enabled link: an explicit IP bind (never 0.0.0.0 / ::), a valid port, and
- * TLS cert + key files. Returns the problems; an empty list means the config is usable.
- * A disabled (or absent) link has no problems: nothing listens.
+ * §1 rules for an enabled link (on by default; every key optional). An explicit `bind` is used
+ * as written; only 0.0.0.0 / :: (and names, zone ids) are refused. A set `port` must be valid.
+ * TLS is required: `tls` unset means a self-signed pair is created; set, it needs both files.
+ * Returns the problems; an empty list means the config is usable. A disabled link has none.
  */
 export function listDesktopLinkConfigIssues(
   cfg: GatewayDesktopLinkConfig | undefined,
 ): Array<{ path: string; message: string }> {
-  if (!cfg || cfg.enabled !== true) {
+  if (!isDesktopLinkEnabled(cfg) || !cfg) {
     return [];
   }
   const issues: Array<{ path: string; message: string }> = [];
-  const bind = typeof cfg.bind === "string" ? cfg.bind.trim() : "";
-  if (!bind) {
+  const bind = typeof cfg.bind === "string" ? cfg.bind.trim() : undefined;
+  if (bind === undefined) {
+    // unset: a private address is picked at start
+  } else if (!bind) {
     issues.push({ path: "bind", message: "desktopLink.bind must be an explicit IP address" });
   } else if (bind.includes("%")) {
     issues.push({
@@ -142,16 +148,20 @@ export function listDesktopLinkConfigIssues(
       message: "desktopLink.bind must not be 0.0.0.0 or :: (use an explicit interface address)",
     });
   }
-  if (typeof cfg.port !== "number" || !Number.isInteger(cfg.port) || cfg.port <= 0) {
-    issues.push({ path: "port", message: "desktopLink.port must be a positive integer" });
-  } else if (cfg.port > 65535) {
-    issues.push({ path: "port", message: "desktopLink.port must be <= 65535" });
+  if (cfg.port !== undefined) {
+    if (typeof cfg.port !== "number" || !Number.isInteger(cfg.port) || cfg.port <= 0) {
+      issues.push({ path: "port", message: "desktopLink.port must be a positive integer" });
+    } else if (cfg.port > 65535) {
+      issues.push({ path: "port", message: "desktopLink.port must be <= 65535" });
+    }
   }
-  if (!cfg.tls?.certFile?.trim()) {
-    issues.push({ path: "tls.certFile", message: "desktopLink requires TLS: tls.certFile" });
-  }
-  if (!cfg.tls?.keyFile?.trim()) {
-    issues.push({ path: "tls.keyFile", message: "desktopLink requires TLS: tls.keyFile" });
+  if (cfg.tls !== undefined) {
+    if (!cfg.tls?.certFile?.trim()) {
+      issues.push({ path: "tls.certFile", message: "desktopLink requires TLS: tls.certFile" });
+    }
+    if (!cfg.tls?.keyFile?.trim()) {
+      issues.push({ path: "tls.keyFile", message: "desktopLink requires TLS: tls.keyFile" });
+    }
   }
   if (cfg.deskHosts !== undefined) {
     if (!Array.isArray(cfg.deskHosts)) {
@@ -195,19 +205,23 @@ export function isDesktopLinkEnabled(cfg: GatewayDesktopLinkConfig | undefined):
   return cfg?.enabled !== false;
 }
 
-/** The usable config for an enabled link, or null when disabled or invalid. */
+/**
+ * The usable config for an enabled link (on by default), or null when `enabled: false` or
+ * invalid. Unset keys stay null and are filled at start (§1).
+ */
 export function resolveDesktopLinkConfig(
   cfg: GatewayDesktopLinkConfig | undefined,
 ): ResolvedDesktopLinkConfig | null {
-  if (!cfg || cfg.enabled !== true || listDesktopLinkConfigIssues(cfg).length > 0) {
+  if (!isDesktopLinkEnabled(cfg) || listDesktopLinkConfigIssues(cfg).length > 0) {
     return null;
   }
+  const bind = cfg?.bind?.trim();
   return {
-    bind: cfg.bind!.trim().replace(/^\[|\]$/g, ""),
-    port: cfg.port!,
-    certFile: cfg.tls!.certFile!.trim(),
-    keyFile: cfg.tls!.keyFile!.trim(),
-    deskHosts: (cfg.deskHosts ?? []).map((h) => h.trim().replace(/^\[|\]$/g, "")),
-    deskPorts: cfg.deskPorts ? [cfg.deskPorts[0], cfg.deskPorts[1]] : [...DEFAULT_DESK_PORTS],
+    bind: bind ? bind.replace(/^\[|\]$/g, "") : null,
+    port: cfg?.port ?? null,
+    certFile: cfg?.tls?.certFile?.trim() || null,
+    keyFile: cfg?.tls?.keyFile?.trim() || null,
+    deskHosts: (cfg?.deskHosts ?? []).map((h) => h.trim().replace(/^\[|\]$/g, "")),
+    deskPorts: cfg?.deskPorts ? [cfg.deskPorts[0], cfg.deskPorts[1]] : [...DEFAULT_DESK_PORTS],
   };
 }

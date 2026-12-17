@@ -45,7 +45,10 @@ describe("desktop_desk tool (desktop-link §7)", () => {
     expect(
       shouldOfferDesktopDeskTool({ config: cfg, agentSessionKey: "agent:main:signal:group:g1" }),
     ).toBe(true);
-    expect(shouldOfferDesktopDeskTool({ config: {}, agentSessionKey: A_DM })).toBe(false);
+    // On by default (§1): only enabled: false turns it off.
+    const off = { gateway: { desktopLink: { enabled: false } } };
+    expect(shouldOfferDesktopDeskTool({ config: {}, agentSessionKey: A_DM })).toBe(true);
+    expect(shouldOfferDesktopDeskTool({ config: off, agentSessionKey: A_DM })).toBe(false);
     expect(shouldOfferDesktopDeskTool({ config: cfg, agentSessionKey: "agent:main:main" })).toBe(
       false,
     );

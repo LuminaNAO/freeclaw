@@ -32,7 +32,7 @@ function canonicalIpHost(address: string): string | null {
 /** The allowed desk hosts (canonical spelling): the bind address plus `deskHosts`. */
 export function allowedDeskHosts(cfg: Pick<ResolvedDesktopLinkConfig, "bind" | "deskHosts">) {
   const out = new Set<string>();
-  for (const address of [cfg.bind, ...cfg.deskHosts]) {
+  for (const address of [...(cfg.bind ? [cfg.bind] : []), ...cfg.deskHosts]) {
     const host = canonicalIpHost(address);
     if (host) {
       out.add(host);

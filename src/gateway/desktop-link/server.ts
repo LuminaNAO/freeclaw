@@ -10,6 +10,7 @@ import {
   isUnspecifiedAddress,
   resolveDesktopLinkConfig,
 } from "../../config/desktop-link.js";
+import { resolveGatewayPort } from "../../config/paths.js";
 import { resolveStorePath } from "../../config/sessions/paths.js";
 import { resolveSessionStoreTargets } from "../../config/sessions/targets.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
@@ -29,6 +30,13 @@ import {
 } from "./commands.js";
 import { normalizeCertSha256 } from "./desk.js";
 import { createDesktopLinkHub, type DesktopLinkHub, type DesktopSubscriber } from "./hub.js";
+import {
+  DESKTOP_LINK_NO_PRIVATE_ADDRESS,
+  DESKTOP_LINK_NO_PRIVATE_ADDRESS_REASON,
+  ensureDesktopLinkTlsFiles,
+  pickPrivateAddress,
+  resolveDesktopLinkPort,
+} from "./listen-defaults.js";
 import {
   createDesktopLogPulls,
   DESKTOP_LOGS_MAX_FRAME_BYTES,
@@ -50,6 +58,7 @@ import {
   createSignalListGroups,
   type DesktopRosterCache,
 } from "./rosters.js";
+import { setDesktopLinkOffReason } from "./runtime.js";
 import { buildDesktopScope, desktopScopeFingerprint } from "./scope-announce.js";
 import { parseDesktopSessionTarget } from "./scope.js";
 import { readDesktopSessionStatus } from "./session-status.js";
@@ -73,7 +82,8 @@ import {
 /**
  * docs/design/desktop-link.md §1-§4 and §6: the separate TLS WebSocket listener `/desktop`, and
  * on the same listener `GET /desktop/blob/<sha256>` for canvas files.
- * Started only when `gateway.desktopLink.enabled` is true and the config is valid.
+ * On by default: started unless `gateway.desktopLink.enabled` is false; unset bind, port and
+ * TLS are picked at start (§1).
  */
 
 const MAX_MESSAGE_BYTES = 64 * 1024;
@@ -169,6 +179,12 @@ export type StartDesktopLinkParams = {
   /** §13: log pull inactivity timeout and total bound (tests lower them). */
   logsTimeoutMs?: number;
   logsMaxBytes?: number;
+  /** §1: the main gateway port; an unset link port is the first free one above it. */
+  gatewayPort?: number;
+  /** §1: where link.json and the self-signed pair live (default `<state>/desktop`). */
+  stateDir?: string;
+  /** §1: picks the bind when none is set (tests inject one); defaults to the host's interfaces. */
+  pickBind?: () => string | null;
 };
 
 /** §1: true only when a listening socket is bound to one explicit address (never a wildcard). */
@@ -214,18 +230,43 @@ function fail(ws: WebSocket, code: string, message: string, closeCode = 4400) {
 export async function startDesktopLinkServer(
   params: StartDesktopLinkParams,
 ): Promise<DesktopLinkServer | null> {
-  const resolved = resolveDesktopLinkConfig(params.config.gateway?.desktopLink);
-  if (!resolved) {
+  const linkCfg = resolveDesktopLinkConfig(params.config.gateway?.desktopLink);
+  if (!linkCfg) {
+    return null;
+  }
+  const log = params.log;
+  const store = params.store ?? createDesktopLinkStore();
+  const stateDir = params.stateDir ?? store.dir;
+  // §1: an explicit bind is used as written; unset, a private address is picked.
+  const bind = linkCfg.bind ?? (params.pickBind ?? pickPrivateAddress)();
+  if (!bind) {
+    log?.warn(DESKTOP_LINK_NO_PRIVATE_ADDRESS);
+    setDesktopLinkOffReason(DESKTOP_LINK_NO_PRIVATE_ADDRESS_REASON);
     return null;
   }
   // Defence in depth: the config schema already refuses these.
-  if (isUnspecifiedAddress(resolved.bind)) {
+  if (isUnspecifiedAddress(bind)) {
     throw new Error("desktop link: refusing to bind 0.0.0.0 / ::");
   }
+  const port =
+    linkCfg.port ??
+    (await resolveDesktopLinkPort({
+      dir: stateDir,
+      host: bind,
+      gatewayPort: params.gatewayPort ?? resolveGatewayPort(params.config),
+    }));
+  if (port === null) {
+    throw new Error(
+      "desktop link: no free port in the 20 above the gateway port; set gateway.desktopLink.port",
+    );
+  }
+  const tlsFiles =
+    linkCfg.certFile && linkCfg.keyFile
+      ? { certFile: linkCfg.certFile, keyFile: linkCfg.keyFile }
+      : await ensureDesktopLinkTlsFiles(stateDir);
+  const resolved = { ...linkCfg, bind, port, ...tlsFiles };
   const getConfig = params.getConfig ?? (() => params.config);
-  const log = params.log;
   const tls = await loadDesktopLinkTls(resolved);
-  const store = params.store ?? createDesktopLinkStore();
   // §10: set below, once the hub exists; a roster load re-checks every device's scope.
   let onRosterRefresh: () => void = () => {};
   const rosters = createDesktopRosterCache({
@@ -979,6 +1020,7 @@ export async function startDesktopLinkServer(
   blobTimer.unref?.();
 
   accepting = true;
+  setDesktopLinkOffReason(null);
   log?.info(`desktop link listening on wss://${resolved.bind}:${address.port}${DESKTOP_LINK_PATH}`);
 
   return {

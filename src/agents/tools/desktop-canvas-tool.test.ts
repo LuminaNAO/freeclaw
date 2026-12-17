@@ -70,7 +70,10 @@ describe("desktop_canvas tool (desktop-link §6)", () => {
     expect(
       shouldOfferDesktopCanvasTool({ config: cfg, agentSessionKey: "agent:main:signal:group:g1" }),
     ).toBe(true);
-    expect(shouldOfferDesktopCanvasTool({ config: {}, agentSessionKey: A_DM })).toBe(false);
+    // On by default (§1): only enabled: false turns it off.
+    const off = { gateway: { desktopLink: { enabled: false } } };
+    expect(shouldOfferDesktopCanvasTool({ config: {}, agentSessionKey: A_DM })).toBe(true);
+    expect(shouldOfferDesktopCanvasTool({ config: off, agentSessionKey: A_DM })).toBe(false);
     for (const key of ["agent:main:main", "agent:main:cron:x", "agent:main:subagent:1"]) {
       expect(shouldOfferDesktopCanvasTool({ config: cfg, agentSessionKey: key })).toBe(false);
     }

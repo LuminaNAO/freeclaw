@@ -17,6 +17,7 @@ import { resolveGatewayService } from "../daemon/service.js";
 import { hasAmbiguousGatewayAuthModeConfig } from "../gateway/auth-mode-policy.js";
 import { resolveGatewayAuth } from "../gateway/auth.js";
 import { buildGatewayConnectionDetails } from "../gateway/call.js";
+import { noteDesktopLinkHealth } from "../gateway/desktop-link/doctor.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime } from "../runtime.js";
@@ -331,6 +332,7 @@ export async function doctorCommand(
   await noteMemorySearchHealth(cfg, { gatewayMemoryProbe });
   await noteMailConnectorHealth(cfg);
   await noteSignalCallNotesHealth(cfg);
+  noteDesktopLinkHealth(cfg);
   await maybeRepairGatewayDaemon({
     cfg,
     runtime,

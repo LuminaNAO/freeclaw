@@ -107,7 +107,9 @@ export function createDesktopDeskTool(opts: DesktopDeskToolOptions): AnyAgentToo
       let url: string | null = null;
       // A close may name the desk it closes; when it does, the same rules apply.
       if (action === "show" || (typeof params.url === "string" && params.url.trim())) {
-        const checked = checkDeskUrl(params.url, resolved);
+        // §1: a picked bind is known from the running listener.
+        const bind = resolved.bind ?? getActiveDesktopLinkServer()?.host ?? null;
+        const checked = checkDeskUrl(params.url, { ...resolved, bind });
         if (!checked.ok) {
           return jsonResult({ status: "refused", reason: "url", message: checked.reason });
         }

@@ -24,8 +24,13 @@ import { emitDesktopDelivery } from "../../infra/desktop-delivery-events.js";
 import { rawDataToString } from "../../infra/ws.js";
 import { getDeterministicFreePortBlock } from "../../test-utils/ports.js";
 import { desktopLinkHandlers } from "../server-methods/desktop-link.js";
+import { DESKTOP_LINK_NO_PRIVATE_ADDRESS } from "./listen-defaults.js";
 import { desktopChallengePayload, type DesktopStatus } from "./protocol.js";
-import { setActiveDesktopLinkServer } from "./runtime.js";
+import {
+  getDesktopLinkOffReason,
+  setActiveDesktopLinkServer,
+  setDesktopLinkOffReason,
+} from "./runtime.js";
 import {
   isExplicitBoundAddress,
   startDesktopLinkServer,
@@ -304,13 +309,98 @@ afterEach(async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe("desktop link listener (desktop-link §5)", () => {
-  it("is off by default: nothing listens", async () => {
-    const res = await startDesktopLinkServer({ config: {} as OpenClawConfig });
-    expect(res).toBeNull();
-    expect(await start({ enabled: false })).toBeNull();
+/** An OS-picked free port with the next one free too, never in 40700-40899. */
+async function freeGatewayPort(): Promise<number> {
+  for (let i = 0; i < 50; i += 1) {
+    const port = await new Promise<number>((resolve) => {
+      const probe = net.createServer();
+      probe.listen(0, "127.0.0.1", () => {
+        const p = (probe.address() as net.AddressInfo).port;
+        probe.close(() => resolve(p));
+      });
+    });
+    if (port + 1 <= 65535 && (port + 1 < 40700 || port > 40899)) {
+      return port;
+    }
+  }
+  throw new Error("no free port");
+}
+
+describe("desktop link on by default (desktop-link §1, §5)", () => {
+  it("no config: listens on the picked address, a free port kept across restarts, and a created key pair", async () => {
+    const stateDir = path.join(dir, "desktop");
+    const gatewayPort = await freeGatewayPort();
+    const opts = {
+      config: {} as OpenClawConfig,
+      store: createDesktopLinkStore({ dir: stateDir }),
+      gatewayPort,
+      // Tests may bind 127.0.0.1; the real picker is covered in listen-defaults.test.ts.
+      pickBind: () => "127.0.0.1",
+      listGroups: async () => [],
+      sessionStorePath: path.join(dir, "sessions.json"),
+    };
+    const first = (await startDesktopLinkServer(opts))!;
+    expect(first).not.toBeNull();
+    expect(first.host).toBe("127.0.0.1");
+    expect(first.port).toBeGreaterThan(gatewayPort);
+    expect(first.port).toBeLessThanOrEqual(gatewayPort + 20);
+    expect(fs.statSync(path.join(stateDir, "link-key.pem")).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(fs.readFileSync(path.join(stateDir, "link.json"), "utf8")).port).toBe(
+      first.port,
+    );
+    // TLS only: the pinned fingerprint is the created certificate's.
+    const c = new Client(`wss://127.0.0.1:${first.port}/desktop`, first.fingerprintSha256);
+    clients.push(c);
+    await new Promise<void>((resolve, reject) => {
+      c.ws.once("open", () => resolve());
+      c.ws.once("error", reject);
+    });
+    c.close();
+    await first.close();
+    // A restart keeps the port and reuses the key pair.
+    const second = (await startDesktopLinkServer(opts))!;
+    expect(second.port).toBe(first.port);
+    expect(second.fingerprintSha256).toBe(first.fingerprintSha256);
+    await second.close();
   });
 
+  it("enabled: false = no listener", async () => {
+    const stateDir = path.join(dir, "desktop");
+    expect(
+      await startDesktopLinkServer({
+        config: { gateway: { desktopLink: { enabled: false } } } as OpenClawConfig,
+        store: createDesktopLinkStore({ dir: stateDir }),
+        pickBind: () => "127.0.0.1",
+      }),
+    ).toBeNull();
+    expect(await start({ enabled: false })).toBeNull();
+    expect(fs.existsSync(stateDir)).toBe(false);
+  });
+
+  it("no private address: no listener, one log line, and pairing says why", async () => {
+    const warn = vi.fn();
+    const res = await startDesktopLinkServer({
+      config: {} as OpenClawConfig,
+      store: createDesktopLinkStore({ dir: path.join(dir, "desktop") }),
+      pickBind: () => null,
+      log: { info: () => {}, warn },
+    });
+    expect(res).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toBe(DESKTOP_LINK_NO_PRIVATE_ADDRESS);
+    expect(getDesktopLinkOffReason()).toBe("no private address; set gateway.desktopLink.bind");
+    setDesktopLinkOffReason(null);
+  });
+
+  it("an explicit config is used as is (explicit bind, port and TLS files)", async () => {
+    const s = (await start())!;
+    expect(s.host).toBe("127.0.0.1");
+    expect(fs.existsSync(path.join(dir, "desktop", "link.json"))).toBe(false);
+    expect(fs.existsSync(path.join(dir, "desktop", "link-key.pem"))).toBe(false);
+  });
+});
+
+describe("desktop link listener (desktop-link §5)", () => {
   it("refuses 0.0.0.0 in every spelling even if the schema were bypassed", async () => {
     const tls = makeSelfSignedCert(dir);
     const port = await getDeterministicFreePortBlock({ offsets: [0] });
