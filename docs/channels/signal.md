@@ -411,8 +411,8 @@ Call notes need three binaries that stock signal-cli does not ship: the signal-c
 `build.sh`, for contributors only. Java 25 or newer comes from the system.
 
 ```bash
-openclaw signal call-notes install            # per user, then turns call notes on
-sudo openclaw signal call-notes install --shared   # once per host, for every agent user
+openclaw signal call-notes install --url <bundle>            # per user, then turns call notes on
+sudo openclaw signal call-notes install --shared --url <bundle>   # once per host, for every agent user
 openclaw signal call-notes setup              # point the config at the kit (after a shared install)
 ```
 
