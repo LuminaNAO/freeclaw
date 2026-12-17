@@ -28,7 +28,7 @@ export const SIGNAL_CALL_KIT_PIN = {
   assets: {
     x86_64: {
       url: null,
-      sha256: "98e2eda050c985c3b1febdbc4a065f66ac11fb50530094f7fc61c8273c241b6b",
+      sha256: "8e2d55a2492a4abd2823b079358925f3c36f09893f8dfa2dcaab3a4f9d9b5fc9",
     },
   } as Partial<Record<CallKitArch, { url: string | null; sha256: string }>>,
 };
