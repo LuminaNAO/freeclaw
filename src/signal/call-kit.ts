@@ -17,15 +17,20 @@ import { listSignalAccountIds, resolveSignalAccount } from "./accounts.js";
  * into a shared root-owned prefix. Nothing is built here; the kit repo's build.sh builds bundles.
  */
 
-/** The one place the kit is pinned: version, and per architecture the bundle URL and sha256. */
+/**
+ * The one place the kit is pinned: version, and per architecture the bundle URL and sha256.
+ * While the kit repo is private (§6.8.3) there is no public URL: the bundle comes from the artifact
+ * store (`install --url`, the fccc registry for provisioned agents) and is still checked against
+ * this sha256. Once public, `url` is the repo's release asset.
+ */
 export const SIGNAL_CALL_KIT_PIN = {
   version: "0.14.10-fc1",
   assets: {
     x86_64: {
-      url: "https://codeberg.org/LuminaNAO/signal-call-kit/releases/download/v0.14.10-fc1/signal-call-kit-0.14.10-fc1-linux-x86_64.tar.gz",
+      url: null,
       sha256: "98e2eda050c985c3b1febdbc4a065f66ac11fb50530094f7fc61c8273c241b6b",
     },
-  } as Partial<Record<CallKitArch, { url: string; sha256: string }>>,
+  } as Partial<Record<CallKitArch, { url: string | null; sha256: string }>>,
 };
 
 export type CallKitArch = "x86_64" | "aarch64";
@@ -329,12 +334,17 @@ export async function installCallKit(
     return result("already-installed");
   }
 
+  const source = opts.url ?? asset.url;
+  if (!source) {
+    throw new Error(
+      `the Signal call kit ${pin.version} has no public download yet: get the bundle from your artifact store, then: ${CALL_KIT_INSTALL_COMMAND} --url <file or URL>`,
+    );
+  }
   await fs.mkdir(root, { recursive: true, mode: 0o755 });
   const work = path.join(root, `.install-${pin.version}-${randomBytes(4).toString("hex")}`);
   await fs.mkdir(work, { mode: 0o700 });
   try {
     const bundle = path.join(work, callKitBundleName(pin.version, arch));
-    const source = opts.url ?? asset.url;
     log(`downloading ${source}`);
     await fetchBundle(source, bundle, opts.fetchImpl ?? fetch);
     const got = await sha256OfFile(bundle);
