@@ -231,29 +231,45 @@ foreseeable future. Build nothing of this now, but do not shape the code so that
 - The tests in 6.4 and 6.6 stay as they are; add one test that the core rejects any source that reports `send: true`
   while the call notes mode is in use (so nothing can speak by accident in this milestone).
 
-### 6.8 Build and ship the tunnels and the fork; every transcript line labelled (operator, 13 Dec 2026)
+### 6.8 The Signal call kit: one private repo, one signed bundle, pinned by FreeClaw (operator, 17 Dec 2026)
 
-Until now the group call never worked in production: the shipped signal-cli is stock and answers `getGroupCallAuth`
-with -32601, and the tunnels were hand-built and hand-copied. This section makes both reproducible and makes speaker
-labels a requirement (operator, 12 Dec 19:48).
+Calls need two things stock signal-cli does not ship: the fork's group-call additions (`getGroupCallAuth` and the
+opaque call message pass-through of §6.6) and the call audio engines (`signal-call-tunnel` for 1:1,
+`signal-group-call-tunnel` for groups, both on RingRTC). Today they live in two private repos and every machine builds
+them from source. This section turns them into one product that FreeClaw installs like any other pinned dependency.
 
-1. **Build and ship from this repo.** `scripts/build-call-tunnels.sh` builds `signal-call-tunnel` and
-   `signal-group-call-tunnel` from the call tunnel repo at a pinned commit, on RingRTC v2.76.0 (never older), and
-   `scripts/build-signal-cli-fork.sh` builds the signal-cli fork (0.14.10 + `getGroupCallAuth` + the opaque call
-   message pass-through of §6.6) at a pinned commit. Each install tree goes to a per-user path and carries a
-   `BUILD-INFO` file: for the tunnels the RingRTC tag and commit, the tunnel commit, the WebRTC artifact sha256 and each
-   binary's sha256; for the fork the upstream tag, the fork commit and each jar's sha256. Both scripts have a dry run
-   that prints the plan and the BUILD-INFO fields without building. No hand-copied binary again.
-2. **Runbook** in `docs/channels/signal.md`: build, install, and the config keys that point at the result
-   (`channels.signal.cliPath`, `callNotes.tunnelBin`, `callNotes.groupTunnelBin`), plus how to check what is installed
-   (`BUILD-INFO`).
-3. **Speaker labels end to end.** The group tunnel emits `participants` (join and leave, with the ACI) and debounced
-   `speaking` start/stop per participant. The transcript file has one line per turn: `[m:ss] Name: text`, where
-   `m:ss` is the turn's start in the call and the name comes from the group member list; a speaker the core cannot
-   name is `Unknown`. With no speaking events the file keeps one block plus who was in the call, and adds a warning
-   line that speaker attribution was unavailable.
-4. **Tests:** a fake group tunnel emitting participants and speaking for three members gives labelled turns; a fake
-   signal-cli answers `getGroupCallAuth`; a dry run of each build script checks paths and BUILD-INFO fields.
+1. **One repo, `signal-call-kit`** (private on our git server first; may become public later, unchanged):
+   `signal-cli/` (upstream signal-cli plus our commits, kept as a small, rebased patch series on an upstream tag),
+   `call-tunnel/` (the 1:1 and group tunnels; RingRTC as an upstream submodule pinned to v2.76.0 or newer), and one
+   `build.sh` that builds both reproducibly. Both existing histories are imported, nothing is rewritten.
+2. **One bundle per release**, `signal-call-kit-<version>-linux-<arch>.tar.gz`, version `<upstream signal-cli>-fc<N>`
+   (e.g. `0.14.10-fc1`): `bin/signal-cli`, `lib/*.jar`, `bin/signal-call-tunnel`, `bin/signal-group-call-tunnel`,
+   `BUILD-INFO` (upstream tag, kit commit, RingRTC tag, WebRTC artifact sha256) and `SHA256SUMS`. Lumina signs the
+   release tag and the bundle the same way as FreeClaw releases. Java 25+ comes from the system, not the bundle.
+3. **FreeClaw pins one kit version** (version, URL, sha256) and installs it: download, verify the sha256 (and the
+   signature once public), unpack read-only into `${XDG_DATA_HOME:-~/.local/share}/freeclaw/signal-call-kit/<version>`,
+   or on a multi-user host once into `/opt/freeclaw/signal-call-kit/<version>` (root-owned, read-only, shared by every
+   agent user). The config points `channels.signal.cliPath`, `callNotes.tunnelBin` and `callNotes.groupTunnelBin` at
+   that tree. Nothing is built on the agent's machine. Building from source stays possible for contributors
+   (`build.sh`), never the default. While the repo is private, the bundle URL is our artifact store (fccc registry for
+   provisioned agents); when public, the repo's release assets.
+4. **Default on.** When Signal is set up and the kit is installed, call notes are on; an explicit
+   `callNotes.enabled: false` is never touched. A stock signal-cli keeps working for messages with calls off, and the
+   doctor says why and how to install the kit. Updating the kit is a new pin and a new tree; the old tree is removed
+   after the gateway runs on the new one.
+5. **Isolation is per Linux user.** Each agent runs as its own user with its own signal-cli daemon (socket in that
+   user's runtime dir, mode 0700) and its own audio server (PipeWire, user service, lingering). signal-cli starts one
+   tunnel per call as its child and talks to it over the child's stdin/stdout: no socket, no port. The tunnel's audio
+   devices exist only in that user's audio server, and the recording is a 0600 file of that user. The tunnel binary
+   itself is shared and read-only. Two agents never share a Linux user. The doctor checks: kit version and sha256,
+   `cliPath` is the kit, the daemon answers `getGroupCallAuth`, the runtime dir is 0700, the audio server and
+   recorder answer, and a transcriber is configured.
+6. **Upstream.** `getGroupCallAuth` and the opaque message pass-through are offered to upstream signal-cli; whatever
+   upstream takes leaves the patch series. The tunnels stay in the kit.
+7. **Tests:** kit `build.sh --verify` builds twice and compares every sha256; FreeClaw installer: a pinned bundle
+   verifies and installs, a wrong sha256 refuses, a second run is a no-op, root-owned shared install read by two users;
+   config default applied only when Signal is set up and never over `enabled: false`; doctor cases for stock
+   signal-cli (-32601), missing tunnel, runtime dir not 0700, no audio server.
 
 ### 6.10 Leave, labels and turn boundaries (operator, 14 Dec 2026, after the first live group call)
 
