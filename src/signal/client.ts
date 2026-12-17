@@ -17,7 +17,10 @@ export type SignalRpcOptions = {
 
 export type { SignalRpcError, SignalRpcResponse, SignalSseEvent } from "./client-types.js";
 
-const DEFAULT_TIMEOUT_MS = 10_000;
+// 60s, not 10s: slow egress to Signal servers (observed ~30s per send on the
+// Wi-Fi-only house network, 2026-10-30 and again 2026-12-17) makes a 10s RPC
+// guard fail sends that actually succeed. The guard only fires on true stalls.
+const DEFAULT_TIMEOUT_MS = 60_000;
 
 function normalizeBaseUrl(url: string): string {
   const trimmed = url.trim();

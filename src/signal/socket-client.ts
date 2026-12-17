@@ -2,7 +2,10 @@ import net from "node:net";
 import { generateSecureUuid } from "../infra/secure-random.js";
 import type { SignalRpcResponse, SignalSseEvent } from "./client-types.js";
 
-const DEFAULT_TIMEOUT_MS = 10_000;
+// 60s, not 10s: slow egress to Signal servers (~30s per send observed on the
+// Wi-Fi-only house network, 2026-10-30 and 2026-12-17) makes a 10s guard fail
+// sends that actually succeed. Guard fires only on true stalls.
+const DEFAULT_TIMEOUT_MS = 60_000;
 // Large enough for a base64 attachment at the media cap; bounds a runaway line.
 export const SIGNAL_SOCKET_MAX_LINE_BYTES = 64 * 1024 * 1024;
 
@@ -228,7 +231,8 @@ export async function streamSocketEvents(params: {
     const sock = net.connect(params.socketPath);
     const subscribeTimer = setTimeout(
       () => finish(new Error("Signal subscribeReceive timed out (socket)")),
-      Math.max(1, params.subscribeTimeoutMs ?? DEFAULT_TIMEOUT_MS),
+      // Registration guard stays 10s — it's a quick handshake, not egress-bound.
+      Math.max(1, params.subscribeTimeoutMs ?? 10_000),
     );
     const onAbort = () => finish(null);
     params.abortSignal?.addEventListener("abort", onAbort, { once: true });
