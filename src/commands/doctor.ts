@@ -20,6 +20,7 @@ import { buildGatewayConnectionDetails } from "../gateway/call.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime } from "../runtime.js";
+import { noteSignalCallNotesHealth } from "../signal/call-notes-doctor.js";
 import { note } from "../terminal/note.js";
 import { stylePromptTitle } from "../terminal/prompt-style.js";
 import { shortenHomePath } from "../utils.js";
@@ -329,6 +330,7 @@ export async function doctorCommand(
     : { checked: false, ready: false };
   await noteMemorySearchHealth(cfg, { gatewayMemoryProbe });
   await noteMailConnectorHealth(cfg);
+  await noteSignalCallNotesHealth(cfg);
   await maybeRepairGatewayDaemon({
     cfg,
     runtime,

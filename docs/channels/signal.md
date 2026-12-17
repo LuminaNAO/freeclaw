@@ -384,7 +384,7 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
     joined;
   - `signal-group-call-tunnel` (RingRTC 2.76.0) at `callNotes.groupTunnelBin` (absolute path);
   - the SFU is `https://sfu.voip.signal.org`.
-  - both come with the Signal call kit (next section).
+  - both come from the Signal call kit (next section); never build or copy them by hand.
 
 ```json5
 {
@@ -539,6 +539,9 @@ Common failures:
 - Group messages ignored: group sender/mention gating blocks delivery.
 - Config validation errors after edits: run `openclaw doctor --fix`.
 - Signal missing from diagnostics: confirm `channels.signal.enabled: true`.
+- Calls not answered or group calls not joined: `openclaw doctor` checks the call notes part by part (kit
+  version and sha256, `cliPath` is the kit, a stock signal-cli answering `getGroupCallAuth` with -32601, a missing
+  tunnel, a runtime dir not 0700, no audio server or recorder, no transcriber) and prints the fix for each.
 
 Extra checks:
 
