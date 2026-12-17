@@ -157,6 +157,7 @@ import {
   buildEmbeddedSystemPrompt,
   createSystemPromptOverride,
 } from "../system-prompt.js";
+import { createThinkingReplayWrapper } from "../thinking-replay.js";
 import { dropThinkingBlocks } from "../thinking.js";
 import { collectAllowedToolNames } from "../tool-name-allowlist.js";
 import { installToolResultContextGuard } from "../tool-result-context-guard.js";
@@ -2109,6 +2110,10 @@ export async function runEmbeddedAttempt(
         );
         activeSession.agent.streamFn = wrapOllamaCompatNumCtx(activeSession.agent.streamFn, numCtx);
       }
+
+      // Models that keep their reasoning in history (Qwen) send it back as
+      // reasoning, never as text (openai-completions / anthropic-messages).
+      activeSession.agent.streamFn = createThinkingReplayWrapper(activeSession.agent.streamFn);
 
       applyExtraParamsToAgent(
         activeSession.agent,
