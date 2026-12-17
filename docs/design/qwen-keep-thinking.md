@@ -14,14 +14,13 @@ turn as an empty think block. After many of those the model stops thinking, keep
 
 - Qwen models keep their reasoning in history on every provider: remove `qwen` from the `llama.cpp` drop hints, and
   make sure no other rule drops Qwen thinking at send time. Gemma (and the other hints) keep the drop.
-- The reasoning goes back on the wire as reasoning, never as plain text: on `openai-completions` the assistant turn
-  carries it in the field the server streamed it in (`reasoning_content` for llama.cpp); on `anthropic-messages` as
-  a `thinking` block (no signature). Empty reasoning is not sent.
+- Nothing else: once the drop is gone, the model library already replays reasoning from the same model as
+  reasoning (`reasoning_content` on `openai-completions`, the field llama.cpp streams it in). No wrapper and no
+  conversion layer: the April drop was the bug, so the fix is to stop dropping, not to add code.
 - No new config, no per-model switch, no template change on the model side.
 
 ## 3. Acceptance
 
-Unit: a Qwen model on `llama.cpp` keeps thinking blocks in the outgoing history in both APIs; a Gemma model still
-drops them; the openai-completions payload carries `reasoning_content` on past assistant turns and no reasoning text
-in `content`. Live (operator, testclaw against a llama-server running Qwen4 with reasoning on): a multi-step tool task
+Unit: a Qwen model on `llama.cpp` keeps thinking blocks in the outgoing history (also when its id ends in `.gguf`);
+a Gemma model still drops them. Live (operator, testclaw against a llama-server running Qwen4 with reasoning on): a multi-step tool task
 finishes with a reply, every turn thinks, and the request log shows past reasoning in `reasoning_content`.
