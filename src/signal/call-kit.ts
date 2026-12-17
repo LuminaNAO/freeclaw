@@ -17,12 +17,17 @@ import { listSignalAccountIds, resolveSignalAccount } from "./accounts.js";
  * into a shared root-owned prefix. Nothing is built here; the kit repo's build.sh builds bundles.
  */
 
-/** The one place the kit is pinned: version, and per architecture the bundle URL and sha256. */
+/**
+ * The one place the kit is pinned: version, and per architecture the bundle URL and sha256.
+ * §6.8.3: while the kit repo is private the bundle comes from our artifact store, which is not a
+ * public URL, so `url` is empty and the install takes the store's copy with `--url` (the sha256 is
+ * still this pin's). When the repo is public, `url` becomes its release asset.
+ */
 export const SIGNAL_CALL_KIT_PIN = {
   version: "0.14.10-fc1",
   assets: {
     x86_64: {
-      url: "https://codeberg.org/LuminaNAO/signal-call-kit/releases/download/v0.14.10-fc1/signal-call-kit-0.14.10-fc1-linux-x86_64.tar.gz",
+      url: "",
       sha256: "98e2eda050c985c3b1febdbc4a065f66ac11fb50530094f7fc61c8273c241b6b",
     },
   } as Partial<Record<CallKitArch, { url: string; sha256: string }>>,
@@ -335,6 +340,11 @@ export async function installCallKit(
   try {
     const bundle = path.join(work, callKitBundleName(pin.version, arch));
     const source = opts.url ?? asset.url;
+    if (!source) {
+      throw new Error(
+        `the Signal call kit ${pin.version} has no public download yet: get ${callKitBundleName(pin.version, arch)} from your artifact store and run ${CALL_KIT_INSTALL_COMMAND} --url <file or URL>`,
+      );
+    }
     log(`downloading ${source}`);
     await fetchBundle(source, bundle, opts.fetchImpl ?? fetch);
     const got = await sha256OfFile(bundle);

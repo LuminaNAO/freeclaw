@@ -411,16 +411,17 @@ Call notes need three binaries that stock signal-cli does not ship: the signal-c
 `build.sh`, for contributors only. Java 25 or newer comes from the system.
 
 ```bash
-openclaw signal call-notes install            # per user, then turns call notes on
-sudo openclaw signal call-notes install --shared   # once per host, for every agent user
+openclaw signal call-notes install --url <bundle>            # per user, then turns call notes on
+sudo openclaw signal call-notes install --shared --url <bundle>   # once per host, for every agent user
 openclaw signal call-notes setup              # point the config at the kit (after a shared install)
 ```
 
 - **Install:** downloads the pinned bundle, refuses it unless its sha256 is the pin, checks every file against the
   bundle's `SHA256SUMS`, and unpacks it read-only into `${XDG_DATA_HOME:-~/.local/share}/freeclaw/signal-call-kit/<version>/`,
   or with `--shared` into `/opt/freeclaw/signal-call-kit/<version>/` (root-owned, read-only, shared by every agent
-  user). A second run with the tree in place does nothing. `--url` takes the bundle from another place (a file or
-  your artifact store); the sha256 is still the pin.
+  user). A second run with the tree in place does nothing. While the kit repo is private there is
+  no public download: fetch the bundle from your artifact store and pass it with `--url <file or URL>`; the sha256 is
+  still the pin.
 - **Default on:** when Signal is set up and the kit is installed, `install`, `setup` and the Signal onboarding step
   set `callNotes.enabled: true` and point `cliPath`, `callNotes.tunnelBin` and `callNotes.groupTunnelBin` at the kit
   tree (the per-user tree first, then the shared one). An explicit `callNotes.enabled: false` is never touched. A stock

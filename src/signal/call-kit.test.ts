@@ -124,6 +124,18 @@ describe("installCallKit (§6.8.3, §6.8.7)", () => {
     expect(await fs.readdir(callKitUserRoot(env))).toEqual([]);
   });
 
+  it("without a pinned URL (private phase) asks for --url and downloads nothing", async () => {
+    const pin: CallKitPin = {
+      version: VERSION,
+      assets: { x86_64: { url: "", sha256: "a".repeat(64) } },
+    };
+    const env = { XDG_DATA_HOME: path.join(tmp, "data") };
+    await expect(installCallKit({ env, pin, arch: "x86_64", fetchImpl: noFetch })).rejects.toThrow(
+      /artifact store.*--url/,
+    );
+    expect(await fs.readdir(callKitUserRoot(env))).toEqual([]);
+  });
+
   it("downloads from the pinned URL when no --url is given", async () => {
     const bundle = await makeFakeBundle();
     const body = await fs.readFile(bundle.file);

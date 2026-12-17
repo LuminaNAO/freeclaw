@@ -156,14 +156,14 @@ export async function checkCallNotes(
   }
 
   // 2. kit: the pinned version is installed and every file matches its sha256.
-  const kit = (deps.findKit ?? findInstalledCallKit)();
+  const kit = await (deps.findKit ?? findInstalledCallKit)();
   const version = SIGNAL_CALL_KIT_PIN.version;
   push(
     kit.ok
       ? {
           id: "kit",
           status: "ok",
-          detail: `Signal call kit ${kit.version} (sha256 ${kit.bundleSha256.slice(0, 12)}) at ${kit.dir}`,
+          detail: `Signal call kit ${kit.version} (sha256 ${kit.bundleSha256?.slice(0, 12) ?? "unknown"}) at ${kit.dir}`,
         }
       : {
           id: "kit",

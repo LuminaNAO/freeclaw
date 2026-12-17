@@ -41,13 +41,14 @@ function fakeKit() {
   const run = path.join(root, "run");
   fs.mkdirSync(run, { mode: 0o700 });
   fs.chmodSync(run, 0o700);
-  const findKit = (() => ({
+  const findKit: CallNotesCheckDeps["findKit"] = async () => ({
     ok: true,
     dir,
     version: SIGNAL_CALL_KIT_PIN.version,
     bundleSha256: "ab".repeat(32),
+    shared: false,
     paths,
-  })) as unknown as CallNotesCheckDeps["findKit"];
+  });
   return { root, dir, paths, run, findKit };
 }
 
@@ -129,7 +130,7 @@ describe("call notes doctor (§6.8.5)", () => {
     const cfg = cfgFor(kit, await fakeDaemon(kit.run, STOCK), {});
     const r = await checkCallNotes(
       cfg,
-      host(kit, { findKit: (() => ({ ok: false, reason: "no kit tree" })) as never }),
+      host(kit, { findKit: async () => ({ ok: false, reason: "no kit tree" }) }),
     );
     expect(byId(r, "kit")).toMatchObject({ status: "fail" });
     expect(byId(r, "kit")?.fix).toContain("call-notes install");
