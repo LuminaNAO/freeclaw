@@ -32,10 +32,11 @@ export type SignalArchiveRawConfig =
  * own message policy: a 1:1 call is answered when the caller may message the agent (dmPolicy /
  * allowFrom, trust gate); a group call is joined in any group the agent is in when the member who
  * started it may message the agent there (groupPolicy / groupAllowFrom, trust gate). There is no
- * separate call allow list. The agent never speaks and never starts a call. Off by default.
+ * separate call allow list. The agent never speaks and never starts a call. On by default once
+ * Signal is set up and the call kit is installed (§6.8.4); an explicit `enabled: false` stays off.
  */
 export type SignalCallNotesConfig = {
-  /** Answer and transcribe calls (default: false). */
+  /** Answer and transcribe calls. Written true by the call kit setup; false = off, never overwritten. */
   enabled?: boolean;
   /** Transcription language code (default: en). */
   language?: string;

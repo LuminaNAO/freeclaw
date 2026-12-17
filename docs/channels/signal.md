@@ -277,7 +277,8 @@ Trust boundary: the gate trusts the sender ids that the `signal-cli` daemon repo
 
 ## Call notes (1:1 voice calls)
 
-Off by default. With `channels.signal.callNotes.enabled`, the agent answers a 1:1 Signal voice call from anyone who
+On by default once Signal is set up and the [Signal call kit](#the-signal-call-kit-install) is installed;
+`channels.signal.callNotes.enabled: false` turns it off. With call notes on, the agent answers a 1:1 Signal voice call from anyone who
 may message it, records what the caller says, and when the call ends posts the transcript to the same 1:1 chat:
 
 ```
@@ -383,7 +384,7 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
     joined;
   - `signal-group-call-tunnel` (RingRTC 2.76.0) at `callNotes.groupTunnelBin` (absolute path);
   - the SFU is `https://sfu.voip.signal.org`.
-  - Build both as described in the next section, never by hand.
+  - both come with the Signal call kit (next section).
 
 ```json5
 {
@@ -401,87 +402,52 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
 }
 ```
 
-### Building the call tunnels and the signal-cli fork (runbook)
+### The Signal call kit (install)
 
-Call notes need three binaries that are not part of freeclaw:
-
-- `signal-call-tunnel` for 1:1 calls;
-- `signal-group-call-tunnel` for group calls;
-- the signal-cli fork with `getGroupCallAuth`.
-
-Two scripts in this repo build each of them from a pinned commit and install it into a per-user directory, with a
-`BUILD-INFO` file. Never copy a binary by hand: the `BUILD-INFO` is how you know what is running. Both scripts build
-in a temporary clean worktree of the source checkout you give them and never touch your checkout's files.
-
-**1. Check the plan** (builds nothing; prints the pinned commits, the install paths and the `BUILD-INFO` fields):
+Call notes need three binaries that stock signal-cli does not ship: the signal-cli fork with `getGroupCallAuth`,
+`signal-call-tunnel` (1:1) and `signal-group-call-tunnel` (groups). They come as one bundle, the Signal call kit
+(`signal-call-kit-<version>-linux-<arch>.tar.gz`), and freeclaw pins one version of it (version, URL, sha256 in
+`src/signal/call-kit.ts`). Nothing is built on the agent's machine; building the kit from source is the kit repo's
+`build.sh`, for contributors only. Java 25 or newer comes from the system.
 
 ```bash
-scripts/build-call-tunnels.sh --dry-run
-scripts/build-signal-cli-fork.sh --dry-run
+openclaw signal call-notes install            # per user, then turns call notes on
+sudo openclaw signal call-notes install --shared   # once per host, for every agent user
+openclaw signal call-notes setup              # point the config at the kit (after a shared install)
 ```
 
-**2. Build and install.** `--src` is a clone of the call tunnel repo or of the signal-cli fork that contains the
-pinned commit (fetch it first). Set `FREECLAW_CALL_TUNNEL_SRC` and `FREECLAW_SIGNAL_CLI_SRC` to skip `--src`.
-
-```bash
-scripts/build-call-tunnels.sh --src <call tunnel checkout>
-scripts/build-signal-cli-fork.sh --src <signal-cli fork checkout> --verify
-```
-
-- **Tunnels:**
-  - RingRTC is exactly v2.76.0 (the tag is checked against the pinned commit). WebRTC is RingRTC's prebuilt
-    artifact, checked against RingRTC's own sha256 pin.
-  - Needs `cargo`, `python3`, and the PulseAudio development files. The first build downloads the WebRTC artifact
-    (about 16 MB) once; later builds are incremental (`${XDG_CACHE_HOME:-~/.cache}/freeclaw/call-tunnels-build`).
-- **Fork:**
-  - Built by the fork's own `reproducible-builds/fc-build.sh`; needs a JDK 25 or newer.
-  - `--verify` builds twice and fails unless every jar is byte-identical.
-
-**3. Where it goes** (`--prefix DIR` overrides):
-
-| What    | Default install directory                                                                 |
-| ------- | ----------------------------------------------------------------------------------------- |
-| tunnels | `${XDG_DATA_HOME:-~/.local/share}/freeclaw/call-tunnels/<tunnel commit, 12 chars>/`       |
-| fork    | `${XDG_DATA_HOME:-~/.local/share}/freeclaw/signal-cli/<version>-<fork commit, 10 chars>/` |
-
-**4. `BUILD-INFO`** (`key=value`, one per line):
-
-- tunnels:
-  - `tunnelCommit`, `pinned`;
-  - `ringrtcTag`, `ringrtcCommit`;
-  - `webrtcVersion`, `webrtcArtifact`, `webrtcArtifactSha256`;
-  - `rustc`, `builtAt`;
-  - `sha256.signal-call-tunnel`, `sha256.signal-group-call-tunnel`.
-- fork:
-  - `version`, `upstreamTag`, `forkCommit`, `forkDirty`, `pinned`;
-  - `sourceDateEpoch`, `java`, `builtAt`;
-  - one `jar.<file>=<sha256>` per jar.
-
-To check what an agent runs, compare the sha256 of the binary its config points at with the `BUILD-INFO` next to
-it.
-
-**5. Point freeclaw at it** (absolute paths; the scripts print them):
+- **Install:** downloads the pinned bundle, refuses it unless its sha256 is the pin, checks every file against the
+  bundle's `SHA256SUMS`, and unpacks it read-only into `${XDG_DATA_HOME:-~/.local/share}/freeclaw/signal-call-kit/<version>/`,
+  or with `--shared` into `/opt/freeclaw/signal-call-kit/<version>/` (root-owned, read-only, shared by every agent
+  user). A second run with the tree in place does nothing. `--url` takes the bundle from another place (a file or
+  your artifact store); the sha256 is still the pin.
+- **Default on:** when Signal is set up and the kit is installed, `install`, `setup` and the Signal onboarding step
+  set `callNotes.enabled: true` and point `cliPath`, `callNotes.tunnelBin` and `callNotes.groupTunnelBin` at the kit
+  tree (the per-user tree first, then the shared one). An explicit `callNotes.enabled: false` is never touched. A stock
+  signal-cli keeps working for messages, with calls off.
+- **Update:** a new freeclaw pin installs a new tree beside the old one; `setup` switches the paths. After the
+  gateway runs on the new tree, `openclaw signal call-notes prune` removes the older trees the config no longer uses.
 
 ```json5
 {
   channels: {
     signal: {
-      cliPath: "<fork dir>/bin/signal-cli",
+      cliPath: "<kit dir>/bin/signal-cli",
       callNotes: {
         enabled: true,
-        tunnelBin: "<tunnels dir>/bin/signal-call-tunnel",
-        groupTunnelBin: "<tunnels dir>/bin/signal-group-call-tunnel",
+        tunnelBin: "<kit dir>/bin/signal-call-tunnel",
+        groupTunnelBin: "<kit dir>/bin/signal-group-call-tunnel",
       },
     },
   },
 }
 ```
 
+`<kit dir>` is the absolute install path, for example `/opt/freeclaw/signal-call-kit/0.14.10-fc1`.
+
 - `cliPath` takes effect when the gateway starts its own signal-cli daemon. An external daemon (`autoStart: false`)
-  must be started from the fork's `bin/signal-cli` yourself.
+  must be started from the kit's `bin/signal-cli` yourself.
 - A changed `cliPath` needs a channel restart; the tunnels are read at every call.
-- To move to a new pin, build it, then switch the paths. The old directory stays until you remove it, so going back
-  is just switching the paths back.
 
 ## Media + limits
 

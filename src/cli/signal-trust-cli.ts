@@ -14,6 +14,7 @@ import {
 } from "../signal/trust/store.js";
 import { getTerminalTableWidth, renderTable } from "../terminal/table.js";
 import { theme } from "../terminal/theme.js";
+import { registerSignalCallNotesCli } from "./signal-call-notes-cli.js";
 import { registerSignalLinkCli } from "./signal-link-cli.js";
 
 function resolveAccountOption(opts: { account?: unknown }): string {
@@ -51,6 +52,7 @@ function parseAgentUuidOrThrow(raw: string): string {
 export function registerSignalTrustCli(program: Command) {
   const signal = program.command("signal").description("Signal channel operator tools");
   registerSignalLinkCli(signal);
+  registerSignalCallNotesCli(signal);
   const trust = signal
     .command("trust")
     .description(
