@@ -6,32 +6,58 @@ A freeclaw gateway can serve a FreeClaw Desktop app that a paired human runs on 
 that human the agent's live work in the chats they share with the agent. This file is the gateway side only. The app
 is a separate repository; its contract with the gateway is section 4.
 
-## 1. Switch and listener
+## 1. Switch and listener (on by default, operator 17 Dec 2026)
 
-- Config `gateway.desktopLink`: `{ enabled: false (default), bind: "<address>", port: <int>, tls: { certFile,
-keyFile } }`.
-  - Off by default. When off, nothing listens and nothing changes.
-  - The listener is separate from the main gateway port, which stays where it is (loopback).
-  - It is TLS only, and `bind` must be an explicit address, never 0.0.0.0. On our hosts that is the WireGuard address.
-  - A self-signed key pair is fine. Its SHA-256 fingerprint is what the pairing block pins.
+- Config `gateway.desktopLink`: `{ enabled, bind, port, tls: { certFile, keyFile } }`. Every key is optional.
+  - **On by default on every install.** `enabled: false` is the only way to turn it off; nothing else is needed to turn
+    it on. An existing explicit config is used as it is.
+  - `bind` unset: the gateway picks a private address at start: a WireGuard or Tailscale interface address first,
+    else the first RFC 1918 / ULA address. Never 0.0.0.0, never loopback-only, never a public address. No private
+    address: no listener, and one log line and one doctor line say so (`gateway.desktopLink.bind` to set it).
+  - `port` unset: the first free port from the gateway port + 1 upward (at most 20 tries), chosen once and kept in
+    `<state>/desktop/link.json` so it stays the same across restarts.
+  - `tls` unset: a self-signed key pair is created at first start in `<state>/desktop/` (key 0600) and reused. Its
+    SHA-256 fingerprint is what the pairing message pins.
+  - The listener is separate from the main gateway port, which stays where it is (loopback). TLS only.
 - Its own WebSocket endpoint `/desktop`. Plain JSON messages. There is no other route on that listener.
 
-## 2. Pairing (by DM; no QR, no typed codes)
+## 2. Pairing: one simple path, no model judgement (operator 17 Dec 2026, replaces the old 2 and 2.1)
 
-- **New tool `desktop_pair`**, available to the agent in a Signal DM only. When the human asks in plain words to pair
-  their FreeClaw Desktop, the agent calls it.
-  - The tool creates a one-time token bound to the DM sender's Signal id: 32 random bytes, valid 10 minutes, single
-    use, and only its hash is stored.
-  - It returns the pairing block, which the agent sends back in that DM as one fenced block tagged `freeclaw-pair`:
-    `{ v: 1, agent: <display name>, url: "wss://<bind>:<port>/desktop", fp: "<sha256 of the TLS cert>",
-token: "<base64url>", exp: <unix seconds> }`.
-  - The tool refuses in a group, refuses when the link is disabled, and refuses a sender not in `allowFrom`.
-- **Claim:** the app connects and sends `{ type: "pair", token, deviceKey: <ed25519 public key>, deviceName }`.
-  - The gateway checks the token (hash, unused, not expired), then binds `deviceKey` to the token's Signal id in
-    `<state>/desktop/devices.json` (0600), and marks the token used.
-  - It replies `{ type: "paired", agent, signalId }`.
+The human only asks; nothing to paste, read or configure. The same function does the work for both ways of asking:
+
+- **`/pair`** in a Signal DM: a gateway command, answered without the model.
+- **"pair my desktop"** (plain words) in a Signal DM: the agent calls `desktop_pair` (no arguments). The tool runs the
+  same function and returns one short line for the agent to pass on. The tool is offered in every Signal DM session
+  while the link is on.
+
+Who may pair: the DM sender whose profile in the agent's trust graph (`<workspace>/trustgraph.yaml`,
+`profiles["uuid:<sender uuid>"].trust`, number or numeric string) is **3 or higher**. There is no separate allow
+list: `allowFrom`, `ownerAllowFrom` and wildcards play no part. A sender without a uuid, a missing trust graph or a
+missing profile counts as trust 0. The trust graph and the config are read **at the moment of the request**, never
+from a snapshot taken at turn start, so an edit applies to the very next ask.
+
+The function, in order, each refusal one plain line with its fix:
+
+1. Not a Signal DM: "Pairing works in a direct chat with me."
+2. Link off or no listener: "The desktop link is off on this gateway (<reason>)."
+3. Trust below 3: "Pairing needs trust 3 or higher in my trust graph; you are at <n>."
+4. The asking Signal device already has a paired, unrevoked desktop: "This desktop is already paired."
+5. Otherwise: create a one-time token bound to the sender's Signal id (32 random bytes, valid 10 minutes, single use,
+   only its hash stored) and send it straight to that DM through the Signal channel's outbound send (same account,
+   same recipient), never through model text: an attachment `freeclaw-pair.json`, content type
+   `application/vnd.freeclaw-pair+json`, holding exactly `{ v, agent, url, fp, token, exp[, forDevice] }`, with the
+   body "FreeClaw Desktop pairing". `forDevice` is the asking Signal device when it is a linked device (id > 1).
+   A send failure burns the token and answers "The pairing message could not be sent; try again in a minute."
+   Success: `/pair` posts nothing else; the tool result is only "Pairing sent." (no token, no block) and the agent
+   says in one short sentence that the desktop is pairing.
+
+- `agent` is the agent's clean display name (any parenthesised note stripped).
+- **Claim:** the app connects and sends `{ type: "pair", token, deviceKey: <ed25519 public key>, deviceName[,
+signalDeviceId] }`. The gateway checks the token (hash, unused, not expired), binds `deviceKey` to the token's Signal
+  id in `<state>/desktop/devices.json` (0600), marks the token used and replies `{ type: "paired", agent, signalId }`.
+  After a claim the gateway posts nothing to the chat (the app shows its own line).
 - **Later connections:** a signed challenge with the device key (`hello` -> `challenge` -> `prove`). Revoke with
-  `openclaw desktop devices list|revoke` (CLI and gateway method).
+  `openclaw desktop devices list|revoke` (CLI and gateway method). Devices paired before this change stay paired.
 
 ## 3. Scope (enforced here, never in the app)
 
@@ -62,9 +88,13 @@ gateway streams, per allowed session:
 
 ## 5. Tests
 
-- Off by default (no listener).
-- Refuses a bind of 0.0.0.0. TLS is required.
-- `desktop_pair`: DM-only, sender in allowFrom, the token is single use and expires, only its hash is stored.
+- On by default: with no `desktopLink` config the listener starts on a picked private address, a free port kept across
+  restarts, and a created key pair; `enabled: false` = no listener; no private address = no listener + log/doctor line.
+- Refuses a bind of 0.0.0.0, loopback-only or a public address. TLS is required.
+- Pairing, through `/pair` and through `desktop_pair` alike: DM only; trust 3 allowed, trust 2, no profile, no trust
+  graph and no uuid refused with their one line; `allowFrom` content changes nothing; an edit to the trust graph or the
+  config between two asks in the same session applies to the second ask; the token is single use, expires and only its
+  hash is stored; the model-facing result never holds the token; `/pair` never runs the model.
 - Claim binds the device key. A wrong or used token is refused. The challenge works with the device key and a wrong
   key is refused.
 - Scope:
@@ -113,27 +143,6 @@ table? } }`, sent to the subscribed devices of that session's human (the section
 - **Event:** `desk`: `{ sessionKey, op: open|close, url, reason, at }`, sent to the subscribed devices in scope
   (section 3).
 - **Tests:** refused without a desktop; URL host and port rules; open and close events reach only in-scope devices.
-
-## 2.1 Pairing just works (operator, 7 Dec 2026 00:38)
-
-Supersedes the "agent sends the block" step of section 2. Found live: the agent wrapped the block in prose, the
-channel formatter stripped the fence, the app found nothing, and the human was told to paste JSON. The human must only
-ask; nothing to paste or read.
-
-- `desktop_pair` sends the pairing message **itself**, straight to the requesting DM through the Signal channel's
-  outbound send (same account, same recipient), never through the model's reply text:
-  - an attachment `freeclaw-pair.json`, content type `application/vnd.freeclaw-pair+json`, holding exactly the block
-    `{ v, agent, url, fp, token, exp }`, and the message body "FreeClaw Desktop pairing".
-  - The tool result given to the model holds **no token and no block**: only `{ sent: true, agent, expiresAt }` and the
-    instruction "Tell the person, in one short sentence, that their desktop is pairing; do not repeat any code."
-  - The model therefore cannot leak, reformat or paste the token.
-- `agent` in the block is the agent's clean display name: the configured name with any parenthesised note stripped
-  (e.g. "Test Claw (given by X, date)" -> "Test Claw").
-- When the link is unreachable for that person is not knowable here: no network advice in the result.
-- After a successful claim, the gateway posts nothing extra to the chat (the app shows its own line).
-- Tests: the tool sends one attachment message with the right name, type and block; the model-facing result has no
-  token; group and non-allowFrom refusals unchanged; the name is cleaned; a send failure returns a plain error and
-  burns the token.
 
 ## 7.1 HTTPS desks: the certificate fingerprint travels with the desk link (operator, 8 Dec 2026)
 
