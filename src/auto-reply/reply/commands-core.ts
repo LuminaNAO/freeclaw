@@ -10,6 +10,7 @@ import { handleApproveCommand } from "./commands-approve.js";
 import { handleBashCommand } from "./commands-bash.js";
 import { handleCompactCommand } from "./commands-compact.js";
 import { handleConfigCommand, handleDebugCommand } from "./commands-config.js";
+import { handleDesktopPairCommand } from "./commands-desktop-pair.js";
 import { handleFocusCommand } from "./commands-focus.js";
 import {
   handleCommandsListCommand,
@@ -136,6 +137,8 @@ export async function emitResetCommandHooks(params: {
 export async function handleCommands(params: HandleCommandsParams): Promise<CommandHandlerResult> {
   if (HANDLERS === null) {
     HANDLERS = [
+      // desktop-link §2: a bare `/pair` in a Signal DM is desktop pairing, ahead of device-pair.
+      handleDesktopPairCommand,
       // Plugin commands are processed first, before built-in commands
       handlePluginCommand,
       handleBashCommand,

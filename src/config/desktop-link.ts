@@ -187,6 +187,14 @@ export function listDesktopLinkConfigIssues(
   return issues;
 }
 
+/**
+ * §1 (operator 17 Dec 2026): the link is on by default on every install; `enabled: false` is the
+ * only way to turn it off.
+ */
+export function isDesktopLinkEnabled(cfg: GatewayDesktopLinkConfig | undefined): boolean {
+  return cfg?.enabled !== false;
+}
+
 /** The usable config for an enabled link, or null when disabled or invalid. */
 export function resolveDesktopLinkConfig(
   cfg: GatewayDesktopLinkConfig | undefined,
