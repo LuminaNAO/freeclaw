@@ -32,9 +32,20 @@ The human only asks; nothing to paste, read or configure. The same function does
 
 Who may pair: the DM sender whose profile in the agent's trust graph (`<workspace>/trustgraph.yaml`,
 `profiles["uuid:<sender uuid>"].trust`, number or numeric string) is **3 or higher**. There is no separate allow
-list: `allowFrom`, `ownerAllowFrom` and wildcards play no part. A sender without a uuid, a missing trust graph or a
-missing profile counts as trust 0. The trust graph and the config are read **at the moment of the request**, never
-from a snapshot taken at turn start, so an edit applies to the very next ask.
+list: `allowFrom`, `ownerAllowFrom` and wildcards play no part. A sender without a uuid or a missing profile counts as
+trust 0. The trust graph and the config are read **at the moment of the request**, never from a snapshot taken at
+turn start, so an edit applies to the very next ask.
+
+**Trust graph from install; the first contact is trusted (operator 17 Dec 2026).**
+
+- Every install (and the first start of an upgraded gateway) creates `<workspace>/trustgraph.yaml` when it is missing:
+  the schema header and `profiles: {}`. Nobody is put in it at install: no primary human, no operator entry.
+- **First contact:** while the graph has no profile with trust 5 and no `anchor`, the first Signal DM sender whose
+  message the channel accepts (its normal DM policy) is written in as `trust: 5`, `first_seen`, and the graph gets
+  `anchor: { uuid, at }`. This happens once. After that nobody is added or raised automatically; trust changes are the
+  agent's or a human's edits, as today.
+- An existing graph is never rewritten. A graph that already has a trust-5 profile counts as anchored.
+- A sender without a uuid never becomes the anchor (it waits for the first one with a uuid).
 
 The function, in order, each refusal one plain line with its fix:
 
@@ -95,6 +106,9 @@ gateway streams, per allowed session:
   graph and no uuid refused with their one line; `allowFrom` content changes nothing; an edit to the trust graph or the
   config between two asks in the same session applies to the second ask; the token is single use, expires and only its
   hash is stored; the model-facing result never holds the token; `/pair` never runs the model.
+- Trust graph: created empty on install and on first start when missing; an existing one untouched; the first accepted
+  DM sender with a uuid becomes trust 5 + anchor, exactly once; a second sender gets nothing; a graph with a trust-5
+  profile is not re-anchored; that first sender can then `/pair` straight away.
 - Claim binds the device key. A wrong or used token is refused. The challenge works with the device key and a wrong
   key is refused.
 - Scope:
