@@ -725,6 +725,7 @@ export async function edgeTTS(params: {
  */
 export async function runLocalTtsScript(params: {
   label: string;
+  signal?: AbortSignal;
   python: string;
   scriptPath: string;
   args: string[];
@@ -734,6 +735,7 @@ export async function runLocalTtsScript(params: {
   const { label, python, scriptPath, args, outputPath, timeoutMs } = params;
   return new Promise<void>((resolve, reject) => {
     const child = spawn(python, [scriptPath, ...args], {
+      ...(params.signal ? { signal: params.signal, killSignal: "SIGKILL" as const } : {}),
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -842,6 +844,7 @@ export async function qwen3TTS(params: {
 }
 
 export async function kokoroTTS(params: {
+  signal?: AbortSignal;
   text: string;
   outputPath: string;
   config: ResolvedTtsConfig["kokoro"];
@@ -865,6 +868,7 @@ export async function kokoroTTS(params: {
   ];
   await runLocalTtsScript({
     label: "Kokoro-TTS",
+    signal: params.signal,
     python: config.python,
     scriptPath: config.scriptPath,
     args,

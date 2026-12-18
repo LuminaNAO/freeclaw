@@ -60,7 +60,7 @@ export function wavDurationMs(info: WavInfo): number {
   return bytesPerSecond > 0 ? (info.dataBytes / bytesPerSecond) * 1000 : 0;
 }
 
-function wavHeader(info: WavInfo, dataBytes: number): Buffer {
+export function wavHeader(info: WavInfo, dataBytes: number): Buffer {
   const header = Buffer.alloc(44);
   const blockAlign = info.channels * (info.bitsPerSample / 8);
   header.write("RIFF", 0, "ascii");

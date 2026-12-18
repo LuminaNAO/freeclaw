@@ -552,3 +552,54 @@ describe("signal-group source", () => {
     });
   });
 });
+
+it("interactive fixture: member key forwarding, ready gate, exact frames and inclusive flush", async () => {
+  const t = fakeTunnel();
+  const events: CallSourceEvent[] = [];
+  const spawnTunnel = vi.fn(() => t.proc);
+  const rpc = vi.fn(async (method: string, _args: Record<string, unknown>) =>
+    method === "getGroupCallAuth"
+      ? { membershipProof: "AQ==", groupId: "AAEC", members: [{ aci: ALICE, memberId: "AA==" }] }
+      : [],
+  );
+  const source = createSignalGroupCallSource({
+    interactive: true,
+    selfAci: SELF,
+    groupTunnelBin: "/kit",
+    rpc,
+    spawnTunnel,
+    sink: () => (e) => events.push(e),
+    log: vi.fn(),
+    error: vi.fn(),
+  });
+  source.onGroupCallUpdate({ groupId: GROUP, starter: { uuid: ALICE } });
+  const id = offeredId(events);
+  await source.accept(id);
+  expect(spawnTunnel).toHaveBeenCalledWith("/kit", ["--interactive"]);
+  const port = source.voicePort(id)!;
+  const audio = Buffer.alloc(1920, 42);
+  expect(() => port.frame(1, audio)).toThrow();
+  const emit = (msg: object) => t.stdout.write(JSON.stringify(msg) + "\n");
+  emit({
+    type: "sendCallMessage",
+    recipients: [ALICE, SELF, MALLORY],
+    opaque: "AA==",
+    urgent: true,
+  });
+  emit({ type: "voiceReady" });
+  expect(rpc).toHaveBeenCalledWith("sendCallMessage", {
+    recipient: [ALICE],
+    opaque: "AA==",
+    urgent: true,
+  });
+  expect(t.written).toHaveLength(1);
+  port.frame(1, audio);
+  port.stop(1);
+  expect(t.written.slice(1)).toEqual([
+    { type: "voiceAudio", generation: 1, pcm: audio.toString("base64") },
+    { type: "voiceStop", generation: 1 },
+  ]);
+  expect(() => port.frame(1, audio)).toThrow();
+  await source.dispose();
+  expect(() => port.frame(2, audio)).toThrow();
+});

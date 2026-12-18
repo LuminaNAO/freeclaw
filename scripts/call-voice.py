@@ -23,8 +23,9 @@ class Segmenter(FrameProcessor):
         super().__init__()
         self.vad = SileroVADAnalyzer(params=VADParams(start_secs=0.096, stop_secs=0.448))
         self.vad.set_sample_rate(16000)
-        self.lead = deque(maxlen=10)
+        self.lead = deque(maxlen=3)
         self.turn = None
+        self.index = 0
         self.consumed = asyncio.Event()
 
     async def process_frame(self, frame, direction):
@@ -32,6 +33,7 @@ class Segmenter(FrameProcessor):
         if not isinstance(frame, InputAudioRawFrame):
             await self.push_frame(frame, direction)
             return
+        self.index += 1
         state = await self.vad.analyze_audio(frame.audio)
         if self.turn is None:
             self.lead.append(frame.audio)
@@ -45,7 +47,9 @@ class Segmenter(FrameProcessor):
                 self.turn.append(frame.audio)
             if state == VADState.QUIET:
                 if len(self.turn) <= 625:
-                    emit('turn', pcm=base64.b64encode(b''.join(self.turn)).decode('ascii'))
+                    # Exclude the VAD stop debounce from both STT and attribution.
+                    emit('turn', first=self.index-len(self.turn), last=self.index-14,
+                         pcm=base64.b64encode(b''.join(self.turn[:-14])).decode('ascii'))
                 else:
                     emit('discard')
                 self.turn = None

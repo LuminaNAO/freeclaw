@@ -1002,6 +1002,16 @@ export const SignalCallNotesSchema = z
     keepAudio: z.boolean().optional(),
     tunnelBin: z.string().optional(),
     groupTunnelBin: z.string().optional(),
+    interactive: z
+      .object({
+        enabled: z.boolean().optional(),
+        python: z.string().optional(),
+        worker: z.string().optional(),
+        classifierModel: z.string().trim().min(1).optional(),
+        name: z.string().trim().min(1).optional(),
+      })
+      .strict()
+      .optional(),
     language: z
       .string()
       .trim()

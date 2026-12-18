@@ -344,3 +344,20 @@ file lives in a temp state dir.
 | AR7 log and flag               | 4.6 (warn-level log, sanitization, coalescing and caps, bounded JSONL flag, no agent-visible flag)                                                                            |
 | AR8 groups, scope, tests       | 1, 4.4, and 5                                                                                                                                                                 |
 | P1/P2 commit identity          | The revision is committed as `Claude <claude@local>` through per-command git identity, and the earlier commit with the wrong author was replaced before push (see build log). |
+
+### 6.7 Signal interactive calls
+
+The earlier silent-only milestones describe ordinary notes, still the default. Explicit
+`callNotes.interactive.enabled` arms a separate listener; joining never speaks. Direct calls use the
+remote track only. **Groups use a mixed-track fallback, not per-speaker PCM.** `mixedTrack` waits out
+edge debounce and requires one continuous speaking edge from one mapped member for the entire
+segment. Discard on overlap (including another device's debounce tail), unknown or unmapped device,
+self, timeline gap, roster uncertainty or partial coverage. Log `why=attribution-single-speaker` or
+`why=attribution-ambiguous`. Discard before interactive STT, commands, classification and replies.
+Check the actual speaker through the existing message policy and trust gate, not the group starter.
+Any speech can interrupt playback without granting permission to address the agent.
+
+Interactive recordings remain intact. Publish the final transcript as a document only, never replay
+it as addressed requests. Ordinary silent notes retain their existing handoff. Accepted questions
+use the routed agent with tools disabled, bounded call-local history and independent cancellation.
+See [installation and checks](docs/channels/signal.md#interactive-call-voice).

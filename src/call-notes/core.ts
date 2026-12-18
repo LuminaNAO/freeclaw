@@ -30,7 +30,7 @@ import type {
  *   separate call allow list (operator, 13 Dec 2026); everything else is declined;
  * - one call at a time across every source; a second call is declined as busy;
  * - the core never starts a call and never writes to an input device: it only records the
- *   output device the source reports; a source that can send audio is refused at attach (§6.7);
+ *   output device the source reports; only an explicitly armed listener can attach a send-capable source;
  * - who may be in a call with the agent is decided here, in one place (checkConversation);
  * - ended, maxMinutes and stop always stop the recorder and end the call (hang up / leave);
  * - audio lives in <audioRoot>/<callId>/ (dir 0700, files 0600) and is deleted after a
@@ -69,6 +69,12 @@ export type CallNotesCoreDeps = {
    * call runs (streaming speech-to-text) can replace it without touching the sources.
    */
   startRecorder: StartCallRecorder;
+  startVoice?: (params: {
+    callId: string;
+    conversation: CallConversation;
+    outputDevice: string;
+    inputDevice?: string;
+  }) => () => void;
   transcribe: (params: {
     filePath: string;
     conversation: CallConversation;
@@ -98,7 +104,7 @@ type ActiveCall = {
   callId: string;
   conversation: CallConversation;
   outputDevice?: string;
-  /** §6.7: kept for a later two-way mode; call notes never write to it. */
+  stopVoice?: () => void;
   inputDevice?: string;
   acceptedAt: number;
   connectedAt?: number;
@@ -147,6 +153,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
 
   const hangup = async (call: ActiveCall): Promise<boolean> => {
     try {
+      call.stopVoice?.();
       await call.source.hangup(call.callId);
       return true;
     } catch (err) {
@@ -272,6 +279,22 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
       if (active !== call || call.finishing) {
         // Ended while the recorder was starting.
         await recorder.stop();
+      } else if (deps.startVoice && !stopped) {
+        try {
+          call.stopVoice = deps.startVoice({
+            callId: call.callId,
+            conversation: call.conversation,
+            outputDevice: call.outputDevice,
+            inputDevice: call.inputDevice,
+          });
+          void recorder.exited.then(() => {
+            if (!recorder.isRunning()) {
+              call.stopVoice?.();
+            }
+          });
+        } catch {
+          deps.error("call voice unavailable; continuing notes");
+        }
       }
     } catch (err) {
       call.failed = true;
@@ -307,6 +330,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
           clearTimeout(call.maxTimer);
           call.maxTimer = undefined;
         }
+        call.stopVoice?.();
         const endedAt = now();
         deps.log(`${tag(call.source)}: call ${call.callId} ended (${why})`);
         try {
@@ -367,8 +391,9 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
             timeZone: deps.userTimezone,
             speakerWarning,
           };
-          // Only direct calls are published here. For groups the agent decides what to send.
-          if (call.conversation.kind === "direct") {
+          // Never replay a mixed or already answered voice turn into a chat agent.
+          // Interactive recordings are documents only; silent notes retain their usual handoff.
+          if (call.conversation.kind === "direct" || deps.startVoice) {
             let postedFile = false;
             if (deps.postFile && deps.transcriptRoot) {
               try {
@@ -397,6 +422,9 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
           // The line is free again before the agent's turn runs (it may take a while).
           if (active === call) {
             active = undefined;
+          }
+          if (deps.startVoice) {
+            return;
           }
           try {
             await deps.handToSession(
@@ -581,8 +609,8 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
 
   return {
     attach: (source) => {
-      // §6.7: call notes never speak. A source that can send is refused outright.
-      if (source.capabilities?.send || !source.capabilities?.receive) {
+      // §6.7: Silent notes reject send capability unless the listener was explicitly armed.
+      if ((source.capabilities?.send && !deps.startVoice) || !source.capabilities?.receive) {
         throw new Error(
           `call notes: source ${source.id} reports send capability; call notes are receive-only`,
         );

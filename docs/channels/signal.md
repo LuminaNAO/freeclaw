@@ -295,7 +295,7 @@ recording or transcribing fails, the chat gets one line, `Call notes failed: <re
   is no separate call allow list. Everyone else is rejected, with the reason in the log; a caller who would need
   pairing is rejected and gets no pairing reply. One call at a time across 1:1 and group calls: a second call is
   rejected as busy.
-- **Never speaks:** the agent sends no audio and never starts a call.
+- **By default:** the agent sends no audio and never starts a call.
 - **Ending:** the call ends when the caller hangs up or after `callNotes.maxMinutes` (default 60), when the agent hangs
   up and still posts the transcript. The recorder is always stopped; a call still listed 5 s after hang-up is logged
   as stuck.
@@ -338,7 +338,7 @@ call) the agent.
 ### Group calls
 
 With `callNotes.groupTunnelBin` set, group calls are on: the agent joins a Signal group call in any group it is a
-member of, as a silent note-taker, when the member who started the call may message the agent in that group
+member of, as a silent note-taker by default, when the member who started the call may message the agent in that group
 (`groupPolicy`/`groupAllowFrom` and the trust gate, the same check as for a group message). There is no list of
 groups. After the call the gateway sends the raw transcript to the group session in one internal turn.
 The agent corrects misheard names and words, removes noise and repeats, and joins broken sentences without
@@ -361,7 +361,7 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
   list (profile name, then contact name). A speaker with no known name is `Unknown`. When the call reported no
   speaking at all, the file is one block, its header lists who was in the call, and a warning line says that
   speaker attribution was unavailable and why. The agent's session turn carries the same warning.
-- **Never speaks:** `signal-group-call-tunnel` runs with `--receive-only`. It sends no audio, video or media keys.
+- **By default:** `signal-group-call-tunnel` runs with `--receive-only`. It sends no audio, video or media keys.
   Only departure signaling goes out (RingRTC leave and a group call update). The other members' media keys, which arrive as opaque call messages, are
   passed to it only from members of the group whose call is running.
 - **Ending:**
@@ -402,7 +402,50 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
 }
 ```
 
-### The Signal call kit (install)
+### Interactive call voice
+
+Optional on Linux. Start with working silent notes, `accountUuid`, configured `tools.media.audio`,
+local `messages.tts.kokoro` (`enabled`, `python`, `scriptPath`), `parec`, `pacat` and ffmpeg.
+Group speech requires the operator-verified kit with `--interactive` and `voiceReady` (fc5 protocol);
+do not change the bundle hash by hand. Install the local worker from this checkout as the agent user:
+
+```sh
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r scripts/requirements-call-voice.txt
+# Offline checks also require espeak
+.venv/bin/python scripts/test-call-voice.py
+CALL_VOICE_PYTHON="$PWD/.venv/bin/python" pnpm exec vitest run src/signal/voice-direct.test.ts
+```
+
+Add this under `channels.signal.callNotes`, replacing paths and the small model reference:
+
+```json5
+interactive: {
+  enabled: true,
+  python: "/absolute/checkout/.venv/bin/python",
+  worker: "/absolute/checkout/scripts/call-voice.py",
+  classifierModel: "provider/small-model",
+  name: "Sam", // optional; defaults to routed identity name or agent ID
+}
+```
+
+The local Pipecat worker listens only to the remote monitor. STT runs even before activation;
+configured transcription, classifier and agent providers may receive audio or text. Use local
+providers if required. Group audio is mixed: uncertain speakers, gaps and overlap are discarded for
+interaction, including mode commands. Keep turns under 20 seconds. The final recording is transcribed
+as usual, but interactive calls post the file without replaying speech into the chat agent.
+
+**Operator live check** (consenting test accounts, after kit verification): call directly, then repeat
+in a group. Verify silence on join. Say “interactive mode on” or “hey Sam interactive mode” alone;
+expect one spoken acknowledgement. Ask Sam a question and a follow-up. Check side talk and echo get
+no reply. Speak over a long answer: playback should stop immediately without cancelling other tasks.
+Say “interactive mode off” or “hey Sam stop interactive”; expect silence. In the group also try a
+denied member and simultaneous speakers; neither should switch modes. Check `why=attribution-ambiguous`
+versus `why=attribution-single-speaker`. Hang up, verify one transcript covering both modes, no duplicate
+chat answers or remaining worker, then redial to confirm reset. Disable `interactive.enabled` to return
+to ordinary notes.
+
+## The Signal call kit (install)
 
 Call notes need three binaries that stock signal-cli does not ship: the signal-cli fork with `getGroupCallAuth`,
 `signal-call-tunnel` (1:1) and `signal-group-call-tunnel` (groups). They come as one bundle, the Signal call kit
@@ -594,7 +637,7 @@ Provider options:
 - `channels.signal.textChunkLimit`: outbound chunk size (chars).
 - `channels.signal.chunkMode`: `length` (default) or `newline` to split on blank lines (paragraph boundaries) before length chunking.
 - `channels.signal.mediaMaxMb`: inbound/outbound media cap (MB).
-- `channels.signal.callNotes`: answer 1:1 voice calls from `allowFrom` uuids and post the transcript (see [Call notes](#call-notes-1-1-voice-calls)). Fields: `enabled` (default false), `allowFrom`, `tunnelBin` (both required when enabled), `maxMinutes` (default 60), `keepAudio` (default false), `groups` (group ids whose calls are joined; default none), `groupTunnelBin` (required with `groups`).
+- `channels.signal.callNotes`: see [Call notes](#call-notes-1-1-voice-calls). Uses message policy, not the deprecated `allowFrom` and `groups` inside call notes. Interactive voice is separately opt-in.
 
 Related global options:
 

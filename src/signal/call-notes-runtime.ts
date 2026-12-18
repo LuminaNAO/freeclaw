@@ -9,6 +9,7 @@ import {
 } from "../call-notes/core.js";
 import { startParecRecorder, type StartCallRecorder } from "../call-notes/recorder.js";
 import type { CallConversation, CallNotesTranscription } from "../call-notes/types.js";
+import { startVoiceWorker } from "../call-notes/voice-worker.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { SignalCallNotesConfig } from "../config/types.signal.js";
@@ -33,6 +34,7 @@ import { resolveSignalInboundRoute } from "./inbound-route.js";
 import type { SignalCallNotesHooks } from "./monitor/event-handler.types.js";
 import { sendMessageSignal } from "./send.js";
 import type { SignalCallEventsSubscription } from "./socket-client.js";
+import { directVoice } from "./voice-direct.js";
 
 export const DEFAULT_CALL_NOTES_MAX_MINUTES = 60;
 
@@ -190,18 +192,22 @@ export function startSignalCallNotes(params: {
 
   // Operator (12 Dec 2026): the transcript goes out as a file, not as a raw chat dump.
   const postFileToChat = async (
-    peer: CallNotesPeer,
+    peer: CallNotesPeer | string,
     file: { path: string; name: string; caption: string },
   ) => {
-    await sendMessageSignal(`signal:${peer.uuid}`, file.caption, {
-      cfg,
-      baseUrl: params.baseUrl,
-      account: params.account,
-      accountId: params.accountId,
-      maxBytes: params.mediaMaxBytes,
-      mediaUrl: `file://${file.path}`,
-      mediaLocalRoots: [path.dirname(file.path)],
-    });
+    await sendMessageSignal(
+      typeof peer === "string" ? `group:${peer}` : `signal:${peer.uuid}`,
+      file.caption,
+      {
+        cfg,
+        baseUrl: params.baseUrl,
+        account: params.account,
+        accountId: params.accountId,
+        maxBytes: params.mediaMaxBytes,
+        mediaUrl: `file://${file.path}`,
+        mediaLocalRoots: [path.dirname(file.path)],
+      },
+    );
   };
 
   const transcribe: SignalCallNotesDeps["transcribe"] = async ({ filePath, peer }) => {
@@ -304,7 +310,99 @@ export function startSignalCallNotes(params: {
     return peer;
   };
 
+  const settings = config.interactive;
+  const self = params.accountUuid?.toLowerCase();
+  const armed = settings?.enabled === true;
+  const configured = Boolean(
+    armed &&
+    self &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(self) &&
+    settings?.classifierModel &&
+    settings.python &&
+    settings.worker &&
+    path.isAbsolute(settings.python) &&
+    path.isAbsolute(settings.worker) &&
+    fs.existsSync(settings.python) &&
+    fs.existsSync(settings.worker) &&
+    cfg.messages?.tts?.kokoro?.enabled,
+  );
+  if (armed && !configured) {
+    error(
+      "call voice unavailable: check accountUuid, Pipecat python/worker, classifierModel and Kokoro; continuing silent notes",
+    );
+  }
+  const groupInteractive = configured && !groupTunnelBin?.split("/").includes("0.14.10-fc4");
+  if (configured && !groupInteractive) {
+    error("group voice needs the interactive kit; using receive-only notes");
+  }
   const core: CallNotesCore = createCallNotesCore({
+    startVoice:
+      !configured || !settings
+        ? undefined
+        : ({ callId, conversation, outputDevice, inputDevice }) => {
+            let stopped = false;
+            let close: (() => void) | undefined;
+            const stop = () => {
+              stopped = true;
+              close?.();
+            };
+            const fail = (reason: string) => {
+              if (!stopped) {
+                error(`call voice unavailable: ${reason}; continuing notes`);
+              }
+              stop();
+            };
+            void import("./voice-ops.js")
+              .then(({ voiceOps }) => {
+                if (stopped) {
+                  return;
+                }
+                const port =
+                  conversation.kind === "group"
+                    ? groupSource?.voicePort(callId)
+                    : directVoice(inputDevice ?? "", conversation.peer.id, () =>
+                        fail("private input"),
+                      );
+                if (!port) {
+                  fail("missing group voice port");
+                  return;
+                }
+                const ops = voiceOps({
+                  cfg,
+                  accountId: params.accountId,
+                  settings,
+                  conversation,
+                  root: audioRoot,
+                  log,
+                  fail,
+                  allowed: async (id) =>
+                    Boolean(
+                      id &&
+                      id !== self &&
+                      (
+                        await params.checkCallConversation(
+                          conversation.kind === "group"
+                            ? { ...conversation, startedBy: { id } }
+                            : conversation,
+                        )
+                      ).allowed,
+                    ),
+                  transcribe: (filePath) =>
+                    conversation.kind === "group"
+                      ? group.transcribe({ filePath, groupId: conversation.groupId })
+                      : direct.transcribe({ filePath, peer: requirePeer(conversation) }),
+                });
+                close = startVoiceWorker({
+                  python: settings.python!,
+                  worker: settings.worker!,
+                  outputDevice,
+                  port,
+                  ops,
+                });
+              })
+              .catch(() => fail("check voice configuration and private devices"));
+            return stop;
+          },
     checkConversation: params.checkCallConversation,
     maxCallMs: overrides?.maxCallMs ?? maxMinutes * 60_000,
     keepAudio: config.keepAudio === true,
@@ -320,7 +418,9 @@ export function startSignalCallNotes(params: {
         ? await postToGroup(conversation.groupId, text)
         : await direct.postToChat(requirePeer(conversation), text),
     postFile: async (conversation, file) =>
-      await direct.postFileToChat(requirePeer(conversation), file),
+      conversation.kind === "group"
+        ? await postFileToChat(conversation.groupId, file)
+        : await direct.postFileToChat(requirePeer(conversation), file),
     transcriptRoot,
     handToSession: async (conversation, text) =>
       conversation.kind === "group"
@@ -345,6 +445,7 @@ export function startSignalCallNotes(params: {
     let groupSink: ReturnType<CallNotesCore["attach"]> | undefined;
     groupSource = createSignalGroupCallSource({
       groupTunnelBin,
+      interactive: groupInteractive,
       rpc,
       sink: () => groupSink,
       ...(params.accountUuid ? { selfAci: params.accountUuid } : {}),

@@ -2,7 +2,9 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import readline from "node:readline";
 import type { CallParticipant, CallSource, CallSourceSink } from "../call-notes/types.js";
+import type { VoicePort } from "../call-notes/voice.js";
 import { describeGroupCallAuthAnswer, type CallRpc } from "./call-notes-rpc.js";
+import { groupVoice } from "./voice-group.js";
 
 /**
  * signal-call-notes §6.3/§6.6 source `signal-group`: joins a Signal group call as a silent
@@ -59,6 +61,7 @@ export const spawnGroupTunnel: SpawnGroupTunnel = (bin, args) =>
   spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"], env: process.env });
 
 export type SignalGroupCallSource = CallSource & {
+  voicePort: (callId: string) => VoicePort | undefined;
   /** A data message with `groupCallUpdate` arrived in this group. */
   onGroupCallUpdate: (params: {
     groupId: string;
@@ -81,6 +84,7 @@ export type SignalGroupCallSource = CallSource & {
 };
 
 type Running = {
+  voice?: ReturnType<typeof groupVoice>;
   callId: string;
   groupId: string;
   eraId?: string;
@@ -192,6 +196,7 @@ export function createSignalGroupCallSource(params: {
   /** Our own ACI: never reported as a participant. */
   selfAci?: string;
   spawnTunnel?: SpawnGroupTunnel;
+  interactive?: boolean;
   log: (message: string) => void;
   error: (message: string) => void;
   now?: () => number;
@@ -302,11 +307,18 @@ export function createSignalGroupCallSource(params: {
     let msg: Record<string, unknown>;
     try {
       msg = JSON.parse(line) as Record<string, unknown>;
+      if (!msg || typeof msg !== "object") {
+        throw new Error("invalid tunnel event");
+      }
     } catch {
+      call.voice?.disable();
       return;
     }
     if (!sink || call.ended) {
       return;
+    }
+    if (!call.leaving) {
+      call.voice?.observe(msg, now());
     }
     switch (msg.type) {
       case "ready": {
@@ -418,6 +430,7 @@ export function createSignalGroupCallSource(params: {
     if (call.ended) {
       return;
     }
+    call.voice?.close();
     call.ended = true;
     call.onReady?.(undefined);
     // Only a call we were really in and that ended cleanly (we left, or everyone else did)
@@ -445,7 +458,9 @@ export function createSignalGroupCallSource(params: {
     if (running === call) {
       running = undefined;
     }
-    params.sink()?.({ type: "ended", callId: call.callId, reason });
+    if (!call.voice || call.outputDevice || call.joined || call.leaving) {
+      params.sink()?.({ type: "ended", callId: call.callId, reason });
+    }
   };
 
   const stopTunnel = async (call: Running) => {
@@ -469,7 +484,10 @@ export function createSignalGroupCallSource(params: {
     await call.flush;
   };
 
-  const join = async (callId: string): Promise<{ outputDevice?: string }> => {
+  const join = async (
+    callId: string,
+    interactive = params.interactive === true && Boolean(selfAci),
+  ): Promise<{ outputDevice?: string }> => {
     const offer = offeredGroup.get(callId);
     offeredGroup.delete(callId);
     if (!offer) {
@@ -513,12 +531,37 @@ export function createSignalGroupCallSource(params: {
     running = call;
     let tunnel: GroupTunnelProcess;
     try {
-      tunnel = spawnTunnel(params.groupTunnelBin, ["--receive-only"]);
+      tunnel = spawnTunnel(params.groupTunnelBin, [
+        interactive ? "--interactive" : "--receive-only",
+      ]);
     } catch (err) {
       running = undefined;
       throw new Error(`could not start the group call tunnel (${errorText(err)})`, { cause: err });
     }
     call.tunnel = tunnel;
+    if (interactive && selfAci) {
+      call.voice = groupVoice({
+        members: call.members,
+        self: selfAci,
+        rpc: params.rpc,
+        error: params.error,
+        send: (line) => {
+          if (
+            call.ended ||
+            call.leaving ||
+            !tunnel.stdin ||
+            tunnel.stdin.destroyed ||
+            !tunnel.stdin.writable
+          ) {
+            return false;
+          }
+          if (line.type === "voiceAudio" && tunnel.stdin.writableLength > 16384) {
+            return false;
+          }
+          return send(call, line);
+        },
+      });
+    }
     call.exited = new Promise<void>((resolve) => {
       tunnel.once("exit", (code, signal) => {
         params.log(
@@ -547,6 +590,8 @@ export function createSignalGroupCallSource(params: {
       out.on("line", (line) => {
         if (line.length <= MAX_TUNNEL_LINE) {
           handleLine(call, line);
+        } else {
+          call.voice?.disable();
         }
       });
     }
@@ -565,7 +610,14 @@ export function createSignalGroupCallSource(params: {
     const outputDevice = await ready;
     call.onReady = undefined;
     if (!outputDevice) {
-      await stopTunnel(call);
+      if (!call.ended) {
+        await stopTunnel(call);
+      }
+      if (interactive && !call.joined && !call.leaving) {
+        params.error("interactive tunnel unavailable; retrying receive-only");
+        offeredGroup.set(callId, offer);
+        return join(callId, false);
+      }
       throw new Error("the group call tunnel did not report an output device");
     }
     await memberNames;
@@ -579,8 +631,8 @@ export function createSignalGroupCallSource(params: {
   return {
     id: "signal-group",
     turnLabel: "Signal group call",
-    // Receive-only: the tunnel runs with --receive-only and has no input for us to write.
-    capabilities: { receive: true, send: false },
+    voicePort: (callId) => (running?.callId === callId ? running.voice?.port : undefined),
+    capabilities: { receive: true, send: params.interactive === true },
     accept: join,
     decline: async (callId, reason) => {
       const offer = offeredGroup.get(callId);

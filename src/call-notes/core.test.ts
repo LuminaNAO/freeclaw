@@ -812,3 +812,22 @@ describe("call notes core: a group call that ends before it connects leaves noth
     await t.core.stop();
   });
 });
+
+it("voice failure does not stop the independent recording, and the transcript is not replayed", async () => {
+  const t = setup({
+    startVoice: () => {
+      throw new Error("no capability");
+    },
+  });
+  const sink = t.core.attach(fakeSource("direct").source);
+  sink(offered("42"));
+  sink({ type: "connected", callId: "42" });
+  await t.core.idle();
+  expect(t.recorder.running()).toBe(1);
+  sink({ type: "ended", callId: "42" });
+  await t.core.idle();
+  expect(t.errors).toContain("call voice unavailable; continuing notes");
+  expect(t.files[0]?.body).toContain("budget meeting");
+  expect(t.turns).toHaveLength(0);
+  expect(t.recorder.running()).toBe(0);
+});
