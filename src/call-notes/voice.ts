@@ -49,12 +49,14 @@ export function modeCommand(text: string, name: string) {
   return undefined;
 }
 
-/** One call, one cancellation domain. Never hold up the independent note recorder. */
+/** Ordered commands survive barge-in; only replies are generation-scoped. Never hold up the independent note recorder. */
 export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   let generation = 0,
     active = false,
     closed = false,
     pending = 0;
+  const lifetime = new AbortController();
+  let commands = Promise.resolve();
   let controller = new AbortController();
   const history: string[] = [];
   const recent: { text: string; until: number }[] = [];
@@ -70,15 +72,24 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     if (!closed) {
       interrupt();
       closed = true;
+      lifetime.abort();
       history.length = 0;
       recent.length = 0;
     }
   };
-  async function handle(pcm: Buffer, from: number, to: number, id: number, signal: AbortSignal) {
+  async function handle(
+    pcm: Buffer,
+    from: number,
+    to: number,
+    id: number,
+    replySignal: AbortSignal,
+    settleUntil: number,
+  ) {
+    const signal = lifetime.signal;
     let stage = "attribution";
     try {
       if (port.settleMs) {
-        await delay(port.settleMs, undefined, { signal });
+        await delay(Math.max(0, settleUntil - Date.now()), undefined, { signal });
       }
       signal.throwIfAborted();
       const speaker = port.speaker(from, to);
@@ -94,6 +105,12 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         return;
       }
       signal.throwIfAborted();
+      const mode = modeCommand(text, ops.name);
+      if (mode === "off") {
+        active = false;
+        history.length = 0;
+        return;
+      }
       const normalized = words(text);
       if (
         !normalized ||
@@ -106,18 +123,33 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       ) {
         return;
       }
-      const mode = modeCommand(text, ops.name);
-      if (mode === "off") {
-        active = false;
-        history.length = 0;
-        return;
-      }
       if (!mode && !active) {
         return;
       }
+      if (mode === "on") {
+        active = true;
+      }
+      if (!replySignal.aborted) {
+        void respond(text, speaker, mode === "on", id, replySignal);
+      }
+    } catch {
+      if (!signal.aborted) {
+        close();
+        ops.fail(stage);
+      }
+    }
+  }
+  async function respond(
+    text: string,
+    speaker: string,
+    activate: boolean,
+    id: number,
+    signal: AbortSignal,
+  ) {
+    let stage = "classification";
+    try {
       const question = { text, speaker, signal, history: history.slice() };
-      if (!mode) {
-        stage = "classification";
+      if (!activate) {
         if (!(await ops.addressed(question))) {
           return;
         }
@@ -165,8 +197,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
           });
       };
       stage = "response";
-      if (mode === "on") {
-        active = true;
+      if (activate) {
         clause("I am listening.");
       } else {
         await ops.answer(question, clause);
@@ -174,7 +205,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       await output;
       signal.throwIfAborted();
       port.drain?.();
-      if (!mode && spoken) {
+      if (!activate && spoken) {
         history.push(`${speaker}: ${text}`, `assistant:${spoken}`);
         history.splice(0, Math.max(0, history.length - 10));
       }
@@ -189,11 +220,21 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     interrupt,
     close,
     turn: (pcm: Buffer, from: number, to: number) => {
-      if (closed || pending >= 3) {
+      if (closed) {
+        return;
+      }
+      if (pending >= 3) {
+        close();
+        ops.fail("command queue overflow");
         return;
       }
       pending++;
-      void handle(pcm, from, to, generation, controller.signal).finally(() => pending--);
+      const id = generation,
+        signal = controller.signal,
+        settleUntil = Date.now() + port.settleMs;
+      commands = commands
+        .then(() => handle(pcm, from, to, id, signal, settleUntil))
+        .finally(() => pending--);
     },
   };
 }

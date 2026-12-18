@@ -98,6 +98,8 @@ type Running = {
   joined: boolean;
   /** We asked the tunnel to leave (hang-up, maxMinutes, channel stop). */
   leaving: boolean;
+  /** Internal teardown of a capability probe is not a user hangup. */
+  abandoningProbe?: boolean;
   rtcGroupId: string;
   flush?: Promise<void>;
   /** Opaque call message decisions for this call (counts only). */
@@ -317,6 +319,9 @@ export function createSignalGroupCallSource(params: {
     if (!sink || call.ended) {
       return;
     }
+    if (call.abandoningProbe && msg.type !== "ended" && msg.type !== "leaving") {
+      return;
+    }
     if (!call.leaving) {
       call.voice?.observe(msg, now());
     }
@@ -463,13 +468,18 @@ export function createSignalGroupCallSource(params: {
     }
   };
 
-  const stopTunnel = async (call: Running) => {
+  const stopTunnel = async (call: Running, probe = false) => {
     const tunnel = call.tunnel;
     if (!tunnel) {
       return;
     }
-    if (!call.leaving && !call.flush) {
+    const stopping = call.leaving || call.abandoningProbe;
+    if (probe) {
+      call.abandoningProbe = true;
+    } else {
       call.leaving = true;
+    }
+    if (!stopping && !call.flush) {
       send(call, { type: "leave" });
     }
     const timer = setTimeout(() => {
@@ -611,7 +621,7 @@ export function createSignalGroupCallSource(params: {
     call.onReady = undefined;
     if (!outputDevice) {
       if (!call.ended) {
-        await stopTunnel(call);
+        await stopTunnel(call, interactive && !call.joined);
       }
       if (interactive && !call.joined && !call.leaving) {
         params.error("interactive tunnel unavailable; retrying receive-only");

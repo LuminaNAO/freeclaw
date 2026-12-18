@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { it, expect, vi } from "vitest";
 import { createVoiceSession, modeCommand, type VoiceOps, type VoiceQuestion } from "./voice.js";
-function fixture() {
+function fixture(settleMs = 0) {
   const frame = vi.fn(),
     stop = vi.fn(),
     log = vi.fn(),
@@ -12,7 +12,7 @@ function fixture() {
   const answer = vi.fn<VoiceOps["answer"]>(async (_, say) => say("Answer."));
   const synthesize = vi.fn(async () => Buffer.alloc(1920, 1));
   const session = createVoiceSession(
-    { speaker, frame, stop, settleMs: 0 },
+    { speaker, frame, stop, settleMs },
     {
       name: "Sam",
       log,
@@ -116,5 +116,30 @@ it("barge-in flushes playback immediately and invalidates late clauses", async (
   await delay(70);
   expect(t.frame).toHaveBeenCalledTimes(count);
   expect(t.synthesize).toHaveBeenCalledTimes(2);
+  t.session.close();
+});
+it("honors authorized OFF even when the agent just spoke the command", async () => {
+  const t = fixture();
+  t.answer.mockImplementation(async (_, say) => say("Say interactive mode off to stop."));
+  await t.say("interactive mode on");
+  await t.say("How do I stop?");
+  await t.say("interactive mode off");
+  await t.say("Sam are you there?");
+  expect(t.addressed).toHaveBeenCalledTimes(1);
+  expect(t.answer).toHaveBeenCalledTimes(1);
+  t.session.close();
+});
+it("preserves covered OFF across a later speech start during group settle", async () => {
+  const t = fixture(1100);
+  await t.say("interactive mode on");
+  await vi.waitFor(() => expect(t.frame).toHaveBeenCalled(), { timeout: 2000 });
+  t.speaker.mockReturnValueOnce("alice").mockReturnValueOnce("denied");
+  await t.say("interactive mode off");
+  await t.say("other speech");
+  await t.say("Sam are you there?");
+  await vi.waitFor(() => expect(t.transcribe).toHaveBeenCalledTimes(3), { timeout: 2000 });
+  expect(t.transcribe.mock.calls[1]?.[0].toString()).toBe("interactive mode off");
+  expect(t.addressed).not.toHaveBeenCalled();
+  expect(t.answer).not.toHaveBeenCalled();
   t.session.close();
 });

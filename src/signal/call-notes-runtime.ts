@@ -331,10 +331,6 @@ export function startSignalCallNotes(params: {
       "call voice unavailable: check accountUuid, Pipecat python/worker, classifierModel and Kokoro; continuing silent notes",
     );
   }
-  const groupInteractive = configured && !groupTunnelBin?.split("/").includes("0.14.10-fc4");
-  if (configured && !groupInteractive) {
-    error("group voice needs the interactive kit; using receive-only notes");
-  }
   const core: CallNotesCore = createCallNotesCore({
     startVoice:
       !configured || !settings
@@ -445,7 +441,7 @@ export function startSignalCallNotes(params: {
     let groupSink: ReturnType<CallNotesCore["attach"]> | undefined;
     groupSource = createSignalGroupCallSource({
       groupTunnelBin,
-      interactive: groupInteractive,
+      interactive: configured,
       rpc,
       sink: () => groupSink,
       ...(params.accountUuid ? { selfAci: params.accountUuid } : {}),

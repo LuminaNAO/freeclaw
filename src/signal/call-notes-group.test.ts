@@ -603,3 +603,34 @@ it("interactive fixture: member key forwarding, ready gate, exact frames and inc
   await source.dispose();
   expect(() => port.frame(2, audio)).toThrow();
 });
+it("never-ready interactive probe falls back to the receive-only recording device without ending the call", async () => {
+  const probe = fakeTunnel({ ready: false }),
+    notes = fakeTunnel();
+  const events: CallSourceEvent[] = [];
+  const spawnTunnel = vi.fn((_bin: string, args: string[]) =>
+    args.includes("--interactive") ? probe.proc : notes.proc,
+  );
+  const source = createSignalGroupCallSource({
+    interactive: true,
+    selfAci: SELF,
+    groupTunnelBin: "/arbitrary/tunnel",
+    readyTimeoutMs: 20,
+    exitGraceMs: 100,
+    spawnTunnel,
+    sink: () => (e) => events.push(e),
+    rpc: async (method) =>
+      method === "getGroupCallAuth"
+        ? { membershipProof: "AQ==", groupId: "AAEC", members: [{ aci: ALICE, memberId: "AA==" }] }
+        : [],
+    log: vi.fn(),
+    error: vi.fn(),
+  });
+  source.onGroupCallUpdate({ groupId: GROUP, starter: { uuid: ALICE } });
+  const id = offeredId(events);
+  expect(await source.accept(id)).toEqual({ outputDevice: "signal_output_group_1" });
+  expect(spawnTunnel.mock.calls.map((c) => c[1])).toEqual([["--interactive"], ["--receive-only"]]);
+  expect(events.map((e) => e.type)).toEqual(["offered", "connected"]);
+  expect(source.voicePort(id)).toBeUndefined();
+  await source.dispose();
+  expect(events.map((e) => e.type)).toEqual(["offered", "connected", "ended"]);
+});
