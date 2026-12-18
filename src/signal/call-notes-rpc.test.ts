@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  CALL_JOIN_RPC_TIMEOUT_MS,
   CALL_RPC_TIMEOUT_MS,
-  callRpcTimeoutMs,
   createCallNotesRpc,
+  describeGroupCallAuthAnswer,
 } from "./call-notes-rpc.js";
 
-// signal-call-notes §6.12: the join-path RPCs get the send budget and a progress line.
+// signal-call-notes §6.12: every call RPC uses the normal call RPC timeout; a join-path failure
+// names the RPC, the elapsed time and the kit's cause.
 
-describe("call notes rpc budgets (§6.12)", () => {
+describe("call notes rpc (§6.12)", () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -16,77 +16,70 @@ describe("call notes rpc budgets (§6.12)", () => {
     vi.useRealTimers();
   });
 
-  it("the join-path RPCs get 60 s; every other call RPC keeps 15 s", () => {
+  it("every call RPC, join path included, uses the normal call RPC timeout", async () => {
+    const request = vi.fn(async () => ({ ok: true }));
+    const rpc = createCallNotesRpc({ request });
     for (const method of [
       "getGroupCallAuth",
       "acceptCall",
       "sendGroupCallUpdate",
       "sendCallMessage",
+      "listCalls",
+      "rejectCall",
+      "hangupCall",
+      "listContacts",
     ]) {
-      expect(callRpcTimeoutMs(method), method).toBe(60_000);
+      await expect(rpc(method, { x: 1 })).resolves.toEqual({ ok: true });
+      expect(request).toHaveBeenLastCalledWith(method, { x: 1 }, 15_000);
     }
-    for (const method of ["listCalls", "rejectCall", "hangupCall", "listContacts"]) {
-      expect(callRpcTimeoutMs(method), method).toBe(15_000);
-    }
-    expect(CALL_JOIN_RPC_TIMEOUT_MS).toBe(60_000);
     expect(CALL_RPC_TIMEOUT_MS).toBe(15_000);
   });
 
-  it("a slow join RPC is waited for with a 'joining' line every 10 s, and nothing fails", async () => {
-    const logs: string[] = [];
-    const request = vi.fn(
-      (_method: string, _params: Record<string, unknown>, _timeoutMs: number) =>
-        new Promise<unknown>((resolve) => setTimeout(() => resolve({ ok: true }), 30_000)),
-    );
-    const rpc = createCallNotesRpc({ request, log: (m) => logs.push(m) });
-    const pending = rpc("getGroupCallAuth", { groupId: "g" });
-    await vi.advanceTimersByTimeAsync(29_999);
-    expect(logs).toEqual([
-      "call notes: joining: waiting for getGroupCallAuth (10 s of 60 s)",
-      "call notes: joining: waiting for getGroupCallAuth (20 s of 60 s)",
-    ]);
-    await vi.advanceTimersByTimeAsync(1);
-    await expect(pending).resolves.toEqual({ ok: true });
-    expect(request).toHaveBeenCalledWith("getGroupCallAuth", { groupId: "g" }, 60_000);
-    // The 30 s line falls on the answer's tick; after the answer the progress line stops.
-    const atAnswer = logs.length;
-    expect(atAnswer).toBeLessThanOrEqual(3);
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(logs).toHaveLength(atAnswer);
-  });
-
-  it("an error names the RPC and the elapsed time; other RPCs pass through unchanged", async () => {
-    const logs: string[] = [];
+  it("a join RPC error names the RPC, the elapsed time and the cause; other RPCs pass through", async () => {
     const request = vi.fn(
       (method: string, _params: Record<string, unknown>, _timeoutMs: number) =>
         new Promise<unknown>((_resolve, reject) =>
           setTimeout(() => reject(new Error(`Signal RPC -1: ${method} broke`)), 12_300),
         ),
     );
-    const rpc = createCallNotesRpc({ request, log: (m) => logs.push(m) });
+    const rpc = createCallNotesRpc({ request });
     const failed = rpc("acceptCall", { callId: 1 }).catch((err: unknown) => err);
     await vi.advanceTimersByTimeAsync(12_300);
     expect(String(await failed)).toBe(
       "Error: acceptCall failed after 12.3 s (Signal RPC -1: acceptCall broke)",
     );
-    expect(logs).toEqual(["call notes: joining: waiting for acceptCall (10 s of 60 s)"]);
 
     const other = rpc("listCalls", {}).catch((err: unknown) => err);
     await vi.advanceTimersByTimeAsync(12_300);
     expect(String(await other)).toBe("Error: Signal RPC -1: listCalls broke");
-    expect(request).toHaveBeenLastCalledWith("listCalls", {}, 15_000);
-    expect(logs).toHaveLength(1);
   });
 
-  it("the leave-path sends log under their own phase", async () => {
-    const logs: string[] = [];
+  it("a pending join RPC sets no progress timer of its own", async () => {
     const rpc = createCallNotesRpc({
-      request: () => new Promise((resolve) => setTimeout(resolve, 10_500)),
-      log: (m) => logs.push(m),
+      request: () => new Promise((resolve) => setTimeout(() => resolve({}), 14_000)),
     });
-    const sent = rpc("sendCallMessage", {}, { phase: "leaving" });
-    await vi.advanceTimersByTimeAsync(10_500);
-    await sent;
-    expect(logs).toEqual(["call notes: leaving: waiting for sendCallMessage (10 s of 60 s)"]);
+    const pending = rpc("getGroupCallAuth", { groupId: "g" });
+    // Only the fake request's own timer is pending: no 10 s progress interval any more.
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(14_000);
+    await expect(pending).resolves.toEqual({});
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("describeGroupCallAuthAnswer (kit §3.3 elapsedMs / refreshed)", () => {
+  it("reports what the kit says when present, nothing otherwise", () => {
+    expect(describeGroupCallAuthAnswer({ elapsedMs: 840, refreshed: false })).toBe(
+      "0.8 s in the kit, stored group",
+    );
+    expect(describeGroupCallAuthAnswer({ elapsedMs: 2_400, refreshed: true })).toBe(
+      "2.4 s in the kit, group refreshed",
+    );
+    expect(describeGroupCallAuthAnswer({ elapsedMs: 300 })).toBe("0.3 s in the kit");
+    expect(describeGroupCallAuthAnswer({ refreshed: true })).toBe("group refreshed");
+    expect(describeGroupCallAuthAnswer({ membershipProof: "x" })).toBeUndefined();
+    expect(describeGroupCallAuthAnswer({ elapsedMs: "5", refreshed: "yes" })).toBeUndefined();
+    expect(describeGroupCallAuthAnswer(null)).toBeUndefined();
+    expect(describeGroupCallAuthAnswer(undefined)).toBeUndefined();
   });
 });

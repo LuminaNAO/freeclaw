@@ -10,10 +10,11 @@ import type { OpenClawConfig } from "../config/config.js";
 import type { GroupTunnelProcess } from "./call-notes-group.js";
 import { startSignalCallNotes, type SignalCallNotesHandle } from "./call-notes-runtime.js";
 
-// signal-call-notes §6.12: a slow signal-cli does not lose the call. The real call notes runtime
-// (its rpc, the socket client, the core and the signal-group source) against a fake signal-cli
-// JSON-RPC socket daemon that answers getGroupCallAuth late, or with an error. Fake tunnel and
-// recorder; no account, no signal-cli, no network.
+// signal-call-notes §6.12: join RPCs use the normal call RPC timeout; the kit's report
+// (elapsedMs/refreshed, kit §3.3) is logged when present; an RPC error gives one failure line
+// naming the RPC, the elapsed time and the kit's cause. The real call notes runtime (its rpc, the
+// socket client, the core and the signal-group source) against a fake signal-cli JSON-RPC socket
+// daemon. Fake tunnel and recorder; no account, no signal-cli, no network.
 
 const ALICE = "a1a1a1a1-0000-4000-8000-000000000001";
 const SELF = "99999999-9999-4999-8999-999999999999";
@@ -184,29 +185,15 @@ function start(daemonSocket: string) {
   return { logs, errors, posts, handOffs, hooks: handle.groupHooks! };
 }
 
-describe("signal call notes §6.12: a slow signal-cli does not lose the call", () => {
-  it("getGroupCallAuth answered after 30 s: joined, 'joining' every 10 s, no failure", async () => {
-    // Timers and the clock are fake; the socket to the fake daemon is real I/O.
-    vi.useFakeTimers({
-      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
-    });
+describe("signal call notes §6.12: join RPCs on the normal call RPC timeout", () => {
+  it("getGroupCallAuth answer with the kit's elapsedMs/refreshed: joined, logged once, no failure", async () => {
     daemon = await startFakeSignalCli(root, (method) =>
       method === "getGroupCallAuth"
-        ? { delayMs: 30_000, result: AUTH }
+        ? { delayMs: 0, result: { ...AUTH, elapsedMs: 840, refreshed: false } }
         : { delayMs: 0, result: [] },
     );
     const t = start(daemon.socketPath);
     t.hooks.onGroupCallUpdate({ groupId: GROUP, eraId: "era-1", starter: { uuid: ALICE } });
-    // The request reaches the daemon (real I/O) before the clock moves.
-    await vi.waitFor(() => expect(daemon?.calls).toContain("getGroupCallAuth"), {
-      timeout: 2000,
-      interval: 5,
-    });
-    for (let s = 0; s < 31; s += 1) {
-      await vi.advanceTimersByTimeAsync(1000);
-      // The socket answer travels on real I/O: give it a turn.
-      await new Promise((r) => setImmediate(r));
-    }
     await vi.waitFor(() => expect(handle?.notes.activeCallId()).toMatch(/^g[0-9a-f]{16}$/), {
       timeout: 2000,
       interval: 5,
@@ -215,21 +202,69 @@ describe("signal call notes §6.12: a slow signal-cli does not lose the call", (
       () => expect(t.logs.some((l) => /: answered call g[0-9a-f]{16}$/.test(l))).toBe(true),
       { timeout: 2000, interval: 5 },
     );
-    const joining = t.logs.filter((l) => l.startsWith("call notes: joining: "));
-    // 10 s and 20 s for sure; the 30 s line may share the answer's tick.
-    expect(joining.slice(0, 2)).toEqual([
-      "call notes: joining: waiting for getGroupCallAuth (10 s of 60 s)",
-      "call notes: joining: waiting for getGroupCallAuth (20 s of 60 s)",
+    expect(t.logs.filter((l) => l.includes("getGroupCallAuth answered"))).toEqual([
+      "call notes (signal-group): getGroupCallAuth answered (0.8 s in the kit, stored group)",
     ]);
-    expect(joining.length).toBeLessThanOrEqual(3);
+    // No budget progress line any more.
+    expect(t.logs.some((l) => l.startsWith("call notes: joining: "))).toBe(false);
     expect(t.errors).toEqual([]);
     expect(daemon.calls.filter((m) => m === "getGroupCallAuth")).toHaveLength(1);
+  });
+
+  it("getGroupCallAuth answer without elapsedMs/refreshed (older kit): joined, no kit line", async () => {
+    daemon = await startFakeSignalCli(root, (method) =>
+      method === "getGroupCallAuth" ? { delayMs: 0, result: AUTH } : { delayMs: 0, result: [] },
+    );
+    const t = start(daemon.socketPath);
+    t.hooks.onGroupCallUpdate({ groupId: GROUP, eraId: "era-3", starter: { uuid: ALICE } });
+    await vi.waitFor(
+      () => expect(t.logs.some((l) => /: answered call g[0-9a-f]{16}$/.test(l))).toBe(true),
+      { timeout: 2000, interval: 5 },
+    );
+    expect(t.logs.some((l) => l.includes("getGroupCallAuth answered"))).toBe(false);
+    expect(t.errors).toEqual([]);
+  });
+
+  it("getGroupCallAuth with no answer fails at the normal 15 s call RPC timeout, once", async () => {
+    // Timers and the clock are fake; the socket to the fake daemon is real I/O.
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    });
+    daemon = await startFakeSignalCli(root, (method) =>
+      method === "getGroupCallAuth"
+        ? { delayMs: 3_600_000, result: AUTH }
+        : { delayMs: 0, result: [] },
+    );
+    const t = start(daemon.socketPath);
+    t.hooks.onGroupCallUpdate({ groupId: GROUP, eraId: "era-4", starter: { uuid: ALICE } });
+    // The request reaches the daemon (real I/O) before the clock moves (vi.waitFor would advance it).
+    for (let i = 0; i < 2000 && !daemon.calls.includes("getGroupCallAuth"); i += 1) {
+      await new Promise((r) => setImmediate(r));
+    }
+    expect(daemon.calls).toContain("getGroupCallAuth");
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(t.errors).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(t.errors.length).toBeGreaterThan(0), {
+      timeout: 2000,
+      interval: 5,
+    });
+    expect(t.errors.filter((l) => l.includes("getGroupCallAuth"))).toEqual([
+      "call notes (signal-group): could not answer the call (getGroupCallAuth failed after 15.0 s (Signal RPC getGroupCallAuth timed out after 15000ms (socket)))",
+    ]);
+    expect(t.logs.some((l) => l.startsWith("call notes: joining: "))).toBe(false);
+    vi.useRealTimers();
+    await handle!.notes.idle();
+    expect(handle!.notes.activeCallId()).toBeUndefined();
   });
 
   it("getGroupCallAuth error: one failure line naming the RPC and the elapsed time", async () => {
     daemon = await startFakeSignalCli(root, (method) =>
       method === "getGroupCallAuth"
-        ? { delayMs: 0, error: "group call auth refused" }
+        ? {
+            delayMs: 0,
+            error: "external group credential: 500 Internal Server Error (elapsed 412 ms)",
+          }
         : { delayMs: 0, result: [] },
     );
     const t = start(daemon.socketPath);
@@ -242,7 +277,7 @@ describe("signal call notes §6.12: a slow signal-cli does not lose the call", (
     const failures = t.errors.filter((l) => l.includes("getGroupCallAuth"));
     expect(failures).toHaveLength(1);
     expect(failures[0]).toMatch(
-      /^call notes \(signal-group\): could not answer the call \(getGroupCallAuth failed after \d+\.\d s \(Signal RPC -1: group call auth refused\)\)$/,
+      /^call notes \(signal-group\): could not answer the call \(getGroupCallAuth failed after \d+\.\d s \(Signal RPC -1: external group credential: 500 Internal Server Error \(elapsed 412 ms\)\)\)$/,
     );
     expect(handle!.notes.activeCallId()).toBeUndefined();
   });

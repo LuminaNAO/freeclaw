@@ -164,7 +164,8 @@ export function startSignalCallNotes(params: {
   // Group calls are on whenever the group tunnel is configured; any group the agent is in.
   const groupTunnelBin = config.groupTunnelBin?.trim() || undefined;
 
-  // §6.12: the join-path RPCs get the send budget (60 s) with a progress line every 10 s.
+  // §6.12: every call RPC uses the normal call RPC timeout; a join-path failure names the RPC,
+  // the elapsed time and the kit's cause.
   const rpc = createCallNotesRpc({
     request: async (method, rpcParams, timeoutMs) =>
       await signalRpcRequest(
@@ -172,7 +173,6 @@ export function startSignalCallNotes(params: {
         params.account ? { ...rpcParams, account: params.account } : rpcParams,
         { baseUrl: params.baseUrl, timeoutMs },
       ),
-    log,
     ...(overrides?.now ? { now: overrides.now } : {}),
   });
 

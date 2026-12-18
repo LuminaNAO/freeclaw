@@ -1,38 +1,21 @@
 /**
- * signal-call-notes §6.12: the Signal RPCs call notes makes. The join-path RPCs get the send
- * budget (60 s, as Signal sends do): a slow answer is waited for, with a "joining" progress line
- * every 10 s, and only a real error or the budget fails it, with the RPC name and the elapsed
- * time in the error (the one failure line is written by whoever reports the failure).
+ * signal-call-notes §6.12: the Signal RPCs call notes makes. Every call RPC uses the normal call
+ * RPC timeout; a slow `getGroupCallAuth` is fixed in the call kit (kit §3.3), never by a longer
+ * wait here. A join-path RPC that fails is reported with the RPC name, the elapsed time and the
+ * kit's cause in the error (the one failure line is written by whoever reports the failure).
  */
 
-/** Signal RPCs on the join (and leave) path of a call. */
+/** Signal RPCs on the join (and leave) path of a call: their errors name the RPC and elapsed time. */
 export const CALL_JOIN_RPCS: ReadonlySet<string> = new Set([
   "getGroupCallAuth",
   "acceptCall",
   "sendGroupCallUpdate",
   "sendCallMessage",
 ]);
-/** The send budget (§6.12): the same 60 s a Signal send gets. */
-export const CALL_JOIN_RPC_TIMEOUT_MS = 60_000;
-/** Every other call RPC (listCalls, rejectCall, hangupCall, listContacts). */
+/** The normal call RPC timeout, for every call RPC (join path included). */
 export const CALL_RPC_TIMEOUT_MS = 15_000;
-/** A pending join RPC is logged with its elapsed time this often. */
-export const CALL_JOIN_PROGRESS_MS = 10_000;
 
-export type CallRpcOptions = {
-  /** What the call is doing while the RPC is pending (progress line); default "joining". */
-  phase?: string;
-};
-
-export type CallRpc = (
-  method: string,
-  params: Record<string, unknown>,
-  opts?: CallRpcOptions,
-) => Promise<unknown>;
-
-export function callRpcTimeoutMs(method: string): number {
-  return CALL_JOIN_RPCS.has(method) ? CALL_JOIN_RPC_TIMEOUT_MS : CALL_RPC_TIMEOUT_MS;
-}
+export type CallRpc = (method: string, params: Record<string, unknown>) => Promise<unknown>;
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -42,39 +25,43 @@ export function formatElapsed(ms: number): string {
   return `${(Math.max(0, ms) / 1000).toFixed(1)} s`;
 }
 
+/**
+ * What the kit reports about a `getGroupCallAuth` answer (kit §3.3: `elapsedMs`, `refreshed`),
+ * as a short clause for the log, or undefined when the answer carries neither.
+ */
+export function describeGroupCallAuthAnswer(value: unknown): string | undefined {
+  if (!value || typeof value !== "object") {
+    return undefined;
+  }
+  const v = value as { elapsedMs?: unknown; refreshed?: unknown };
+  const parts: string[] = [];
+  if (typeof v.elapsedMs === "number" && Number.isFinite(v.elapsedMs)) {
+    parts.push(`${formatElapsed(v.elapsedMs)} in the kit`);
+  }
+  if (typeof v.refreshed === "boolean") {
+    parts.push(v.refreshed ? "group refreshed" : "stored group");
+  }
+  return parts.length > 0 ? parts.join(", ") : undefined;
+}
+
 export function createCallNotesRpc(deps: {
   /** One signal-cli JSON-RPC request with this timeout (account already bound). */
   request: (method: string, params: Record<string, unknown>, timeoutMs: number) => Promise<unknown>;
-  log: (message: string) => void;
   now?: () => number;
-  progressMs?: number;
 }): CallRpc {
   const now = deps.now ?? Date.now;
-  const progressMs = deps.progressMs ?? CALL_JOIN_PROGRESS_MS;
-  return async (method, params, opts) => {
-    const timeoutMs = callRpcTimeoutMs(method);
+  return async (method, params) => {
     if (!CALL_JOIN_RPCS.has(method)) {
-      return await deps.request(method, params, timeoutMs);
+      return await deps.request(method, params, CALL_RPC_TIMEOUT_MS);
     }
-    const phase = opts?.phase ?? "joining";
     const startedAt = now();
-    const progress = setInterval(() => {
-      deps.log(
-        `call notes: ${phase}: waiting for ${method} (${Math.round((now() - startedAt) / 1000)} s of ${Math.round(timeoutMs / 1000)} s)`,
-      );
-    }, progressMs);
-    progress.unref?.();
     try {
-      return await deps.request(method, params, timeoutMs);
+      return await deps.request(method, params, CALL_RPC_TIMEOUT_MS);
     } catch (err) {
       throw new Error(
         `${method} failed after ${formatElapsed(now() - startedAt)} (${errorText(err)})`,
-        {
-          cause: err,
-        },
+        { cause: err },
       );
-    } finally {
-      clearInterval(progress);
     }
   };
 }

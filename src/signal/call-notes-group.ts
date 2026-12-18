@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import readline from "node:readline";
 import type { CallParticipant, CallSource, CallSourceSink } from "../call-notes/types.js";
-import type { CallRpc } from "./call-notes-rpc.js";
+import { describeGroupCallAuthAnswer, type CallRpc } from "./call-notes-rpc.js";
 
 /**
  * signal-call-notes §6.3/§6.6 source `signal-group`: joins a Signal group call as a silent
@@ -273,9 +273,7 @@ export function createSignalGroupCallSource(params: {
       // Already-disconnected peers refresh their call banner on this era update.
       const eraId = call.eraId ?? (typeof msg.eraId === "string" ? msg.eraId : undefined);
       if (eraId) {
-        sends.push(
-          params.rpc("sendGroupCallUpdate", { groupId: call.groupId, eraId }, { phase: "leaving" }),
-        );
+        sends.push(params.rpc("sendGroupCallUpdate", { groupId: call.groupId, eraId }));
       }
       const recipient = Array.isArray(msg.recipients)
         ? [
@@ -288,13 +286,7 @@ export function createSignalGroupCallSource(params: {
           ]
         : [];
       if (recipient.length && isDeparture(msg.opaque, call.rtcGroupId)) {
-        sends.push(
-          params.rpc(
-            "sendCallMessage",
-            { recipient, opaque: msg.opaque, urgent: false },
-            { phase: "leaving" },
-          ),
-        );
+        sends.push(params.rpc("sendCallMessage", { recipient, opaque: msg.opaque, urgent: false }));
       }
     }
     const results = await Promise.allSettled(sends);
@@ -488,7 +480,13 @@ export function createSignalGroupCallSource(params: {
     if (running) {
       throw new Error("a group call is already running");
     }
-    const auth = parseAuth(await params.rpc("getGroupCallAuth", { groupId }));
+    const answer = await params.rpc("getGroupCallAuth", { groupId });
+    // §6.12 / kit §3.3: the kit reports how long it took and whether it refreshed the group.
+    const kitReport = describeGroupCallAuthAnswer(answer);
+    if (kitReport) {
+      params.log(`call notes (signal-group): getGroupCallAuth answered (${kitReport})`);
+    }
+    const auth = parseAuth(answer);
     // §6.8: speaker names come from the group member list. Look every member up now, while the
     // tunnel starts, so a member who speaks has a name by the time the transcript is written.
     const memberNames = lookupNames(
@@ -624,7 +622,7 @@ export function createSignalGroupCallSource(params: {
           `already in this group's call (${call.callId}); asking the tunnel to check who is left`,
         );
         void params
-          .rpc("getGroupCallAuth", { groupId }, { phase: "refreshing the call auth" })
+          .rpc("getGroupCallAuth", { groupId })
           .then((value) => parseAuth(value).membershipProof)
           .catch((err: unknown) => {
             params.log(
