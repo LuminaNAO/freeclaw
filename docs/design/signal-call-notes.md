@@ -309,26 +309,19 @@ them from source. This section turns them into one product that FreeClaw install
 
 ### 6.12 A busy agent still takes the call; nothing fails, nothing interrupts (operator, 18 Dec 2026)
 
-Found live: an agent on a slow connection got a group call while it was busy in another turn; the join failed with
-"getGroupCallAuth timed out after 15000ms" and the call was lost. A call must never depend on the agent being idle or
-on the connection being fast.
+A call must never depend on the agent being idle. Verified live 18 Dec on TestClaw (busy on a long tool task when the
+call came): the note-taker joined in about 3 s, the running turn finished untouched, the transcript ran right after.
 
 - **Joining never waits on the agent.** Answering or joining is done by the channel and the call core only; no step
-  waits for, cancels, steers or interrupts a running turn in any session (the call's own chat or any other).
-- **Signal RPCs on the join path get the send budget.** `getGroupCallAuth`, `acceptCall`, `sendGroupCallUpdate` and
-  `sendCallMessage` use 60 s (as Signal sends do), not 15 s. A slow answer is waited for; while it is pending the call
-  is "joining" in the log with the elapsed time every 10 s. Only a real error or the 60 s budget fails the join, with
-  the RPC name and the elapsed time in the one failure line.
+  waits for, cancels, steers or interrupts a running turn in any session.
 - **The transcript waits its turn.** When the call ends, the transcript turn is queued on that chat's session like an
-  inbound message: if the session is running a turn, it runs right after that turn finishes (the same queue a typed
-  message takes), never cancels or steers the running one, and is never dropped. A busy session at hand-off time is
-  logged once ("queued behind a running turn").
-- **Live test (the operator's loop, run by Flux):** the agent is mid-turn on a long tool task in the test group when
-  the call starts. Pass = the note-taker joins within the budget; the running turn finishes normally (its reply
-  arrives, no abort or steer in the log); then the transcript turn runs and the cleaned transcript arrives in the group.
-- **Tests:** fake signal-cli answering `getGroupCallAuth` after 30 s -> joined, no failure; a fake session busy when
-  the call ends -> transcript turn queued, runs after the running turn, the running turn is not aborted or steered;
-  RPC error -> one failure line naming the RPC and elapsed time.
+  inbound message: it runs right after a running turn finishes, never cancels or steers it, and is never dropped by the
+  queue's cap or drop policy. A busy session at hand-off time is logged once ("queued behind a running turn").
+- **Join RPCs use the normal call RPC timeout.** A slow `getGroupCallAuth` is fixed where it is slow, in the call kit
+  (kit §3.3: one credential request from the stored group, no forced group refresh or avatar download), never by a
+  longer wait here. A failure line names the RPC, the elapsed time and the kit's reported cause.
+- **Tests:** a fake session busy when the call ends -> transcript turn queued, runs after the running turn, the running
+  turn is not aborted or steered; never dropped by the cap; an RPC error -> one failure line naming the RPC and elapsed.
 
 ### 6.9 No call allow lists: the channel's message policy decides (operator, 13 Dec 2026, 20:27)
 
