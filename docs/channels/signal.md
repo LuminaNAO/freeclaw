@@ -444,7 +444,7 @@ openclaw signal call-notes setup              # point the config at the kit (aft
 }
 ```
 
-`<kit dir>` is the absolute install path, for example `/opt/freeclaw/signal-call-kit/0.14.10-fc1`.
+`<kit dir>` is the absolute install path, for example `/opt/freeclaw/signal-call-kit/0.14.10-fc4`.
 
 - `cliPath` takes effect when the gateway starts its own signal-cli daemon. An external daemon (`autoStart: false`)
   must be started from the kit's `bin/signal-cli` yourself.

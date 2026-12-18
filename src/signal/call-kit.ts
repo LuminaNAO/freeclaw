@@ -24,11 +24,11 @@ import { listSignalAccountIds, resolveSignalAccount } from "./accounts.js";
  * this sha256. Once public, `url` is the repo's release asset.
  */
 export const SIGNAL_CALL_KIT_PIN = {
-  version: "0.14.10-fc1",
+  version: "0.14.10-fc4",
   assets: {
     x86_64: {
       url: null,
-      sha256: "8e2d55a2492a4abd2823b079358925f3c36f09893f8dfa2dcaab3a4f9d9b5fc9",
+      sha256: "9645d52573e3d7cbbd87549924c7bea8be65f8de9d9d116f7e3bf4031e825c04",
     },
   } as Partial<Record<CallKitArch, { url: string | null; sha256: string }>>,
 };
