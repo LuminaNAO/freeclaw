@@ -94,7 +94,11 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       signal.throwIfAborted();
       const speaker = port.speaker(from, to);
       ops.log(`voice why=attribution-${speaker ? "single-speaker" : "ambiguous"}`);
-      if (!speaker || !(await ops.allowed(speaker))) {
+      if (!speaker) {
+        return;
+      }
+      if (!(await ops.allowed(speaker))) {
+        ops.log("voice why=policy-denied");
         return;
       }
       signal.throwIfAborted();
@@ -102,11 +106,13 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       const text = (await ops.transcribe(pcm, signal)).trim();
       signal.throwIfAborted();
       if (!(await ops.allowed(speaker))) {
+        ops.log("voice why=policy-denied");
         return;
       }
       signal.throwIfAborted();
       const mode = modeCommand(text, ops.name);
       if (mode === "off") {
+        ops.log("voice why=mode-off");
         active = false;
         history.length = 0;
         return;
@@ -121,15 +127,20 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
             (` ${r.text} `.includes(` ${normalized} `) || normalized.includes(r.text)),
         )
       ) {
+        ops.log("voice why=transcription-filtered");
         return;
       }
       if (!mode && !active) {
+        ops.log("voice why=inactive");
         return;
       }
       if (mode === "on") {
+        ops.log("voice why=mode-on");
         active = true;
       }
-      if (!replySignal.aborted) {
+      if (replySignal.aborted) {
+        ops.log("voice why=turn-cancelled");
+      } else {
         void respond(text, speaker, mode === "on", id, replySignal);
       }
     } catch {
@@ -150,13 +161,16 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     try {
       const question = { text, speaker, signal, history: history.slice() };
       if (!activate) {
-        if (!(await ops.addressed(question))) {
+        const addressed = await ops.addressed(question);
+        signal.throwIfAborted();
+        if (!addressed) {
           return;
         }
       }
       signal.throwIfAborted();
       stage = "policy";
       if (!(await ops.allowed(speaker))) {
+        ops.log("voice why=policy-denied");
         return;
       }
       signal.throwIfAborted();
@@ -171,6 +185,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         output = output
           .then(async () => {
             signal.throwIfAborted();
+            ops.log("voice why=synthesis-start");
             const audio = await ops.synthesize(part, signal);
             signal.throwIfAborted();
             if (!audio.length || audio.length > 5760000) {
@@ -186,6 +201,9 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
               const frame = Buffer.alloc(1920);
               audio.copy(frame, 0, offset, offset + 1920);
               port.frame(id, frame);
+              if (!offset) {
+                ops.log("voice why=playback-start");
+              }
               await delay(20, undefined, { signal });
             }
           })
@@ -200,17 +218,26 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       if (activate) {
         clause("I am listening.");
       } else {
+        ops.log("voice why=agent-start");
         await ops.answer(question, clause);
+        signal.throwIfAborted();
+        ops.log(spoken ? "voice why=agent-output" : "voice why=agent-empty");
       }
+      stage = "playback";
       await output;
       signal.throwIfAborted();
       port.drain?.();
+      if (spoken) {
+        ops.log("voice why=playback-complete");
+      }
       if (!activate && spoken) {
         history.push(`${speaker}: ${text}`, `assistant:${spoken}`);
         history.splice(0, Math.max(0, history.length - 10));
       }
     } catch {
-      if (!signal.aborted) {
+      if (signal.aborted) {
+        ops.log(`voice why=${stage}-cancelled`);
+      } else {
         close();
         ops.fail(stage);
       }

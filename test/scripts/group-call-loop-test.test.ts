@@ -18,6 +18,10 @@ describe("group call loop test verdict", () => {
     const file = { id: "1", filename: "meeting-notes.txt" };
     const post = { timestamp: 120, message: "Cleaned notes", attachments: [file] };
     expect(agentTranscriptFile(post, 100)).toEqual(file);
+    const raw = { ...post, message: "Call notes (0:42, Alice): transcript attached." };
+    expect(agentTranscriptFile(raw, 100, true)).toEqual(file);
+    expect(agentTranscriptFile(raw, 121, true)).toBeUndefined();
+    expect(agentTranscriptFile(post, 100, true)).toBeUndefined();
     expect(agentTranscriptFile(post, 121)).toBeUndefined();
     expect(agentTranscriptFile({ ...post, attachments: [] }, 100)).toBeUndefined();
     expect(

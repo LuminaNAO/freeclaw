@@ -4,10 +4,15 @@ import {
   createEmbeddedPiRunnerTestWorkspace,
   cleanupEmbeddedPiRunnerTestWorkspace,
 } from "../agents/test-helpers/pi-embedded-runner-e2e-fixtures.js";
+import { createVoiceSession } from "../call-notes/voice.js";
 import { voiceOps } from "./voice-ops.js";
 
 it("runs the classifier and routed embedded agent against only a loopback SSE fixture", async () => {
   const ws = await createEmbeddedPiRunnerTestWorkspace("voice-");
+  let verdict = "YES",
+    finish = "stop";
+  const log = vi.fn(),
+    fail = vi.fn();
   const hits: string[] = [];
   const server = http.createServer((req, res) => {
     let body = "";
@@ -17,9 +22,18 @@ it("runs the classifier and routed embedded agent against only a loopback SSE fi
     req.on("end", () => {
       hits.push(body);
       res.writeHead(200, { "content-type": "text/event-stream" });
+      const small = JSON.parse(body).model === "small";
       for (const [delta, finish_reason] of [
-        [{ role: "assistant", content: hits.length === 1 ? "YES" : "Here is the weather." }, null],
-        [{}, "stop"],
+        [
+          {
+            role: "assistant",
+            reasoning_content:
+              "Consider whether YES applies to this question before returning the final decision.",
+          },
+          null,
+        ],
+        [{ content: small ? verdict : "Five." }, null],
+        [{}, small ? finish : "stop"],
       ]) {
         res.write(
           `data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
@@ -34,10 +48,10 @@ it("runs the classifier and routed embedded agent against only a loopback SSE fi
     const ops = voiceOps({
       root: ws.tempRoot,
       accountId: "test",
-      settings: { classifierModel: "upstream/small" },
+      settings: { name: "TestClaw", classifierModel: "upstream/small" },
       conversation: { kind: "group", groupId: "Z3JvdXA=" },
-      log: vi.fn(),
-      fail: vi.fn(),
+      log,
+      fail,
       allowed: async () => true,
       transcribe: async () => ({ text: "question" }),
       cfg: {
@@ -56,7 +70,7 @@ it("runs the classifier and routed embedded agent against only a loopback SSE fi
                 id,
                 name: id,
                 input: ["text"],
-                reasoning: false,
+                reasoning: id === "small",
                 contextWindow: 32000,
                 maxTokens: 256,
                 cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -66,20 +80,58 @@ it("runs the classifier and routed embedded agent against only a loopback SSE fi
         },
       },
     });
-    const q = {
-      speaker: "speaker-2",
-      history: ["prior question"],
-      text: "What is the weather?",
-      signal: new AbortController().signal,
+    const frame = vi.fn(),
+      synthesize = vi.fn(async (_text: string) => Buffer.alloc(1920, 1));
+    const session = createVoiceSession(
+      { speaker: () => "speaker-2", frame, stop: vi.fn(), settleMs: 0 },
+      {
+        ...ops,
+        transcribe: async (pcm) => pcm.toString(),
+        synthesize,
+      },
+    );
+    const say = (text: string) => {
+      session.interrupt();
+      session.turn(Buffer.from(text), 0, 100);
     };
-    expect(await ops.addressed(q)).toBe(true);
-    const clauses: string[] = [];
-    await ops.answer(q, (t) => clauses.push(t));
-    expect(clauses.join(" ")).toBe("Here is the weather.");
-    expect(hits).toHaveLength(2);
-    expect(hits[1]).toContain("speaker-2");
-    expect(hits[1]).toContain("prior question");
-    expect(JSON.parse(hits[1]).tools ?? []).toEqual([]);
+    try {
+      say("interactive mode on");
+      await vi.waitFor(() => expect(log).toHaveBeenCalledWith("voice why=playback-complete"));
+      log.mockClear();
+      say("Test Claw, what is two plus three?");
+      await vi.waitFor(() => expect(log).toHaveBeenCalledWith("voice why=playback-complete"), {
+        timeout: 30000,
+      });
+      expect(hits).toHaveLength(2);
+      const request = JSON.parse(hits[0]);
+      expect(request.max_tokens ?? request.max_completion_tokens).toBe(256);
+      expect(hits[0]).toContain("TestClaw");
+      expect(hits[1]).toContain("speaker-2");
+      expect(hits[1]).toContain("Test Claw, what is two plus three?");
+      expect(JSON.parse(hits[1]).tools ?? []).toEqual([]);
+      expect(synthesize.mock.calls.map(([text]) => text)).toEqual(["I am listening.", "Five."]);
+      expect(frame).toHaveBeenLastCalledWith(2, Buffer.alloc(1920, 1));
+      for (const [answer, reason, outcome] of [
+        ["NO", "stop", "no"],
+        ["YES?", "stop", "invalid"],
+        ["", "stop", "invalid"],
+        ["YES", "length", "truncated"],
+      ]) {
+        verdict = answer;
+        finish = reason;
+        log.mockClear();
+        say("They mentioned Test Claw yesterday.");
+        await vi.waitFor(() =>
+          expect(log).toHaveBeenCalledWith(`voice why=classification-${outcome}`),
+        );
+        expect(JSON.stringify(log.mock.calls)).not.toMatch(/speaker-2|Test Claw|Consider whether/);
+      }
+      expect(hits).toHaveLength(6);
+      expect(frame).toHaveBeenCalledTimes(2);
+      expect(fail).not.toHaveBeenCalled();
+    } finally {
+      session.close();
+    }
   } finally {
     server.close();
     await cleanupEmbeddedPiRunnerTestWorkspace(ws);

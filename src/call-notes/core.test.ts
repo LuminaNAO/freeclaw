@@ -831,3 +831,20 @@ it("voice failure does not stop the independent recording, and the transcript is
   expect(t.turns).toHaveLength(0);
   expect(t.recorder.running()).toBe(0);
 });
+
+it("posts interactive group notes as one raw document without a chat agent turn", async () => {
+  const t = setup({ startVoice: () => () => {} });
+  const sink = t.core.attach(fakeSource("group").source);
+  sink(offered("g1", group()));
+  sink({ type: "connected", callId: "g1" });
+  await t.core.idle();
+  t.advance(65000);
+  sink({ type: "ended", callId: "g1", reason: "empty" });
+  await t.core.idle();
+  expect(t.files).toHaveLength(1);
+  expect(t.files[0]?.to).toEqual(group());
+  expect(t.files[0]?.caption).toMatch(/^Call notes \(.*\): transcript attached\.$/);
+  expect(t.files[0]?.body).toContain("budget meeting");
+  expect(t.turns).toHaveLength(0);
+  expect(t.posts).toHaveLength(0);
+});

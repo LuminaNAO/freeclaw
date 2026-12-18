@@ -143,3 +143,19 @@ it("preserves covered OFF across a later speech start during group settle", asyn
   expect(t.answer).not.toHaveBeenCalled();
   t.session.close();
 });
+
+it("discards a classifier YES that arrives after barge-in and off", async () => {
+  const t = fixture();
+  await t.say("interactive mode on");
+  const verdict = Promise.withResolvers<boolean>();
+  t.addressed.mockReturnValueOnce(verdict.promise);
+  await t.say("Sam what is two plus three?");
+  await t.say("interactive mode off");
+  expect(t.addressed.mock.calls[0]?.[0].signal.aborted).toBe(true);
+  verdict.resolve(true);
+  await vi.waitFor(() => expect(t.log).toHaveBeenCalledWith("voice why=classification-cancelled"));
+  expect(t.answer).not.toHaveBeenCalled();
+  expect(t.frame).toHaveBeenCalledTimes(1);
+  expect(t.fail).not.toHaveBeenCalled();
+  t.session.close();
+});

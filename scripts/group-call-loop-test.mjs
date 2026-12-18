@@ -26,6 +26,8 @@ const NOTE_TAKER_LOG = env("LOOP_NOTE_TAKER_LOG", "");
 const JOIN_LIMIT_MS = Number(env("LOOP_JOIN_LIMIT_MS", "15000"));
 // Optional second mode: keep speaker 0 joined until the configured hard cap.
 const MAX_MINUTES = Number(env("LOOP_MAX_MINUTES", "0"));
+// Interactive calls post a raw document instead of replaying the call to the agent.
+const RAW_NOTES = env("LOOP_RAW_NOTES") === "1";
 const TRANSCRIPT_WAIT_MS = Number(env("LOOP_TRANSCRIPT_WAIT_MS", "240000"));
 let OUT_DIR = process.env.LOOP_OUT_DIR;
 // LOOP_SPEAKERS: JSON [{ "label": "Flux", "socket": "/run/.../test.sock", "account": "+61...",
@@ -232,16 +234,15 @@ export function wordMatch(sentence, text) {
   return want.length ? found / want.length : 0;
 }
 
-// Do not require the old gateway filename. Only read the agent's captioned
-// text attachment for this run, never message text or a stale/raw gateway post.
-export function agentTranscriptFile(dm, leftAt) {
+// Keep ordinary cleaned-file checks strict unless explicitly testing interactive notes.
+export function agentTranscriptFile(dm, leftAt, raw = false) {
   const caption = dm.message?.trim();
   if (
     !leftAt ||
     !(dm.timestamp >= leftAt) ||
     !caption ||
     /[\r\n]/.test(caption) ||
-    /^Call notes \(.*\): transcript attached\.$/.test(caption)
+    /^Call notes \(.*\): transcript attached\.$/.test(caption) !== raw
   ) {
     return undefined;
   }
@@ -388,6 +389,7 @@ async function main() {
           const att = agentTranscriptFile(
             { ...dm, timestamp: dm.timestamp ?? env.timestamp },
             checks.leftAt,
+            RAW_NOTES,
           );
           if (!att) {
             return;
@@ -494,18 +496,18 @@ async function main() {
     observer.proc.stdin.write('{"type":"leave"}\n');
     await Promise.all(callers.map((c) => Promise.race([c.exited, sleep(10_000)])));
     log(
-      `other account SFU removal: ${checks.goneAfterMs ?? "not confirmed"} ms; waiting for the agent’s cleaned transcript`,
+      `other account SFU removal: ${checks.goneAfterMs ?? "not confirmed"} ms; waiting for the ${RAW_NOTES ? "raw" : "cleaned"} transcript`,
     );
     const got = await Promise.race([
       transcriptWaiter,
       sleep(TRANSCRIPT_WAIT_MS).then(() => undefined),
     ]);
     if (!got) {
-      log("FAIL: no agent transcript file with a one-line caption within the wait");
+      log("FAIL: no transcript file with a one-line caption within the wait");
     } else {
       fs.writeFileSync(path.join(OUT_DIR, "transcript.txt"), got.body);
       checks.transcriptAfterLeaveMs = got.at - checks.leftAt;
-      log(`agent transcript posted ${checks.transcriptAfterLeaveMs} ms after the callers left`);
+      log(`transcript posted ${checks.transcriptAfterLeaveMs} ms after the callers left`);
     }
     const verdict = got
       ? checkTranscript(got.body, SPEAKERS)
