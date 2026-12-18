@@ -243,6 +243,7 @@ export async function runReplyAgent(params: {
     if (enqueueFollowupRun(queueKey, followupRun, resolvedQueue)) {
       takeStackFiles(followupRun);
       bindStackFiles(followupRun, files);
+      opts?.onQueuedBehindRunningTurn?.();
     }
     await touchActiveSessionEntry();
     typing.cleanup();

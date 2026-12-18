@@ -89,6 +89,8 @@ export function enqueueFollowupRun(
   const shouldEnqueue = applyQueueDropPolicy({
     queue,
     summarize: (item) => item.summaryLine?.trim() || item.prompt.trim(),
+    incoming: run,
+    keep: (item) => item.neverDrop === true,
   });
   // Session prompt stack (§3): a prompt dropped by queue policy is deleted when dropped.
   for (const dropped of itemsBeforeDrop) {

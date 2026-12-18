@@ -70,6 +70,15 @@ export type GetReplyOptions = {
   hasRepliedRef?: { value: boolean };
   /** Override agent timeout in seconds (0 = no timeout). Threads through to resolveAgentTimeoutMs. */
   timeoutOverrideSeconds?: number;
+  /**
+   * This turn waits for a running turn of its session (signal-call-notes §6.12): it takes the
+   * followup queue a typed message takes and runs right after that turn; it never steers or
+   * interrupts the running turn, whatever the queue mode, and is never dropped by the queue's
+   * cap or drop policy.
+   */
+  queueBehindRunningTurn?: boolean;
+  /** Called once when this turn was queued behind a running turn of its session. */
+  onQueuedBehindRunningTurn?: () => void;
 };
 
 export type ReplyPayload = {

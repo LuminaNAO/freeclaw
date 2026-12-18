@@ -27,6 +27,8 @@ export type FollowupRun = {
   messageId?: string;
   summaryLine?: string;
   enqueuedAt: number;
+  /** Never dropped by the queue's cap or drop policy (signal-call-notes §6.12). */
+  neverDrop?: boolean;
   /**
    * Originating channel for reply routing.
    * When set, replies should be routed back to this provider

@@ -85,16 +85,35 @@ export function applyQueueDropPolicy<T>(params: {
   queue: QueueState<T>;
   summarize: (item: T) => string;
   summaryLimit?: number;
+  /** The item about to be queued (checked against `keep`). */
+  incoming?: T;
+  /** Items that are never dropped: a kept incoming item is always queued (cap or not). */
+  keep?: (item: T) => boolean;
 }): boolean {
   const cap = params.queue.cap;
   if (cap <= 0 || params.queue.items.length < cap) {
+    return true;
+  }
+  const keep = params.keep;
+  if (keep && params.incoming !== undefined && keep(params.incoming)) {
     return true;
   }
   if (params.queue.dropPolicy === "new") {
     return false;
   }
   const dropCount = params.queue.items.length - cap + 1;
-  const dropped = params.queue.items.splice(0, dropCount);
+  const dropped: T[] = [];
+  if (keep) {
+    for (let i = 0; i < params.queue.items.length && dropped.length < dropCount; ) {
+      if (keep(params.queue.items[i])) {
+        i += 1;
+      } else {
+        dropped.push(...params.queue.items.splice(i, 1));
+      }
+    }
+  } else {
+    dropped.push(...params.queue.items.splice(0, dropCount));
+  }
   if (params.queue.dropPolicy === "summarize") {
     for (const item of dropped) {
       params.queue.droppedCount += 1;

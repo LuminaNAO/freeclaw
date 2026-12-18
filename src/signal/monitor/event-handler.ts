@@ -114,6 +114,11 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     commandAuthorized: boolean;
     wasMentioned?: boolean;
     trusted: SignalTrustedSender;
+    /**
+     * A call transcript (signal-call-notes §6.12): queued behind a running turn of the session,
+     * never steering or interrupting it, never dropped; logged once when it had to wait.
+     */
+    callTranscript?: boolean;
   };
 
   async function handleSignalInboundMessage(entry: SignalInboundEntry) {
@@ -370,6 +375,15 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
         onAgentRunStart: (runId) => {
           desktopRunId = runId;
         },
+        ...(entry.callTranscript
+          ? {
+              queueBehindRunningTurn: true,
+              onQueuedBehindRunningTurn: () =>
+                deps.runtime.log?.(
+                  `signal call notes: transcript turn queued behind a running turn (${entry.isGroup ? "group" : "1:1"} session); it runs when that turn finishes`,
+                ),
+            }
+          : {}),
         disableBlockStreaming:
           typeof deps.blockStreaming === "boolean" ? !deps.blockStreaming : undefined,
         onModelSelected,
@@ -671,6 +685,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       timestamp: Date.now(),
       commandAuthorized: false,
       trusted: access.trusted,
+      callTranscript: true,
     });
     return true;
   }
@@ -714,6 +729,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       commandAuthorized: false,
       wasMentioned: true,
       trusted: access.trusted,
+      callTranscript: true,
     });
     return true;
   }
