@@ -19,6 +19,7 @@ import {
   type SignalGroupCallSource,
   type SpawnGroupTunnel,
 } from "./call-notes-group.js";
+import { createCallNotesRpc } from "./call-notes-rpc.js";
 import {
   attachSignalDirectSource,
   CALL_NOTES_DIRNAME,
@@ -34,7 +35,6 @@ import { sendMessageSignal } from "./send.js";
 import type { SignalCallEventsSubscription } from "./socket-client.js";
 
 export const DEFAULT_CALL_NOTES_MAX_MINUTES = 60;
-const CALL_RPC_TIMEOUT_MS = 15_000;
 
 export type SignalCallNotesHandle = {
   subscription: SignalCallEventsSubscription;
@@ -164,12 +164,17 @@ export function startSignalCallNotes(params: {
   // Group calls are on whenever the group tunnel is configured; any group the agent is in.
   const groupTunnelBin = config.groupTunnelBin?.trim() || undefined;
 
-  const rpc = async (method: string, rpcParams: Record<string, unknown>) =>
-    await signalRpcRequest(
-      method,
-      params.account ? { ...rpcParams, account: params.account } : rpcParams,
-      { baseUrl: params.baseUrl, timeoutMs: CALL_RPC_TIMEOUT_MS },
-    );
+  // §6.12: the join-path RPCs get the send budget (60 s) with a progress line every 10 s.
+  const rpc = createCallNotesRpc({
+    request: async (method, rpcParams, timeoutMs) =>
+      await signalRpcRequest(
+        method,
+        params.account ? { ...rpcParams, account: params.account } : rpcParams,
+        { baseUrl: params.baseUrl, timeoutMs },
+      ),
+    log,
+    ...(overrides?.now ? { now: overrides.now } : {}),
+  });
 
   const postToChat = async (peer: CallNotesPeer, text: string) => {
     for (const chunk of chunkTextWithMode(text, params.textLimit, params.chunkMode)) {

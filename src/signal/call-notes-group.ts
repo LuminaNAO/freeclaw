@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import readline from "node:readline";
 import type { CallParticipant, CallSource, CallSourceSink } from "../call-notes/types.js";
+import type { CallRpc } from "./call-notes-rpc.js";
 
 /**
  * signal-call-notes §6.3/§6.6 source `signal-group`: joins a Signal group call as a silent
@@ -186,7 +187,7 @@ function isDeparture(opaque: unknown, groupId: string): opaque is string {
 
 export function createSignalGroupCallSource(params: {
   groupTunnelBin: string;
-  rpc: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+  rpc: CallRpc;
   sink: () => CallSourceSink | undefined;
   /** Our own ACI: never reported as a participant. */
   selfAci?: string;
@@ -272,7 +273,9 @@ export function createSignalGroupCallSource(params: {
       // Already-disconnected peers refresh their call banner on this era update.
       const eraId = call.eraId ?? (typeof msg.eraId === "string" ? msg.eraId : undefined);
       if (eraId) {
-        sends.push(params.rpc("sendGroupCallUpdate", { groupId: call.groupId, eraId }));
+        sends.push(
+          params.rpc("sendGroupCallUpdate", { groupId: call.groupId, eraId }, { phase: "leaving" }),
+        );
       }
       const recipient = Array.isArray(msg.recipients)
         ? [
@@ -285,12 +288,19 @@ export function createSignalGroupCallSource(params: {
           ]
         : [];
       if (recipient.length && isDeparture(msg.opaque, call.rtcGroupId)) {
-        sends.push(params.rpc("sendCallMessage", { recipient, opaque: msg.opaque, urgent: false }));
+        sends.push(
+          params.rpc(
+            "sendCallMessage",
+            { recipient, opaque: msg.opaque, urgent: false },
+            { phase: "leaving" },
+          ),
+        );
       }
     }
     const results = await Promise.allSettled(sends);
-    if (results.some((r) => r.status === "rejected")) {
-      params.error("call notes (signal-group): departure signaling failed");
+    const failed = results.flatMap((r) => (r.status === "rejected" ? [errorText(r.reason)] : []));
+    if (failed.length > 0) {
+      params.error(`call notes (signal-group): departure signaling failed: ${failed.join("; ")}`);
     }
     send(call, { type: "leaveFlushed" });
   };
@@ -614,7 +624,7 @@ export function createSignalGroupCallSource(params: {
           `already in this group's call (${call.callId}); asking the tunnel to check who is left`,
         );
         void params
-          .rpc("getGroupCallAuth", { groupId })
+          .rpc("getGroupCallAuth", { groupId }, { phase: "refreshing the call auth" })
           .then((value) => parseAuth(value).membershipProof)
           .catch((err: unknown) => {
             params.log(
