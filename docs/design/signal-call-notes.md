@@ -209,27 +209,13 @@ in the group.
     and the demux ids in the call still without a key or without audio. The gateway logs the checkpoint as an error
     when a device in the call has no key.
 
-### 6.7 Leave room for two-way voice calls (operator, 1 Dec 15:41; design only, nothing to build now)
+### 6.7 Signal interactive voice MVP
 
-The next milestone after group calls: an interactive voice call between a person and the agent, for example the
-operator calling hands-free from the car and talking with the agent both ways. Video is out of scope for the
-foreseeable future. Build nothing of this now, but do not shape the code so that it has to be rewritten:
+One call core for direct and group audio. Keep ordinary notes unchanged, silent and independent. Opt-in callNotes.interactive.enabled (default false) arms a local listener, never speech on join. Tee remote audio per speaker to an isolated Pipecat pipeline over private stdio (pinned optional dependency, bounded buffers, local VAD, existing configured transcription and Kokoro; no hosted room). Retain the current note recorder and final transcript across mode changes. Failure or missing capability leaves notes running, no speech, clear diagnostic.
 
-- **CallSource interface:** besides the output device it reports, a source declares whether it can take audio in
-  (`capabilities: { receive: true, send: boolean }`) and, when it can, the input device name. Milestone 1 and 2 sources
-  report `send: false` for groups and expose the 1:1 tunnel's existing input device without ever writing to it.
-- **Core as stages:** the core is a pipeline of audio in -> (today) record and transcribe at the end. Keep the recorder
-  behind an interface that could equally deliver audio in short chunks while the call runs, so a later streaming
-  speech-to-text, agent turn and text-to-speech (the fleet already has local Kokoro TTS) can attach without touching
-  the sources. Do not build streaming now.
-- **Silence is a policy, not a property of the tunnel:** "never sends audio" and "drops non-departure signaling,
-  media key included" are milestone 1-2 behaviour behind one clearly named switch in the group tunnel
-  (`--receive-only`, the only mode the freeclaw side uses now), not assumptions spread through the code. A later
-  milestone turns it off, sends its media key and writes TTS audio to the input device.
-- **Who may talk to the agent:** the same check as today decides who may start an interactive call later (since
-  §6.9: the channel's own message policy); keep it in one place in the core.
-- The tests in 6.4 and 6.6 stay as they are; add one test that the core rejects any source that reports `send: true`
-  while the call notes mode is in use (so nothing can speak by accident in this milestone).
+Only identified speakers permitted by existing Signal policy can switch or address the agent. Recognise standalone “interactive mode on/off”, also with optional hey and configured agent name, and “hey <name> interactive mode” / “hey <name> stop interactive”. Acknowledge on by voice. Off immediately cancels and returns to silence. Never respond to self or echo. In active mode a small configured model classifies addressed turns and follow-ups vs side talk; uncertainty stays quiet. Route accepted questions to the existing agent using actual speaker and chat scope, call-local conversational history, no duplicated chat send, no additional authority. Speak clauses as ready. Human speech interrupts playback immediately; cancel pending voice work only, invalidate late generations. Reset on hangup. No interruption to other tasks.
+
+Use existing private 1:1 input device. For group calls use kit §3.4 signal-group-call-tunnel --interactive, same recording and signalling protocol plus sendCallMessage (forward via existing signal-cli RPC), voiceReady event and stdin JSON lines voiceAudio {type,generation:number,pcm:base64 48 kHz mono s16le 20 ms} paced, voiceStop {type,generation:number} flush through generation inclusive. Never use physical mic. No guessed bundle hash. Exercise both adapters with fixtures, test a real local Pipecat audio round trip, mode changes, barge-in, isolation, continued notes and cleanup. Same core for gateway and test harness.
 
 ### 6.8 The Signal call kit: one private repo, one signed bundle, pinned by FreeClaw (operator, 17 Dec 2026)
 
