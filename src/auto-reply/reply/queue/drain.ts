@@ -165,7 +165,20 @@ export function scheduleFollowupDrain(
           if (!run) {
             break;
           }
-          if (
+          const head = queue.items[0];
+          if (head?.neverDrop) {
+            // signal-call-notes §6.12: a never-drop item is not consumed by the overflow summary;
+            // the summary runs on its own and the item keeps its own turn.
+            await runFollowupRaw({
+              prompt: summaryPrompt,
+              run,
+              enqueuedAt: Date.now(),
+              originatingChannel: head.originatingChannel,
+              originatingTo: head.originatingTo,
+              originatingAccountId: head.originatingAccountId,
+              originatingThreadId: head.originatingThreadId,
+            });
+          } else if (
             !(await drainNextQueueItem(queue.items, async (item) => {
               await runConsuming([item], () =>
                 runFollowupRaw({

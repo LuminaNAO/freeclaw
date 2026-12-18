@@ -231,10 +231,18 @@ describe("signal-group source", () => {
       out("leaving");
       out("leaving");
       expect(rpc.mock.calls.filter(([method]) => method === "sendGroupCallUpdate")).toEqual([
-        ["sendGroupCallUpdate", { groupId: GROUP, eraId: "era" }],
+        ["sendGroupCallUpdate", { groupId: GROUP, eraId: "era" }, { phase: "leaving" }],
       ]);
       expect(rpc.mock.calls.filter(([method]) => method === "sendCallMessage")).toEqual(
-        valid ? [["sendCallMessage", { recipient: [ALICE], opaque, urgent: false }]] : [],
+        valid
+          ? [
+              [
+                "sendCallMessage",
+                { recipient: [ALICE], opaque, urgent: false },
+                { phase: "leaving" },
+              ],
+            ]
+          : [],
       );
       expect(t.written.at(-1)).toEqual({ type: "leave" });
       flushed();
