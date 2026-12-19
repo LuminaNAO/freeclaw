@@ -367,14 +367,15 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
           }
           const durationMs = endedAt - call.connectedAt;
           await drain;
-          const recovered = call.notes?.used
-            ? await call.notes.finish(
-                call.filePath,
-                call.speaking,
-                call.conversation.kind === "direct",
-                (filePath) => deps.transcribe({ filePath, conversation: call.conversation }),
-              )
-            : undefined;
+          const recovered =
+            call.notes && (call.notes.used || deps.recoveryDetector)
+              ? await call.notes.finish(
+                  call.filePath,
+                  call.speaking,
+                  call.conversation.kind === "direct",
+                  (filePath) => deps.transcribe({ filePath, conversation: call.conversation }),
+                )
+              : undefined;
           const result: Awaited<ReturnType<typeof transcribeCall>> =
             recovered ?? (await transcribeCall(call, call.filePath));
           const text = result.text?.trim();
@@ -414,6 +415,9 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
             timeZone: deps.userTimezone,
             speakerWarning,
           };
+          if (deps.startVoice && (await isConversationAllowed(call.conversation))) {
+            return;
+          }
           // Never replay a mixed or already answered voice turn into a chat agent.
           // Interactive recordings are documents only; silent notes retain their usual handoff.
           if (call.conversation.kind === "direct" || deps.startVoice) {
@@ -454,6 +458,26 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
             active = undefined;
           }
           if (deps.startVoice) {
+            // Never submit the attachment or a recovered span as an instruction.
+            for (const { speaker, text: request } of call.notes?.takeRequests() ?? []) {
+              const origin = call.conversation;
+              if (origin.kind === "direct" && speaker !== origin.peer.id) {
+                continue;
+              }
+              const attributed =
+                origin.kind === "direct" ? origin : { ...origin, startedBy: { id: speaker } };
+              if (await isConversationAllowed(attributed)) {
+                continue;
+              }
+              try {
+                await deps.handToSession(
+                  attributed,
+                  `[Signal call: outstanding spoken request. Apply normal permissions; do not repeat prior actions.] ${request}`,
+                );
+              } catch {
+                deps.error(`${tag(call.source)}: request hand-off uncertain; not retrying`);
+              }
+            }
             return;
           }
           try {

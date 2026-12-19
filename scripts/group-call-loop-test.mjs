@@ -311,7 +311,13 @@ export function checkTranscript(body, speakers) {
     tail.unshift(lines[i].text);
   }
   const lastScore = last ? wordMatch(last.lines.at(-1), tail.join(" ")) : 0;
+  // Positive recall alone also passes a transcript containing invented lines.
+  const unexpected = lines.filter((line) => {
+    const speaker = speakers.find((sp) => sp.label === line.speaker);
+    return !speaker || wordMatch(line.text, speaker.lines.join(" ")) < 0.8;
+  });
   const noise =
+    unexpected.length > 0 ||
     /detecting language using|detected language\s*:|\d{1,3}%\s*\||whisper_\w+:|\bprogress\s*[:=]|\S+\.py:\d+: \w*Warning:/i.test(
       body,
     );

@@ -31,6 +31,9 @@ const { dispatchInboundMessageMock, busy } = vi.hoisted(() => {
   };
 });
 
+vi.mock("../../gateway/desktop-link/trust-graph.js", () => ({
+  readSenderTrust: async ({ senderUuid }: { senderUuid: string }) => (senderUuid === ALICE ? 2 : 0),
+}));
 vi.mock("../send.js", () => ({
   sendMessageSignal: vi.fn(),
   sendTypingSignal: vi.fn().mockResolvedValue(true),

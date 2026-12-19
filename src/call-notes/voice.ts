@@ -24,6 +24,8 @@ export type VoiceOps = {
   transcribe: (pcm: Buffer, signal: AbortSignal, rate?: number) => Promise<string>;
   prepare?: (signal: AbortSignal) => Promise<boolean | void>;
   catchUp?: (signal: AbortSignal, history: readonly string[]) => Promise<void> | void;
+  request?: (seq: number, speaker: string, text: string) => void;
+  claim?: (seq: number) => void;
   human?: (from: number, to: number, speaker: string, text: string) => void;
   played?: (at: number, pcm: Buffer, completeText?: string) => void;
   answer: (question: VoiceQuestion, clause: (text: string) => void) => Promise<void>;
@@ -85,6 +87,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     ready: boolean;
     busy: boolean;
     quiet: boolean;
+    fragment?: Live;
   };
   let active: Activation | undefined;
   const transcript: string[] = [];
@@ -191,7 +194,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     a.busy = true;
     try {
       while (a === active && !pending && a.queue.length) {
-        const { speaker, text } = a.queue.shift()!;
+        const { speaker, text, seq } = a.queue.shift()!;
         const signal = controller.signal,
           id = generation;
 
@@ -256,6 +259,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
               }
             }
           }
+          ops.claim?.(seq);
           await ops.answer({ speaker, text, signal, activation: a.life.signal }, (value) => {
             if (value.trim() === "NO_REPLY") {
               return;
@@ -414,10 +418,22 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         return;
       }
       ops.human?.(from, to, speaker, text);
+      const seq = transcript.push(JSON.stringify({ from, to, speaker, text })) - 1;
+      const addressed = normalized.startsWith(`${words(ops.name)} `);
+      const request = addressed ? normalized.slice(words(ops.name).length + 1) : normalized;
+      if (
+        !mode &&
+        !active?.quiet &&
+        !/["“”`]/u.test(text) &&
+        /^(?:please |can you |could you |would you )(?:send|write|prepare|make|create|summarize|post|report|remind|check|tell|give|find|explain|answer|look up)\b/u.test(
+          request,
+        )
+      ) {
+        ops.request?.(seq, speaker, text);
+      }
       if (closed) {
         return;
       }
-      const seq = transcript.push(JSON.stringify({ from, to, speaker, text })) - 1;
       if (mode === "on") {
         if (active) {
           return;
@@ -437,7 +453,11 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
             normalized,
           )
         ) {
+          active.fragment = undefined;
           active.quiet = true;
+          for (const queued of active.queue) {
+            ops.claim?.(queued.seq);
+          }
           active.queue.length = 0;
           interrupt();
           return;
@@ -455,7 +475,24 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
           ops.log("voice why=queue-full");
           return;
         }
-        active.queue.push({ speaker, text, seq });
+        if (
+          /\b(?:and|but|because|so that|i was thinking|i mean|um|uh|let me think)$/u.test(
+            normalized,
+          )
+        ) {
+          active.fragment = { speaker, text, seq };
+          return;
+        }
+        const fragment = active.fragment;
+        active.fragment = undefined;
+        if (fragment?.speaker === speaker) {
+          ops.claim?.(fragment.seq);
+        }
+        active.queue.push({
+          speaker,
+          text: fragment?.speaker === speaker ? `${fragment.text} ${text}` : text,
+          seq,
+        });
       }
     } catch {
       if (!signal.aborted && stage === "transcription") {

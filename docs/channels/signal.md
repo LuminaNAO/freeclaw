@@ -25,7 +25,7 @@ Status: external CLI integration. Gateway talks to `signal-cli` over JSON-RPC on
    - **Path A (QR link):** `signal-cli link -n "OpenClaw"` and scan with Signal.
    - **Path B (SMS register):** register a dedicated number with captcha + SMS verification.
 4. Configure OpenClaw and restart the gateway.
-5. Send a first DM and approve pairing (`openclaw pairing approve signal <CODE>`).
+5. Provision trust 3 in the routed workspace graph, send a first DM and approve pairing (`openclaw pairing approve signal <CODE>`).
 
 Minimal config:
 
@@ -228,7 +228,13 @@ In HTTP mode, a locally auto-started daemon gets a free loopback port, which is 
 DMs:
 
 - Default: `channels.signal.dmPolicy = "pairing"`.
-- Unknown senders receive a pairing code; messages are ignored until approved (codes expire after 1 hour).
+- Mandatory admission precedes slash commands, channel policy and the optional store. The routed
+  workspace `trustgraph.yaml` profile `uuid:<authenticated ACI>` needs numeric trust 1 for messages,
+  2 for calls (including group starters), 3 for pairing. Changes apply on the next check. No automatic
+  grants. Unknown/zero contacts receive nothing. Configure the primary private operator as the first
+  `commands.ownerAllowFrom` entry (explicit Signal UUID); no wildcard, group or fallback destination.
+  Use separate agent workspaces for accounts needing separate graphs.
+- Eligible unpaired senders receive a pairing code; messages are ignored until approved (codes expire after 1 hour).
 - Approve via:
   - `openclaw pairing list signal`
   - `openclaw pairing approve signal <CODE>`
@@ -444,7 +450,11 @@ by the armed account monitor in the current session (64 entries / 32k characters
 `sessions.json.signal-visible-*` beside the session store). No raw
 session logs, hidden tools, other chats or pre-monitor backfill. Session reset clears eligibility.
 Call history is untrusted context, not a sequence of prompts. Tool checks use the current
-speaker; no message tool, elevated execution or automatic retry. Restrictive session exec
+speaker; explicit sends use the ordinary message tool, without elevated execution or automatic retry.
+Two isolated tool-free Flash runs summarize visible chat (if available) and prior call speech before
+readiness. Only current speech enters each later prompt. Provider replay includes the seeded summaries.
+Pending explicit requests from attributable live speech can be handed off separately from attachments;
+recovered text and already dispatched requests are not retried. Restrictive session exec
 overrides can cause a denial rather than inherited access. Voice is not an approval channel.
 
 **TestClaw operator check** (consenting test accounts only, after kit verification):
@@ -469,6 +479,12 @@ overrides can cause a denial rather than inherited access. Voice is not an appro
    no late speech, scratch sessions or surviving workers. Redial without activation and verify
    notes only. Check a long direct call and worker failure; gaps should be marked, audio retained
    for incomplete recovery. Do not deploy until live alignment and policy checks pass.
+
+4. Try an unknown slash command, trust 1 direct and group calls, then trust 2 and 3 pairing.
+   Check private operator alert only at zero. Pause mid-thought, ask for quiet, resume, request a
+   fixture DM and written report. Verify actual delivery once, no report readout or automatic echo.
+   Say “Okay, interactive mode off”, then reactivate. Check five noisy pauses and a quiet final
+   phrase against the recording. Verify a pending request beside a long transcript executes once.
 
 ## The Signal call kit (install)
 

@@ -18,6 +18,20 @@ export function voiceNotes(
   let vad: ReturnType<NonNullable<typeof detector>> | undefined;
   const covered: { start: number; end: number }[] = [];
   const turns: CallTranscriptTurn[] = [];
+  // Only verified live speech can create a request. Claim before dispatch:
+  // an interrupted or failed execution may already have committed effects.
+  const requests = new Map<number, { speaker: string; text: string }>();
+  function request(seq: number, speaker: string, text: string) {
+    requests.set(seq, { speaker, text });
+  }
+  function claim(seq: number) {
+    requests.delete(seq);
+  }
+  function takeRequests() {
+    const pending = [...requests.values()];
+    requests.clear();
+    return pending;
+  }
   let partial = false;
   const at = (time: number) => Math.max(0, Math.round(time - epoch));
   function human(from: number, to: number, speaker: string, text: string) {
@@ -158,6 +172,9 @@ export function voiceNotes(
     return { turns, text: turns.map((t) => t.text).join("\n"), partial };
   }
   return {
+    request,
+    claim,
+    takeRequests,
     human,
     played,
     finish,

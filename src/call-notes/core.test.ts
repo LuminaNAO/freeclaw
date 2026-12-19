@@ -848,3 +848,27 @@ it("posts interactive group notes as one raw document without a chat agent turn"
   expect(t.turns).toHaveLength(0);
   expect(t.posts).toHaveLength(0);
 });
+
+it.each([direct(), group()])(
+  "hands only unclaimed attributed requests off once beside the attachment ($kind)",
+  async (conversation) => {
+    const t = setup({
+      startVoice: ({ notes }) => {
+        notes.request(1, PEER, "please send completed");
+        notes.claim(1);
+        notes.request(2, PEER, "please write the report");
+        notes.request(3, STRANGER, "please send denied");
+        return () => {};
+      },
+    });
+    const sink = t.core.attach(fakeSource(conversation.kind).source);
+    sink(offered("42", conversation));
+    sink({ type: "connected", callId: "42" });
+    await t.core.idle();
+    sink({ type: "ended", callId: "42" });
+    sink({ type: "ended", callId: "42" });
+    await t.core.idle();
+    expect(t.files).toHaveLength(1);
+    expect(t.turnTexts()).toEqual([expect.stringContaining("please write the report")]);
+  },
+);

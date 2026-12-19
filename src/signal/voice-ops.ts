@@ -238,10 +238,21 @@ export function voiceOps(params: {
               (target === storeDir || target.startsWith(storeDir + path.sep)))
           );
         }
+        const requestedSend = /\b(?:send|dm|message|post|text|share)\b/iu.test(text);
+        const written =
+          requestedSend || /\b(?:written|write|report|document|attachment)\b/iu.test(text);
         const check = async (tool?: string, input?: unknown) => {
           // Recall comes exclusively from the delivery index. Do not let the
           // model substitute sessions_history or a manual transcript lookup.
           const args = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+          if (
+            tool === "message" &&
+            (!requestedSend ||
+              (args.accountId && args.accountId !== accountId) ||
+              (args.channel && args.channel !== "signal"))
+          ) {
+            throw new Error("No scoped send request");
+          }
           const paths = [args.path, args.file_path, args.filePath, args.cwd, args.workdir];
           if (typeof args.command === "string") {
             paths.push(...args.command.split(/[\s'";|&<>]+/u).filter(Boolean));
@@ -330,7 +341,7 @@ export function voiceOps(params: {
           blockReplyBreak: "text_end",
           blockReplyChunking: { minChars: 48, maxChars: 180, breakPreference: "sentence" },
           onBlockReply: (block) => {
-            if (block.text && !block.isReasoning) {
+            if (!written && block.text && !block.isReasoning) {
               streamed = true;
               clause(block.text);
             }
@@ -338,6 +349,14 @@ export function voiceOps(params: {
         });
         if (result.meta.error || result.meta.aborted) {
           throw new Error("agent failed");
+        }
+        if (written) {
+          if (result.didSendViaMessagingTool) {
+            clause("Sent.");
+          } else if (requestedSend) {
+            clause("I couldn’t verify delivery.");
+          }
+          return;
         }
         if (!streamed) {
           for (const payload of result.payloads ?? []) {

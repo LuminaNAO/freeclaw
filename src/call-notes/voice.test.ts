@@ -272,3 +272,19 @@ it.each(["Chat history is unavailable.", "I’m here."])(
     t.session.close();
   },
 );
+it("waits through fragments and quiet, rejects quoted off, and handles Okay before dispatch", async () => {
+  const t = fixture();
+  await t.say("interactive mode on");
+  await t.say("I was thinking");
+  expect(t.answer).not.toHaveBeenCalled();
+  await t.say("about lunch");
+  expect(t.answer.mock.calls[0][0].text).toBe("I was thinking about lunch");
+  await t.say("please stay quiet");
+  await t.say("what now?");
+  await t.say("resume");
+  await t.say('"interactive mode off"');
+  await t.say("Okay, interactive mode off");
+  await t.say("still there?");
+  expect(t.answer).toHaveBeenCalledTimes(2);
+  t.session.close();
+});

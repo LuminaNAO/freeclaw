@@ -783,7 +783,7 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
     const agentPeers = createSignalAgentPeers({ accountId: accountInfo.accountId, runtime });
 
     const handleEvent = createSignalEventHandler({
-      voiceContext: callNotesActive && callNotesConfig?.interactive?.enabled === true,
+      voiceContext: callNotesConfig?.interactive?.enabled === true,
       runtime,
       trustGate,
       agentPeers,

@@ -86,9 +86,9 @@ it("captures emitted frames only and drains pending human ASR after close", asyn
   expect(human).toHaveBeenLastCalledWith(3, 4, "peer", "last");
   expect(answer).not.toHaveBeenCalled();
 });
-it.skipIf(!process.env.CALL_VOICE_PYTHON)(
-  "Silero rejects silence and hiss before hallucinating ASR but keeps quiet final words",
-  async () => {
+it.skipIf(!process.env.CALL_VOICE_PYTHON).each([true, false])(
+  "Silero rejects silence and hiss before hallucinating ASR but keeps quiet final words (direct=%s)",
+  async (direct) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "gap-"));
     try {
       const file = path.join(root, "audio.wav");
@@ -147,9 +147,10 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON)(
           ? "quiet words"
           : "invented",
       }));
-      const result = await notes.finish(file, [], true, asr);
+      const result = await notes.finish(file, [], direct, asr);
       expect(result.text).toBe("first\nsecond\nquiet words");
       expect(asr).toHaveBeenCalledTimes(1);
+      expect(result.text).not.toContain("invented");
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

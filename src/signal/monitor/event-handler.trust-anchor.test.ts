@@ -5,14 +5,12 @@ import YAML from "yaml";
 import type { OpenClawConfig } from "../../config/config.js";
 import { makeTempDir } from "../../gateway/desktop-link/test-helpers.js";
 import { ensureTrustGraph } from "../../gateway/desktop-link/trust-graph-bootstrap.js";
+import { sendMessageSignal } from "../send.js";
 import { createSignalEventHandler } from "./event-handler.js";
 import {
   createBaseSignalEventHandlerDeps,
   createSignalReceiveEvent,
 } from "./event-handler.test-harness.js";
-
-// desktop-link §2/§5: the first Signal DM sender the channel accepts (its normal DM policy)
-// anchors an empty trust graph as trust 5, once. Placeholders only.
 
 const { dispatchMock } = vi.hoisted(() => ({
   dispatchMock: vi.fn(async () => ({
@@ -60,6 +58,7 @@ async function setup(policy: { dmPolicy: "open" | "allowlist"; allowFrom: string
   const handler = createSignalEventHandler(
     createBaseSignalEventHandlerDeps({
       cfg: {
+        commands: { ownerAllowFrom: [`uuid:${B}`] },
         agents: { defaults: { workspace: dir } },
         messages: { inbound: { debounceMs: 0 } },
       } as OpenClawConfig,
@@ -78,32 +77,46 @@ async function setup(policy: { dmPolicy: "open" | "allowlist"; allowFrom: string
       }),
     );
   const graph = () => YAML.parse(fs.readFileSync(path.join(dir, "trustgraph.yaml"), "utf8"));
-  return { dm, graph };
+  return {
+    dm,
+    graph,
+    handler,
+    set: (trust: number | string) =>
+      fs.writeFileSync(
+        path.join(dir, "trustgraph.yaml"),
+        YAML.stringify({ profiles: { [`uuid:${A}`]: { trust } } }),
+      ),
+  };
 }
 
-describe("first contact anchors the trust graph (desktop-link §2)", () => {
-  it("the first accepted DM sender with a uuid becomes trust 5 + anchor; a second gets nothing", async () => {
+describe("mandatory numeric Signal trust", () => {
+  it("never anchors or responds to untrusted commands and alerts only the private operator", async () => {
     const { dm, graph } = await setup({ dmPolicy: "open", allowFrom: ["*"] });
-    await dm(A);
-    expect(graph().profiles[`uuid:${A}`]).toMatchObject({ trust: 5 });
-    expect(graph().anchor.uuid).toBe(A);
-    await dm(B);
-    expect(graph().profiles[`uuid:${B}`]).toBeUndefined();
-    expect(Object.keys(graph().profiles)).toEqual([`uuid:${A}`]);
-  });
-
-  it("a DM the channel does not accept never anchors", async () => {
-    const { dm, graph } = await setup({ dmPolicy: "allowlist", allowFrom: [`uuid:${B}`] });
-    await dm(A);
-    expect(graph()).toEqual({ profiles: {} });
-    await dm(B);
-    expect(graph().anchor.uuid).toBe(B);
-  });
-
-  it("a sender without a uuid does not anchor; a group message does not anchor", async () => {
-    const { dm, graph } = await setup({ dmPolicy: "open", allowFrom: ["*"] });
+    await dm(A, { sourceName: B, dataMessage: { message: "/pair private" } });
     await dm(null);
-    await dm(A, { dataMessage: { message: "hi", attachments: [], groupInfo: { groupId: "g1" } } });
+    await dm("bad");
+    expect(dispatchMock).not.toHaveBeenCalled();
     expect(graph()).toEqual({ profiles: {} });
+    expect(sendMessageSignal).toHaveBeenCalledTimes(3);
+    for (const [target, text] of vi.mocked(sendMessageSignal).mock.calls) {
+      expect(target).toBe(`signal:${B}`);
+      expect(text).not.toContain("private");
+    }
+  });
+  it("refreshes numeric trust on both call paths independently of open channel policy", async () => {
+    const { handler, set, dm } = await setup({ dmPolicy: "open", allowFrom: ["*"] });
+    for (const trust of [0, 1, "2", 0]) {
+      set(trust);
+      for (const conversation of [
+        { kind: "direct", peer: { id: A } },
+        { kind: "group", groupId: "case", startedBy: { id: A } },
+      ] as const) {
+        expect((await handler.checkCallConversation(conversation)).allowed).toBe(
+          Number(trust) >= 2,
+        );
+      }
+      await dm(A);
+    }
+    expect(dispatchMock).toHaveBeenCalledTimes(2);
   });
 });

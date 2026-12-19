@@ -8,7 +8,7 @@ from pathlib import Path
 wav = subprocess.check_output(['espeak', '--stdout', 'Hey assistant, interactive mode on'])
 raw = subprocess.check_output(['ffmpeg', '-loglevel', 'error', '-i', '-', '-ar', '16000',
                                '-ac', '1', '-f', 's16le', '-'], input=wav)
-audio = bytes(32000) + raw + bytes(32000)
+audio = bytes(32000) + raw + bytes(64000)
 output = subprocess.check_output([sys.executable, Path(__file__).with_name('call-voice.py')],
                                  input=audio, timeout=30)
 events = list(map(json.loads, output.splitlines()))

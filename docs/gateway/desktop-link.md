@@ -68,9 +68,8 @@ line:
 - the asking Signal device already has a paired, unrevoked desktop: "This desktop is already paired."
 
 Every install (and the first start of an upgraded gateway) creates an empty trust graph when it is
-missing. While it has no trust-5 profile and no `anchor`, the first Signal DM sender with a uuid that
-the channel accepts is written in as trust 5 with `anchor: { uuid, at }`, once; that person can pair
-straight away.
+missing. No first contact grants trust. Zero is silently dropped at Signal ingress
+before any pairing reply; provision callers out of band.
 
 Otherwise the gateway sends the pairing message to that DM itself, through the same Signal account:
 the body "FreeClaw Desktop pairing" with one attachment, `freeclaw-pair.json`

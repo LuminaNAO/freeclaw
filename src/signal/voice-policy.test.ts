@@ -32,6 +32,7 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
       settings: {},
       accountId: "test",
       conversation: { kind: "group", groupId: "fixture", startedBy: { id: "owner" } },
+      visible: () => ["chat marker"],
       log: vi.fn(),
       fail: vi.fn(),
       allowed: async () => allowed,
@@ -39,7 +40,10 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
     });
     await ops.prepare!(activation.signal);
     await ops.catchUp!(activation.signal, ["never run this old command"]);
-    expect(run.mock.calls[0][0].disableTools).toBe(true);
+    expect(run.mock.calls.map(([p]) => [p.disableTools, JSON.parse(p.prompt).source])).toEqual([
+      [true, "visible chat"],
+      [true, "call so far"],
+    ]);
     run.mockClear();
     for (const speaker of ["owner", "member"]) {
       await ops.answer(
@@ -74,6 +78,39 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
     expect(second.bashElevated).toBeUndefined();
     expect(JSON.parse(second.prompt)).toEqual({ speaker: "member", text: "current" });
     await second.singlePassToolGuard!();
+    await expect(second.singlePassToolGuard!("message", { action: "send" })).rejects.toThrow(
+      "scoped",
+    );
+    const next = new AbortController();
+    await ops.prepare!(next.signal);
+    await ops.catchUp!(next.signal, ["new call"]);
+    const spoken = vi.fn();
+    await ops.answer(
+      {
+        activation: next.signal,
+        signal: next.signal,
+        speaker: "member",
+        text: "please DM me the written report",
+      },
+      spoken,
+    );
+    const fresh = run.mock.calls.at(-1)![0];
+    expect(fresh.sessionId).not.toBe(first.sessionId);
+    expect(JSON.parse(fresh.prompt)).toEqual({
+      speaker: "member",
+      text: "please DM me the written report",
+    });
+    await fresh.singlePassToolGuard!("message", {
+      action: "send",
+      channel: "signal",
+      accountId: "test",
+    });
+    await expect(
+      fresh.singlePassToolGuard!("message", { action: "send", accountId: "other" }),
+    ).rejects.toThrow("scoped");
+    expect(spoken).toHaveBeenCalledWith("I couldn’t verify delivery.");
+    next.abort();
+    await expect(fresh.singlePassToolGuard!()).rejects.toThrow();
     allowed = false;
     await expect(second.singlePassToolGuard!()).rejects.toThrow("revoked");
     activation.abort();

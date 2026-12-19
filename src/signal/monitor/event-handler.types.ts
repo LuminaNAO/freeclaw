@@ -90,6 +90,7 @@ export type SignalReactionTarget = {
 };
 
 export type SignalReceivePayload = {
+  account?: string;
   envelope?: SignalEnvelope | null;
   exception?: { message?: string } | null;
 };

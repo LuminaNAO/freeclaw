@@ -28,7 +28,7 @@ import { recordInboundSession } from "../../channels/session.js";
 import { createTypingCallbacks } from "../../channels/typing.js";
 import { resolveChannelGroupRequireMention } from "../../config/group-policy.js";
 import { readSessionUpdatedAt, resolveStorePath } from "../../config/sessions.js";
-import { anchorFirstContact } from "../../gateway/desktop-link/trust-graph-bootstrap.js";
+import { readSenderTrust } from "../../gateway/desktop-link/trust-graph.js";
 import { danger, logVerbose, shouldLogVerbose } from "../../globals.js";
 import { emitDesktopDelivery } from "../../infra/desktop-delivery-events.js";
 import { kindFromMime } from "../../media/mime.js";
@@ -54,6 +54,7 @@ import {
 import { buildSignalDirectSessionKey, resolveSignalInboundRoute } from "../inbound-route.js";
 import { sendMessageSignal, sendReadReceiptSignal, sendTypingSignal } from "../send.js";
 import type { SignalTrustedSender } from "../trust/gate.js";
+import { canonicalizeTrustInput, parseEnvelopeIdentity } from "../trust/identity.js";
 import { visibleSignalTurns } from "../voice-context.js";
 import { handleSignalDirectMessageAccess, resolveSignalAccessState } from "./access-policy.js";
 import type {
@@ -90,6 +91,57 @@ function formatAttachmentSummaryPlaceholder(contentTypes: Array<string | undefin
 }
 
 export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
+  async function admission(
+    sourceUuid: unknown,
+    sourceNumber: unknown,
+    groupId?: string,
+    minimum = 1,
+    notify = true,
+  ) {
+    const { uuid, number } = parseEnvelopeIdentity({ sourceUuid, sourceNumber });
+    const aci = uuid.state === "valid" ? uuid.value : undefined;
+    const route = resolveSignalInboundRoute({
+      cfg: deps.cfg,
+      accountId: deps.accountId,
+      isGroup: !!groupId,
+      groupId,
+      senderPeerId: `uuid:${aci ?? "unknown"}`,
+    });
+    const trust =
+      aci && number.state !== "malformed"
+        ? await readSenderTrust({
+            workspaceDir: resolveAgentWorkspaceDir(deps.cfg, route.agentId),
+            senderUuid: aci,
+          })
+        : 0;
+    if (trust >= minimum) {
+      return true;
+    }
+    if (notify && trust < 1) {
+      const operator = canonicalizeTrustInput(String(deps.cfg.commands?.ownerAllowFrom?.[0] ?? ""));
+      if (
+        operator?.kind === "uuid" &&
+        operator.value !== aci &&
+        operator.value !== deps.accountUuid?.toLowerCase()
+      ) {
+        try {
+          await sendMessageSignal(
+            `signal:${operator.value}`,
+            `Blocked Signal contact attempt (${aci ?? "unknown identity"}).`,
+            {
+              baseUrl: deps.baseUrl,
+              account: deps.account,
+              accountId: deps.accountId,
+              maxBytes: deps.mediaMaxBytes,
+            },
+          );
+        } catch {
+          deps.runtime.error?.("Signal private contact alert failed");
+        }
+      }
+    }
+    return false;
+  }
   const visible = deps.voiceContext
     ? visibleSignalTurns(deps.accountId, deps.account, deps.accountUuid)
     : undefined;
@@ -126,6 +178,17 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
   };
 
   async function handleSignalInboundMessage(entry: SignalInboundEntry) {
+    if (
+      !(await admission(
+        entry.trusted.uuid,
+        entry.trusted.number,
+        entry.groupId,
+        entry.callTranscript ? 2 : 1,
+        false,
+      ))
+    ) {
+      return;
+    }
     // Defense in depth: the trust store may have changed while the entry sat in the debouncer.
     if (
       !(await deps.trustGate.recheck(entry.trusted, {
@@ -609,6 +672,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     | { allowed: true; sender: SignalSender; trusted: SignalTrustedSender }
     | { allowed: false; reason: string }
   > {
+    if (!(await admission(peer.uuid, peer.number, undefined, 2))) {
+      return { allowed: false, reason: "insufficient caller trust" };
+    }
     const sender = resolveSignalSender({ sourceUuid: peer.uuid, sourceNumber: peer.number });
     if (!sender) {
       return { allowed: false, reason: "caller has no Signal id" };
@@ -646,6 +712,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     | { allowed: true; sender: SignalSender; trusted: SignalTrustedSender }
     | { allowed: false; reason: string }
   > {
+    if (!(await admission(params.starterUuid, undefined, params.groupId, 2))) {
+      return { allowed: false, reason: "insufficient group caller trust" };
+    }
     const sender = resolveSignalSender({ sourceUuid: params.starterUuid });
     if (!sender) {
       return { allowed: false, reason: "the member who started the call has no Signal id" };
@@ -825,6 +894,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     if (payload?.exception?.message) {
       deps.runtime.error?.(`receive exception: ${payload.exception.message}`);
     }
+    if (payload?.account && deps.account && payload.account !== deps.account) {
+      return;
+    }
     const envelope = payload?.envelope;
     if (!envelope) {
       if (mentionsCallUpdate) {
@@ -918,6 +990,16 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       deps.runtime.log?.(
         `call notes (signal-group): group call update in ${callUpdateWhere} dropped: ${why}`,
       );
+    if (
+      !(await admission(
+        envelope.sourceUuid,
+        envelope.sourceNumber,
+        gateGroupId,
+        groupCallUpdate ? 2 : 1,
+      ))
+    ) {
+      return;
+    }
     const gateResult = await deps.trustGate.evaluate({
       envelope,
       kind: gateKind,
@@ -1046,6 +1128,12 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     const isGroup = Boolean(groupId);
 
     if (!isGroup) {
+      if (
+        dmAccess.decision === "pairing" &&
+        !(await admission(envelope.sourceUuid, envelope.sourceNumber, undefined, 3, false))
+      ) {
+        return;
+      }
       const allowedDirectMessage = await handleSignalDirectMessageAccess({
         dmPolicy: deps.dmPolicy,
         dmAccessDecision: dmAccess.decision,
@@ -1097,15 +1185,6 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       groupId,
       senderPeerId,
     });
-    // desktop-link §2: the first accepted DM sender with a uuid anchors an empty trust graph
-    // (trust 5, once), before the message runs, so a first `/pair` works straight away.
-    if (!isGroup && sender.kind === "uuid") {
-      await anchorFirstContact({
-        workspaceDir: resolveAgentWorkspaceDir(deps.cfg, route.agentId),
-        senderUuid: sender.raw,
-        name: envelope.sourceName ?? undefined,
-      }).catch((err) => logVerbose(`signal: trust graph anchor failed: ${String(err)}`));
-    }
     // Quiet sessions ARCH §3.1: in a `slashCommands: false` session, `/…` text is ordinary text,
     // so it neither bypasses mention gating nor is dropped as an unauthorized command. `/session`
     // stays a command (the reply pipeline decides whether the sender is an operator).

@@ -409,6 +409,8 @@ export function startSignalCallNotes(params: {
                   port,
                   ops: {
                     ...ops,
+                    request: notes.request,
+                    claim: notes.claim,
                     human: notes.human,
                     played: (at, pcm, text) =>
                       notes.played(at, pcm, text, (audio) =>

@@ -18,10 +18,13 @@ def emit(event, **fields):
     print(json.dumps(dict(type=event, **fields)), flush=True)
 
 
+STOP_FRAMES = 36
+
+
 class Segmenter(FrameProcessor):
     def __init__(self):
         super().__init__()
-        self.vad = SileroVADAnalyzer(params=VADParams(start_secs=0.096, stop_secs=0.448))
+        self.vad = SileroVADAnalyzer(params=VADParams(start_secs=0.096, stop_secs=STOP_FRAMES * 0.032))
         self.vad.set_sample_rate(16000)
         self.lead = deque(maxlen=3)
         self.turn = None
@@ -48,8 +51,8 @@ class Segmenter(FrameProcessor):
             if state == VADState.QUIET:
                 if len(self.turn) <= 625:
                     # Exclude the VAD stop debounce from both STT and attribution.
-                    emit('turn', first=self.index-len(self.turn), last=self.index-14,
-                         pcm=base64.b64encode(b''.join(self.turn[:-14])).decode('ascii'))
+                    emit('turn', first=self.index-len(self.turn), last=self.index-STOP_FRAMES,
+                         pcm=base64.b64encode(b''.join(self.turn[:-STOP_FRAMES])).decode('ascii'))
                 else:
                     emit('discard')
                 self.turn = None
@@ -97,10 +100,10 @@ def recover():
         consecutive = 0
         for frame in samples.reshape(-1, 512):
             confidence = model(frame, 16000).item()
-            consecutive = consecutive + 1 if confidence >= 0.5 else 0
-            if consecutive >= 2:
+            consecutive = consecutive + 1 if confidence >= 0.65 else 0
+            if consecutive >= 4:
                 break
-        print('1' if consecutive >= 2 else '0', flush=True)
+        print('1' if consecutive >= 4 else '0', flush=True)
 
 
 if __name__ == '__main__':
