@@ -13,6 +13,7 @@ export type VoicePort = {
   settleMs: number;
 };
 export type VoiceQuestion = {
+  afterActivation?: boolean;
   speaker: string;
   text: string;
   history: readonly string[];
@@ -71,6 +72,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   const lifetime = new AbortController();
   let commands = Promise.resolve();
   let controller = new AbortController();
+  let activation: { id: string; at: number } | undefined;
   const history: string[] = [];
   const recent: { text: string; until: number }[] = [];
   const interrupt = () => {
@@ -155,6 +157,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       const mode = modeCommand(text, ops.name);
       if (mode === "off") {
         ops.log("voice why=mode-off");
+        activation = undefined;
         active = false;
         history.length = 0;
         return;
@@ -178,6 +181,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       }
       if (mode === "on") {
         ops.log("voice why=mode-on");
+        activation = { id: speaker, at: Date.now() };
         active = true;
       }
       if (replySignal.aborted) {
@@ -201,7 +205,12 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   ) {
     let stage = "classification";
     try {
-      const question = { text, speaker, signal, history: history.slice() };
+      const afterActivation =
+        !activate && activation?.id === speaker && Date.now() - activation.at < 30000;
+      if (!activate) {
+        activation = undefined;
+      }
+      const question = { text, speaker, signal, history: history.slice(), afterActivation };
       let ack: Buffer | undefined;
       if (activate) {
         stage = "playback";

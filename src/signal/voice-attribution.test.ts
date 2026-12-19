@@ -63,3 +63,25 @@ it("never trims through overlap, unknown devices or a nonzero sample", () => {
   t.edge("unknown", "start", 330);
   expect(t.attribute(80, 180, pcm)).toEqual({ reason: "unknown-roster-or-device" });
 });
+
+it("covers late start only with a stable sole decrypted device", () => {
+  const t = mixedTrack(new Set(["a", "b"]), "self");
+  const device = { aci: "a", demuxId: 7 };
+  const roster = { type: "participants", participants: [device] };
+  t.observe(roster, 10);
+  const edge = { type: "speaking", state: "start", ...device };
+  const pcm = Buffer.alloc(32000, 1);
+  t.observe(edge, 395);
+  expect(t.attribute(300, 1300, pcm).speaker).toBeUndefined();
+  t.observe({ type: "audio", ...device }, 400);
+  expect(t.attribute(300, 1300, pcm).speaker).toBeUndefined();
+  expect(t.attribute(401, 1401, pcm).speaker).toBe("a");
+  t.observe({ ...edge, state: "stop" }, 1500);
+  t.observe(edge, 2095);
+  expect(t.attribute(2000, 3000, pcm).reason).toBe("sole-decrypted-remote");
+  t.observe({ ...roster, participants: [device, { aci: "b", demuxId: 8 }] }, 3100);
+  expect(t.attribute(2000, 3000, pcm).speaker).toBeUndefined();
+  t.observe(roster, 3200);
+  t.observe(edge, 4095);
+  expect(t.attribute(4000, 5000, pcm).speaker).toBeUndefined();
+});

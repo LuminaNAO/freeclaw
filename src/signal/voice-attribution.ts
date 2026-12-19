@@ -8,9 +8,11 @@ export function mixedTrack(members: Set<string>, self: string) {
   let roster = new Map<string, number>();
   let uncertain = true;
   let unsafeThrough = 0;
+  let soleAudio: { id: string; since: number } | undefined;
   const invalidate = (at: number) => {
     unsafeThrough = Math.max(unsafeThrough, at);
     spans = [];
+    soleAudio = undefined;
   };
   function observe(msg: Record<string, unknown>, at: number) {
     spans = spans.filter((s) => s.tail >= at - 30000);
@@ -40,6 +42,20 @@ export function mixedTrack(members: Set<string>, self: string) {
         invalidate(at);
       }
       roster = next;
+      return;
+    }
+    if (msg.type === "audio" || msg.type === "mediaKey") {
+      const id = typeof msg.aci === "string" ? msg.aci.toLowerCase() : "";
+      if (!id || id === self || !roster.has(id) || roster.get(id) !== msg.demuxId) {
+        invalidate(at);
+        uncertain = true;
+      } else if (
+        !uncertain &&
+        msg.type === "audio" &&
+        roster.size - Number(roster.has(self)) === 1
+      ) {
+        soleAudio = { id, since: at };
+      }
       return;
     }
     if (msg.type !== "speaking") {
@@ -95,6 +111,16 @@ export function mixedTrack(members: Set<string>, self: string) {
     }
     if (s.start <= from && s.end >= to) {
       return { reason: "full", speaker: s.id };
+    }
+    if (
+      soleAudio?.id === s.id &&
+      soleAudio.since < from &&
+      s.end > from &&
+      s.start < to &&
+      roster.size - Number(roster.has(self)) === 1 &&
+      roster.has(s.id)
+    ) {
+      return { reason: "sole-decrypted-remote", speaker: s.id };
     }
     // Only after checking the ORIGINAL interval for unknowns and overlap.
     // Remove exactly digital silence outside the edge, never low-energy speech.

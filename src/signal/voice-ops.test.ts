@@ -139,6 +139,7 @@ it.each(["direct", "group"] as const)(
         expect(hits[0].includes("sole peer activated you")).toBe(kind === "direct");
         expect(hits[0].includes("needs no repeated name")).toBe(kind === "direct");
         expect(hits[0]).toContain("quoted words");
+        expect(hits[0].includes("same caller just switched")).toBe(kind === "group");
         expect(JSON.parse(hits[1]).tools ?? []).toEqual([]);
         expect(synthesize.mock.calls.map(([text]) => text)).toEqual(["I am listening.", "Five."]);
         expect(frame).toHaveBeenLastCalledWith(2, Buffer.alloc(1920, 1));
