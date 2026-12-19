@@ -309,17 +309,22 @@ export async function checkCallNotes(
   }
 
   // 7. transcriber
-  const transcriber =
-    (isTranscriberConfigured(cfg) && "tools.media.audio") ||
-    ["whisper-cli", "whisper", "sherpa-onnx-offline"].find((b) => which(b));
+  const transcriber = notes?.speechPortal
+    ? cfg.models?.providers?.[notes.speechPortal]?.apiKey && "Signal speech portal"
+    : (isTranscriberConfigured(cfg) && "tools.media.audio") ||
+      ["whisper-cli", "whisper", "sherpa-onnx-offline"].find((b) => which(b));
   push(
     transcriber
       ? { id: "transcriber", status: "ok", detail: `transcriber: ${transcriber}` }
       : {
           id: "transcriber",
           status: "fail",
-          detail: "no transcriber (whisper, whisper-cli, sherpa-onnx or tools.media.audio models)",
-          fix: "install whisper or configure tools.media.audio models",
+          detail: notes?.speechPortal
+            ? "missing Signal speech provider or key"
+            : "no transcriber (whisper, whisper-cli, sherpa-onnx or tools.media.audio models)",
+          fix: notes?.speechPortal
+            ? "check callNotes.speechPortal and models.providers credentials"
+            : "install whisper or configure tools.media.audio models",
         },
   );
 

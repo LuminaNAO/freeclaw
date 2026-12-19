@@ -336,3 +336,27 @@ decides whether the transcript is handed to the session, and by nothing else:
 ### Interactive voice: speech portal transport
 
 For both direct and group calls, when a speech portal is configured, use one authenticated provider reference for recognition and synthesis. POST /v1/audio/transcriptions as OpenAI multipart file, language=en, response_format=json, model=cohere-transcribe-2. POST /v1/audio/speech as JSON {model:"kokoro",input,voice,lang,speed,response_format:"wav"}; expect complete audio/wav mono PCM16 at 24 kHz; convert to the existing 48 kHz transport. Use existing trusted provider configuration, secret resolution and network policy. No redirects or secret logging. The portal owns GPU-to-local failover, not the client. No model placement changes. Preserve existing behaviour without configuration. Preserve cancellation and generation checks, silence until activation, continuous notes including final transcription, call isolation, bounded errors and timing-only diagnostics. Validate config and exercise both paths against synthetic local servers, including aborts, malformed responses, and pre-existing local settings.
+
+#### TestClaw migration and operator check
+
+No automatic migration. Back up TestClaw's config. Keep its existing socket account, account UUID, call kit, private devices, call policy and local Pipecat/Silero `interactive.python` and `interactive.worker` paths. Keep `callNotes.enabled` and `callNotes.interactive.enabled` true for spoken calls. With interactive off, the portal still transcribes final notes. Obtain consent for sending call audio (including before activation) and synthesis text to the trusted service.
+
+1. Reuse a trusted `models.providers` entry with both endpoints or merge this example, substituting the approved HTTPS URL. Supply the secret through the gateway's existing secret provider, never in the URL, logs or command line. Do not add speech models to chat routing.
+
+   ```json
+   {
+     "models": {
+       "providers": {
+         "cloudburst-speech": {
+           "baseUrl": "https://speech.example.invalid/v1",
+           "apiKey": { "source": "env", "provider": "default", "id": "CLOUDBURST_SPEECH_KEY" },
+           "models": []
+         }
+       }
+     }
+   }
+   ```
+
+2. Set only `channels.signal.callNotes.speechPortal` to `"cloudburst-speech"` on a dedicated TestClaw instance (for a shared gateway, use `channels.signal.accounts.<accountId>.callNotes.speechPortal` in that account's existing complete call settings). Run `openclaw config validate` and check `openclaw doctor` before operator rollout. Both POSTs use `Authorization: Bearer <resolved apiKey>`; base URL may omit `/v1`. Expect HTTP 200, `application/json` with string `text` for ASR, `audio/wav` for TTS. Live requests time out after 30 s, final transcription after 120 s; responses capped at 1 MiB JSON or 60 s PCM plus 16 KiB WAV overhead. Existing `messages.tts.kokoro` voice/lang/speed (defaults `af_heart`, `a`, `1`) apply without local enablement or scripts. Local ASR, language overrides and local synthesis are bypassed for these calls only. No retry or local fallback: Cloudburst owns failover.
+3. After independent checks and approved rollout, make a consenting direct and group test call. Speak before activation (silent playback), say “Hey TestClaw interactive mode”, hear both announcements, ask a question, interrupt playback, then say “Hey TestClaw stop interactive”. Speak again and hang up. Verify no stale output, one chronological transcript including pre/post speech and only played audio, correct chat and speakers, timing-only portal logs and unchanged ordinary voice messages. Confirm another call starts silent.
+4. Roll back between calls by removing `speechPortal`, restoring previous local settings and removing only an unused dedicated provider. Validate and apply the saved configuration through the normal operator process; repeat the local call check. Remove the new key before reverting to an older strict schema.

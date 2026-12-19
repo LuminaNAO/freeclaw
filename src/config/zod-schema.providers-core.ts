@@ -1002,6 +1002,11 @@ export const SignalCallNotesSchema = z
     keepAudio: z.boolean().optional(),
     tunnelBin: z.string().optional(),
     groupTunnelBin: z.string().optional(),
+    speechPortal: z
+      .string()
+      .trim()
+      .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/)
+      .optional(),
     interactive: z
       .object({
         enabled: z.boolean().optional(),

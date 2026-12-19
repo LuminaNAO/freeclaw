@@ -34,6 +34,7 @@ import { resolveSignalInboundRoute } from "./inbound-route.js";
 import type { SignalCallNotesHooks } from "./monitor/event-handler.types.js";
 import { sendMessageSignal } from "./send.js";
 import type { SignalCallEventsSubscription } from "./socket-client.js";
+import { speechPortal } from "./speech-portal.js";
 import { directVoice } from "./voice-direct.js";
 
 export const DEFAULT_CALL_NOTES_MAX_MINUTES = 60;
@@ -211,7 +212,11 @@ export function startSignalCallNotes(params: {
     );
   };
 
+  const portal = config.speechPortal ? speechPortal(cfg, config.speechPortal, log) : undefined;
   const transcribe: SignalCallNotesDeps["transcribe"] = async ({ filePath, peer }) => {
+    if (portal) {
+      return portal.transcribe(filePath);
+    }
     const route = resolveSignalInboundRoute({
       cfg,
       accountId: params.accountId,
@@ -243,6 +248,9 @@ export function startSignalCallNotes(params: {
   };
 
   const transcribeGroup = async ({ filePath, groupId }: { filePath: string; groupId: string }) => {
+    if (portal) {
+      return portal.transcribe(filePath);
+    }
     const route = resolveSignalInboundRoute({
       cfg,
       accountId: params.accountId,
@@ -324,7 +332,7 @@ export function startSignalCallNotes(params: {
     path.isAbsolute(settings.worker) &&
     fs.existsSync(settings.python) &&
     fs.existsSync(settings.worker) &&
-    cfg.messages?.tts?.kokoro?.enabled,
+    (portal || cfg.messages?.tts?.kokoro?.enabled),
   );
   if (armed && !configured) {
     error(
@@ -364,6 +372,7 @@ export function startSignalCallNotes(params: {
                   return;
                 }
                 const ops = voiceOps({
+                  portal,
                   cfg,
                   accountId: params.accountId,
                   settings,

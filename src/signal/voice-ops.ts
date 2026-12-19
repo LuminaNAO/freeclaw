@@ -21,6 +21,7 @@ import type { SignalCallNotesConfig } from "../config/types.signal.js";
 import { kokoroTTS } from "../tts/tts-core.js";
 import { resolveTtsConfig } from "../tts/tts.js";
 import { resolveSignalInboundRoute } from "./inbound-route.js";
+import type { speechPortal } from "./speech-portal.js";
 import { warmSpeech } from "./voice-warm.js";
 
 export function voiceOps(params: {
@@ -29,6 +30,7 @@ export function voiceOps(params: {
   settings: NonNullable<SignalCallNotesConfig["interactive"]>;
   conversation: CallConversation;
   root: string;
+  portal?: ReturnType<typeof speechPortal>;
   transcribe: (filePath: string) => Promise<CallNotesTranscription>;
   visible?: (key: string, chat: string) => readonly string[];
   allowed: VoiceOps["allowed"];
@@ -49,7 +51,7 @@ export function voiceOps(params: {
   const agentDir = resolveAgentDir(cfg, agentId);
   const name = settings.name || resolveAgentIdentity(cfg, agentId)?.name || agentId;
   const kokoro = resolveTtsConfig(cfg).kokoro;
-  if (!kokoro.enabled || !kokoro.scriptPath) {
+  if (!params.portal && (!kokoro.enabled || !kokoro.scriptPath)) {
     throw new Error("missing Kokoro");
   }
   async function temporary<T>(fn: (dir: string) => Promise<T>) {
@@ -98,7 +100,9 @@ export function voiceOps(params: {
           padded.length,
         );
         await fs.writeFile(file, Buffer.concat([header, padded]), { mode: 0o600, signal });
-        const result = await params.transcribe(file);
+        const result = params.portal
+          ? await params.portal.transcribe(file, signal)
+          : await params.transcribe(file);
         if (result.outcome === "failed") {
           throw new Error("transcription failed");
         }
@@ -246,6 +250,9 @@ export function voiceOps(params: {
       await session.running;
     },
     synthesize: async (text, signal) => {
+      if (params.portal) {
+        return params.portal.synthesize(text, signal, kokoro);
+      }
       if (companion && existsSync(companion)) {
         signal.throwIfAborted();
         warm ??= warmSpeech(

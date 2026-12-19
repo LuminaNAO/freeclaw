@@ -36,6 +36,8 @@ export type SignalArchiveRawConfig =
  * Signal is set up and the call kit is installed (§6.8.4); an explicit `enabled: false` stays off.
  */
 export type SignalCallNotesConfig = {
+  /** Trusted models.providers key for Signal call speech only. */
+  speechPortal?: string;
   /** Optional local interactive listener. Off unless explicitly enabled. */
   interactive?: {
     enabled?: boolean;

@@ -125,3 +125,12 @@ describe("channels.signal.callNotes schema", () => {
     });
   });
 });
+
+it("allows a provider ID but no inline speech URL, credential object or empty reference", () => {
+  const parse = (speechPortal: unknown) =>
+    SignalConfigSchema.safeParse({ callNotes: { speechPortal } }).success;
+  expect(parse("cloudburst-speech")).toBe(true);
+  for (const value of [" ", "https://example.invalid", { apiKey: "fixture" }]) {
+    expect(parse(value)).toBe(false);
+  }
+});
