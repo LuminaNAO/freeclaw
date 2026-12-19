@@ -332,3 +332,7 @@ decides whether the transcript is handed to the session, and by nothing else:
 - **Tests:** a group listed nowhere whose starter is allowed is joined; a starter the group policy refuses is not; a
   1:1 caller allowed by `dmPolicy` is answered; one it refuses is declined; an old config with `allowFrom` / `groups`
   loads, logs the deprecation once and behaves the same.
+
+### Interactive voice: speech portal transport
+
+For both direct and group calls, when a speech portal is configured, use one authenticated provider reference for recognition and synthesis. POST /v1/audio/transcriptions as OpenAI multipart file, language=en, response_format=json, model=cohere-transcribe-2. POST /v1/audio/speech as JSON {model:"kokoro",input,voice,lang,speed,response_format:"wav"}; expect complete audio/wav mono PCM16 at 24 kHz; convert to the existing 48 kHz transport. Use existing trusted provider configuration, secret resolution and network policy. No redirects or secret logging. The portal owns GPU-to-local failover, not the client. No model placement changes. Preserve existing behaviour without configuration. Preserve cancellation and generation checks, silence until activation, continuous notes including final transcription, call isolation, bounded errors and timing-only diagnostics. Validate config and exercise both paths against synthetic local servers, including aborts, malformed responses, and pre-existing local settings.
