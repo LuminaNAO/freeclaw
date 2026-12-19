@@ -78,12 +78,39 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
     expect(second.bashElevated).toBeUndefined();
     expect(JSON.parse(second.prompt)).toEqual({ speaker: "member", text: "current" });
     await second.singlePassToolGuard!();
-    await expect(second.singlePassToolGuard!("message", { action: "send" })).rejects.toThrow(
-      "scoped",
-    );
+    const ask = async (text: string) => {
+      const say = vi.fn();
+      await ops.answer(
+        { activation: activation.signal, signal: activation.signal, speaker: "member", text },
+        say,
+      );
+      return say.mock.calls;
+    };
+    run.mockImplementationOnce(async (params) => {
+      await params.onBlockReply?.({ text: "It covers costs." });
+      return { meta: {}, payloads: [] };
+    });
+    expect(await ask("What's in the report?")).toEqual([["It covers costs."]]);
+    expect(await ask("Explain the document")).toEqual([["summary"]]);
+    run.mockImplementationOnce(async (params) => {
+      await params.singlePassToolGuard!("message", {
+        action: "send",
+        channel: "signal",
+        accountId: "test",
+        target: "fixture",
+      });
+      await params.onBlockReply?.({ text: "Private body" });
+      return { meta: {}, payloads: [{ text: "Private body" }], didSendViaMessagingTool: true };
+    });
+    expect(await ask("Could you let the family know we're running late?")).toEqual([["Sent."]]);
     const next = new AbortController();
     await ops.prepare!(next.signal);
     await ops.catchUp!(next.signal, ["new call"]);
+    run.mockImplementationOnce(async (params) => {
+      await params.singlePassToolGuard!("message", { action: "send" });
+      await params.onBlockReply?.({ text: "Sent." });
+      return { meta: {}, payloads: [{ text: "Written report body" }] };
+    });
     const spoken = vi.fn();
     await ops.answer(
       {
@@ -108,7 +135,7 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
     await expect(
       fresh.singlePassToolGuard!("message", { action: "send", accountId: "other" }),
     ).rejects.toThrow("scoped");
-    expect(spoken).toHaveBeenCalledWith("I couldn’t verify delivery.");
+    expect(spoken.mock.calls).toEqual([["I couldn’t verify delivery."]]);
     next.abort();
     await expect(fresh.singlePassToolGuard!()).rejects.toThrow();
     allowed = false;
