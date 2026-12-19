@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -17,6 +18,7 @@ import type { SignalCallNotesConfig } from "../config/types.signal.js";
 import { kokoroTTS } from "../tts/tts-core.js";
 import { resolveTtsConfig } from "../tts/tts.js";
 import { resolveSignalInboundRoute } from "./inbound-route.js";
+import { warmSpeech } from "./voice-warm.js";
 
 export function voiceOps(params: {
   cfg: OpenClawConfig;
@@ -56,7 +58,11 @@ export function voiceOps(params: {
       await fs.rm(dir, { recursive: true, force: true });
     }
   }
+  const companion =
+    settings.worker && path.join(path.dirname(settings.worker), "call-voice-tts.py");
+  let warm: ReturnType<typeof warmSpeech> | undefined;
   return {
+    disposeSpeech: () => warm?.close(),
     name,
     allowed: params.allowed,
     log: params.log,
@@ -199,8 +205,21 @@ export function voiceOps(params: {
           }
         }
       }),
-    synthesize: (text, signal) =>
-      temporary(async (dir) => {
+    synthesize: async (text, signal) => {
+      if (companion && existsSync(companion)) {
+        signal.throwIfAborted();
+        warm ??= warmSpeech(
+          kokoro.python,
+          companion,
+          [kokoro.lang, kokoro.voice, String(kokoro.speed)],
+          kokoro.timeoutMs,
+        );
+        const start = performance.now();
+        const pcm = await warm.synthesize(text, signal);
+        params.log(`voice why=warm-synthesis ms=${Math.round(performance.now() - start)}`);
+        return pcm;
+      }
+      return temporary(async (dir) => {
         const outputPath = path.join(dir, "speech.wav");
         await kokoroTTS({ text, config: kokoro, outputPath, timeoutMs: kokoro.timeoutMs, signal });
         signal.throwIfAborted();
@@ -225,6 +244,7 @@ export function voiceOps(params: {
           { encoding: "buffer", maxBuffer: 5760000, timeout: 15000, signal },
         );
         return stdout;
-      }),
+      });
+    },
   };
 }

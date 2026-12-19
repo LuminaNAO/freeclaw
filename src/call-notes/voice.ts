@@ -25,6 +25,7 @@ export type VoiceOps = {
   transcribe: (pcm: Buffer, signal: AbortSignal) => Promise<string>;
   addressed: (question: VoiceQuestion) => Promise<boolean>;
   answer: (question: VoiceQuestion, clause: (text: string) => void) => Promise<void>;
+  disposeSpeech?: () => void;
   synthesize: (text: string, signal: AbortSignal) => Promise<Buffer>;
   log: (message: string) => void;
   fail: (reason: string) => void;
@@ -88,6 +89,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       interrupt();
       closed = true;
       lifetime.abort();
+      ops.disposeSpeech?.();
       history.length = 0;
       recent.length = 0;
     }
