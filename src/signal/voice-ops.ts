@@ -149,15 +149,32 @@ export function voiceOps(params: {
       const { dir, id } = session;
       session.running = (async () => {
         const { runEmbeddedPiAgent } = await import("../agents/pi-embedded.js");
+        const storePath = resolveStorePath(cfg.session?.store, { agentId });
+        const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
+        const storeDir = path.dirname(storePath);
+        function privatePath(value: string) {
+          const target = path.resolve(workspaceDir, value);
+          return (
+            target === storePath ||
+            target.startsWith(`${storePath}.signal-visible-`) ||
+            (path.dirname(target) === storeDir && target.endsWith(".jsonl")) ||
+            target.startsWith(path.resolve(params.root, ".voice-session-")) ||
+            (path.basename(storeDir) === "sessions" &&
+              (target === storeDir || target.startsWith(storeDir + path.sep)))
+          );
+        }
         const check = async (tool?: string, input?: unknown) => {
           // Recall comes exclusively from the delivery index. Do not let the
           // model substitute sessions_history or a manual transcript lookup.
+          const args = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+          const paths = [args.path, args.file_path, args.filePath, args.cwd, args.workdir];
+          if (typeof args.command === "string") {
+            paths.push(...args.command.split(/[\s'";|&<>]+/u).filter(Boolean));
+          }
           if (
-            tool &&
-            (/^(?:sessions_(?:history|list)|memory_(?:search|get))$/u.test(tool) ||
-              /(?:\bsessions\b|\.jsonl\b|signal-visible-|voice-session-|session[s_-]*history)/iu.test(
-                JSON.stringify(input ?? {}),
-              ))
+            tool === "sessions_history" ||
+            tool === "sessions_list" ||
+            paths.some((value) => typeof value === "string" && privatePath(value))
           ) {
             throw new Error("Session lookup unavailable during calls");
           }
@@ -185,7 +202,6 @@ export function voiceOps(params: {
             SenderMatchE164: conversation.kind === "direct" ? conversation.peer.number : undefined,
           },
         });
-        const storePath = resolveStorePath(cfg.session?.store, { agentId });
         const origin = resolveSessionStoreEntry({
           store: loadSessionStore(storePath),
           sessionKey: route.sessionKey,
@@ -211,7 +227,7 @@ export function voiceOps(params: {
         const result = await runEmbeddedPiAgent({
           agentId,
           agentDir,
-          workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
+          workspaceDir,
           config: cfg,
           provider: "cloudburst-deepseek-flash",
           model: "deepseek-flash",

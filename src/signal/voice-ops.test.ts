@@ -26,7 +26,7 @@ it.each(["direct", "group"] as const)(
       fail = vi.fn();
     const hits: string[] = [];
     let revoked = false;
-    await fs.writeFile(`${ws.workspaceDir}/sample.txt`, "fixture-content");
+    await fs.writeFile(`${ws.workspaceDir}/sessions.jsonl`, "fixture-content");
     const server = http.createServer((req, res) => {
       let body = "";
       req.on("data", (b) => {
@@ -52,7 +52,8 @@ it.each(["direct", "group"] as const)(
                       function: {
                         name: "read",
                         arguments: JSON.stringify({
-                          path: hits.length === 4 ? "sessions/existing.jsonl" : "sample.txt",
+                          path:
+                            hits.length === 4 ? `${ws.tempRoot}/existing.jsonl` : "sessions.jsonl",
                         }),
                       },
                     },
@@ -184,6 +185,7 @@ it.each(["direct", "group"] as const)(
         expect(hits[0]).toContain("visible-context");
         expect(hits[0]).not.toMatch(/private-summary|private-unsent|foreign-peer|other-account/);
         expect(hits[0]).toContain("never search files");
+        expect(hits[0]).toContain("Do not greet");
         const names = JSON.parse(hits[0]).tools.map(
           (tool: { function: { name: string } }) => tool.function.name,
         );

@@ -207,8 +207,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
           // The playback chain still waits for its last frame, even for instant TTS.
           let slot = Promise.resolve(),
             previousEnd = 0,
-            buffer = "",
-            opening = true;
+            buffer = "";
           function enqueue(part: string) {
             const prior = output;
             const available = slot;
@@ -251,15 +250,6 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
               const end = boundary ? boundary.index + boundary[0].length : buffer.length;
               const part = buffer.slice(0, end).trim();
               buffer = buffer.slice(end).trim();
-              if (
-                opening &&
-                /^(?:hello|hi|hey|agent ready|interactive mode (?:enabled|on).*|i(?:['’]m| am) (?:ready(?: to (?:help|listen))?|listening|here)|chat history is unavailable|ready to (?:help|listen)|how can i help(?: you)?)[.!?]*$/iu.test(
-                  part,
-                )
-              ) {
-                continue;
-              }
-              opening = false;
               if (part) {
                 enqueue(part);
               }

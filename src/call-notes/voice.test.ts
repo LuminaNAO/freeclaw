@@ -208,7 +208,6 @@ it("joins fragments and prepares just one clause ahead during playback", async (
   t.synthesize.mockResolvedValue(Buffer.alloc(19200, 2));
   t.answer.mockImplementation(async (_, say) => {
     for (const part of [
-      "I’m listening.",
       "The answer",
       "to that",
       "is five.",
@@ -254,3 +253,18 @@ it("discards late lookahead audio and never starts a third synthesis after barge
   expect(t.synthesize).toHaveBeenCalledTimes(4);
   t.session.close();
 });
+
+it.each(["Chat history is unavailable.", "I’m here."])(
+  "speaks a complete answer verbatim: %s",
+  async (answer) => {
+    const t = fixture();
+    await t.say("interactive mode on");
+    t.answer.mockImplementation(async (_, say) => say(answer));
+    await t.say("can you confirm?");
+    expect(t.synthesize.mock.calls.map(([text]) => text).slice(1)).toEqual([
+      "I’m listening",
+      answer,
+    ]);
+    t.session.close();
+  },
+);
