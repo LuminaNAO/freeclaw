@@ -97,20 +97,20 @@ it.each(["direct", "group"] as const)(
           tools: { allow: ["read", "message"], deny: ["write"] },
           agents: {
             list: [{ id: "main", agentDir: ws.agentDir, workspace: ws.workspaceDir }],
-            defaults: { model: { primary: "upstream/sonnet" } },
+            defaults: { model: { primary: "upstream/normal-chat" } },
           },
           messages: { tts: { kokoro: { enabled: true, scriptPath: "/unused" } } },
           models: {
             providers: {
-              upstream: {
+              "cloudburst-deepseek-flash": {
                 api: "openai-completions",
                 apiKey: "fixture",
                 baseUrl: `http://127.0.0.1:${port}/v1`,
-                models: ["small", "sonnet"].map((id) => ({
+                models: ["deepseek-flash"].map((id) => ({
                   id,
                   name: id,
                   input: ["text"],
-                  reasoning: id === "small",
+                  reasoning: false,
                   contextWindow: 32000,
                   maxTokens: 256,
                   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -146,7 +146,7 @@ it.each(["direct", "group"] as const)(
           timeout: 30000,
         });
         expect(hits).toHaveLength(1);
-        expect(JSON.parse(hits[0]).model).toBe("sonnet");
+        expect(JSON.parse(hits[0]).model).toBe("deepseek-flash");
         expect(hits[0]).toContain(question);
         expect(synthesize.mock.calls.map(([text]) => text)).toEqual([
           "Interactive mode enabled, building context",

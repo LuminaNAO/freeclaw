@@ -417,21 +417,22 @@ uv pip install --python .venv/bin/python -r scripts/requirements-call-voice.txt
 CALL_VOICE_PYTHON="$PWD/.venv/bin/python" pnpm exec vitest run src/signal/voice-direct.test.ts
 ```
 
-Add this under `channels.signal.callNotes`, replacing paths and the Sonnet reference:
+Add this under `channels.signal.callNotes`, replacing the paths:
 
 ```json5
 interactive: {
   enabled: true,
   python: "/absolute/checkout/.venv/bin/python",
   worker: "/absolute/checkout/scripts/call-voice.py",
-  model: "provider/claude-sonnet-4-6",
   name: "TestClaw", // optional; defaults to routed identity name or agent ID
 }
 ```
 
-Migration: remove `classifierModel` (accepted but ignored). Use an available Sonnet model
-or omit `model` if the routed primary already names Sonnet. A missing or incompatible setup
-leaves silent notes. Keep `call-voice-tts.py` beside the worker for warm offline Kokoro.
+Migration: remove `classifierModel` (accepted but ignored). Remove any draft `interactive.model` setting.
+Before enabling TestClaw, the operator must provision `cloudburst-deepseek-flash/deepseek-flash`.
+Verify that exact provider/model on direct and group voice turns only. No alias or chat-model
+fallback is used. Confirm the normal chat model and routing before and after a call; do not
+change agent defaults, routing or swarm roles. Provider failure must not stop recording. Keep `call-voice-tts.py` beside the worker for warm offline Kokoro.
 Pipecat reads only the remote monitor. STT runs even before activation. Configured providers
 may receive audio or text. Once active **all authorised speech**, not just named questions,
 goes to the agent. Keep turns under 20 seconds. Unknown or overlapping group speakers cannot

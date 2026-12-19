@@ -328,7 +328,7 @@ export function startSignalCallNotes(params: {
   );
   if (armed && !configured) {
     error(
-      "call voice unavailable: check accountUuid, Pipecat python/worker, Sonnet and Kokoro; continuing silent notes",
+      "call voice unavailable: check accountUuid, Pipecat python/worker and Kokoro; continuing silent notes",
     );
   }
   const core: CallNotesCore = createCallNotesCore({

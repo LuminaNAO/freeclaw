@@ -41,7 +41,6 @@ export type SignalCallNotesConfig = {
     enabled?: boolean;
     python?: string;
     worker?: string;
-    model?: string;
     /** @deprecated Ignored; accepted for migration only. */
     classifierModel?: string;
     name?: string;

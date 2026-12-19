@@ -24,7 +24,7 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
         messages: { tts: { kokoro: { enabled: true, scriptPath: "/unused" } } },
       },
       root,
-      settings: { model: "provider/sonnet" },
+      settings: {},
       accountId: "test",
       conversation: { kind: "group", groupId: "fixture", startedBy: { id: "owner" } },
       log: vi.fn(),
@@ -48,8 +48,12 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
       );
     }
     const [first, second] = run.mock.calls.map(([params]) => params);
+    for (const turn of [first, second]) {
+      expect(`${turn.provider}/${turn.model}`).toBe("cloudburst-deepseek-flash/deepseek-flash");
+    }
     expect(first.senderIsOwner).toBe(true);
     expect(second).toMatchObject({
+      pinModel: true,
       senderIsOwner: false,
       senderId: "uuid:member",
       agentAccountId: "test",

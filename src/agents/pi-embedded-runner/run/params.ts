@@ -62,6 +62,8 @@ export type RunEmbeddedPiAgentParams = {
   hasRepliedRef?: { value: boolean };
   /** Require explicit message tool targets (no implicit last-route sends). */
   requireExplicitMessageTarget?: boolean;
+  /** Require the exact supplied provider and model, independent of routing hooks. */
+  pinModel?: boolean;
   /** Non-replayable turn: recheck the principal immediately before every tool. */
   singlePassToolGuard?: () => Promise<void>;
   /** If true, omit the message tool from the tool list. */

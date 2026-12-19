@@ -407,11 +407,11 @@ export async function runEmbeddedPiAgent(
           );
         }
       }
-      if (modelResolveOverride?.providerOverride) {
+      if (!params.pinModel && modelResolveOverride?.providerOverride) {
         provider = modelResolveOverride.providerOverride;
         log.info(`[hooks] provider overridden to ${provider}`);
       }
-      if (modelResolveOverride?.modelOverride) {
+      if (!params.pinModel && modelResolveOverride?.modelOverride) {
         modelId = modelResolveOverride.modelOverride;
         log.info(`[hooks] model overridden to ${modelId}`);
       }
@@ -428,6 +428,10 @@ export async function runEmbeddedPiAgent(
           provider,
           model: modelId,
         });
+      }
+
+      if (params.pinModel && (model.provider !== params.provider || model.id !== params.model)) {
+        throw new Error("Unexpected pinned model resolution");
       }
 
       // Session context limit ARCH §1.2/§3.1: read fresh each run, so a change applies on the

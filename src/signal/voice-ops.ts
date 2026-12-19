@@ -6,7 +6,6 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { resolveAgentIdentity } from "../agents/identity.js";
-import { resolveDefaultModelForAgent, parseModelRef } from "../agents/model-selection.js";
 import type { RunEmbeddedPiAgentParams } from "../agents/pi-embedded-runner/run/params.js";
 import { resolveCommandAuthorization } from "../auto-reply/command-auth.js";
 import type { CallConversation, CallNotesTranscription } from "../call-notes/types.js";
@@ -49,11 +48,9 @@ export function voiceOps(params: {
   const { agentId } = route;
   const agentDir = resolveAgentDir(cfg, agentId);
   const name = settings.name || resolveAgentIdentity(cfg, agentId)?.name || agentId;
-  const primary = resolveDefaultModelForAgent({ cfg, agentId });
-  const model = settings.model ? parseModelRef(settings.model, primary.provider) : primary;
   const kokoro = resolveTtsConfig(cfg).kokoro;
-  if (!model || !/\bsonnet\b/i.test(model.model) || !kokoro.enabled || !kokoro.scriptPath) {
-    throw new Error("missing Sonnet or Kokoro");
+  if (!kokoro.enabled || !kokoro.scriptPath) {
+    throw new Error("missing Kokoro");
   }
   async function temporary<T>(fn: (dir: string) => Promise<T>) {
     const dir = await fs.mkdtemp(path.join(params.root, ".voice-"));
@@ -195,7 +192,9 @@ export function voiceOps(params: {
           agentDir,
           workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
           config: cfg,
-          ...model,
+          provider: "cloudburst-deepseek-flash",
+          model: "deepseek-flash",
+          pinModel: true,
           sessionId: id,
           runId: randomUUID(),
           sessionKey: `${route.sessionKey}:voice:${id}`,
