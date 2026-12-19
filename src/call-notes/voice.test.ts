@@ -17,6 +17,7 @@ function fixture(settleMs = 0, warmup?: Promise<Buffer>) {
   const speaker = vi.fn((): string | undefined => "alice");
   const transcribe = vi.fn(async (pcm: Buffer) => pcm.toString());
   const prepare = vi.fn<NonNullable<VoiceOps["prepare"]>>(async () => {});
+  const catchUp = vi.fn();
   const answer = vi.fn<VoiceOps["answer"]>(async (_, say) => say("Answer."));
   const synthesize = vi.fn<VoiceOps["synthesize"]>(async () => Buffer.alloc(1920, 1));
   if (warmup) {
@@ -31,6 +32,7 @@ function fixture(settleMs = 0, warmup?: Promise<Buffer>) {
       allowed: async (id) => id === "alice",
       transcribe,
       prepare,
+      catchUp,
       answer,
       synthesize,
     },
@@ -50,6 +52,7 @@ function fixture(settleMs = 0, warmup?: Promise<Buffer>) {
     fail,
     transcribe,
     prepare,
+    catchUp,
     answer,
     synthesize,
   };
@@ -96,8 +99,9 @@ it("queues live turns exactly once while loading and keeps activation local", as
   const [first, second] = t.answer.mock.calls;
   expect(first[0].text).toBe("first");
   expect(second[0].text).toBe("second");
-  expect(first[0].history.join()).toContain("past request");
-  expect(second[0].history.join()).not.toContain("first");
+  expect(t.catchUp.mock.calls[0][1].join()).toContain("past request");
+  expect(first[0]).not.toHaveProperty("history");
+  expect(second[0]).not.toHaveProperty("history");
   expect(first[0].activation).toBe(second[0].activation);
   await t.say("interactive mode off");
   expect(first[0].activation.aborted).toBe(true);

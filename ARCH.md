@@ -361,3 +361,17 @@ Interactive recordings remain intact. Publish the final transcript as a document
 it as addressed requests. Ordinary silent notes retain their existing handoff. Accepted questions
 use the routed agent with tools disabled, bounded call-local history and independent cancellation.
 See [installation and checks](docs/channels/signal.md#interactive-call-voice).
+
+## Revision 3: mandatory numeric admission and disposable voice (§6.7)
+
+Before the optional membership gate and ordinary account policy, require authenticated
+ACI trust in the routed workspace graph (message 1, call 2, pairing 3). Missing is
+zero even on first contact. No inbound bootstrap. Denials notify only the private
+operator, never echo content. Recheck delayed work, speakers and tool calls.
+
+One voice core freezes the timeline before the first queued live sequence. Two
+isolated, tool-disabled Flash runs reduce visible deliveries then that prefix.
+Only their summaries seed the disposable Pi conversation. Readiness follows the
+seed; subsequent runner prompts contain speaker and speech only. Provider replay
+is expected. Abort owns scratch cleanup, not the independent notes recorder.
+Recovery text is evidence for notes, never proof of an authorised action.

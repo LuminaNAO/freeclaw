@@ -16,7 +16,6 @@ export type VoiceQuestion = {
   activation: AbortSignal;
   speaker: string;
   text: string;
-  history: readonly string[];
   signal: AbortSignal;
 };
 export type VoiceOps = {
@@ -24,7 +23,7 @@ export type VoiceOps = {
   allowed: (id: string) => Promise<boolean>;
   transcribe: (pcm: Buffer, signal: AbortSignal, rate?: number) => Promise<string>;
   prepare?: (signal: AbortSignal) => Promise<boolean | void>;
-  catchUp?: (signal: AbortSignal, history: readonly string[]) => void;
+  catchUp?: (signal: AbortSignal, history: readonly string[]) => Promise<void> | void;
   human?: (from: number, to: number, speaker: string, text: string) => void;
   played?: (at: number, pcm: Buffer, completeText?: string) => void;
   answer: (question: VoiceQuestion, clause: (text: string) => void) => Promise<void>;
@@ -42,7 +41,10 @@ function words(text: string) {
 }
 export function modeCommand(text: string, name: string) {
   const agent = words(name);
-  let line = words(text);
+  if (/["“”‘’`']/u.test(text)) {
+    return undefined;
+  }
+  let line = words(text).replace(/^ok(?:ay)? /u, "");
   if (agent) {
     const prefix = line.startsWith("hey ") ? "hey " : "";
     const parts = line.slice(prefix.length).split(" ");
@@ -82,7 +84,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     queue: Live[];
     ready: boolean;
     busy: boolean;
-    watermark: number;
+    quiet: boolean;
   };
   let active: Activation | undefined;
   const transcript: string[] = [];
@@ -189,11 +191,10 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     a.busy = true;
     try {
       while (a === active && !pending && a.queue.length) {
-        const { speaker, text, seq } = a.queue.shift()!;
+        const { speaker, text } = a.queue.shift()!;
         const signal = controller.signal,
           id = generation;
-        const history = transcript.slice(a.watermark, seq);
-        a.watermark = seq + 1;
+
         let output = Promise.resolve(),
           length = 0,
           accepting = true;
@@ -255,34 +256,35 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
               }
             }
           }
-          await ops.answer(
-            { speaker, text, history, signal, activation: a.life.signal },
-            (value) => {
-              const part = value.trim();
-              if (
-                !accepting ||
-                signal.aborted ||
-                !part ||
-                part === "NO_REPLY" ||
-                length + part.length > 1600
-              ) {
-                return;
-              }
-              length += part.length;
-              buffer += (buffer && !/^[,.:;!?]/u.test(part) ? " " : "") + part;
-              flush(false);
-            },
-          );
+          await ops.answer({ speaker, text, signal, activation: a.life.signal }, (value) => {
+            if (value.trim() === "NO_REPLY") {
+              return;
+            }
+            const part = value
+              .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+              .replace(/(?:[-=]+>|<[-=]+|[←-⇿*#_`~>|])/gu, " ")
+              .replace(/^\s*[-+]\s+/gmu, "")
+              .replace(/\s+/gu, " ")
+              .trim();
+            if (
+              !accepting ||
+              signal.aborted ||
+              !part ||
+              part === "NO_REPLY" ||
+              length + part.length > 1600
+            ) {
+              return;
+            }
+            length += part.length;
+            buffer += (buffer && !/^[,.:;!?]/u.test(part) ? " " : "") + part;
+            flush(false);
+          });
           flush(true);
           accepting = false;
           await output;
           signal.throwIfAborted();
           port.drain?.();
           ops.log("voice why=playback-complete");
-          // The agent session itself contains the answer. Don't inject that answer again.
-          if (!a.queue.length) {
-            a.watermark = transcript.length;
-          }
         } catch {
           if (!signal.aborted) {
             ops.log("voice why=response-failed");
@@ -313,8 +315,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       // sequence number is consumed by pump, once, in command order.
       const boundary = a.queue[0]?.seq ?? transcript.length;
       if (ops.catchUp) {
-        ops.catchUp(signal, transcript.slice(0, boundary));
-        a.watermark = boundary;
+        await ops.catchUp(signal, transcript.slice(0, boundary));
       }
       ops.log(loaded === false ? "voice why=context-unavailable" : "voice why=context-loaded");
       signal.throwIfAborted();
@@ -427,10 +428,28 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
           queue: [],
           busy: false,
           ready: false,
-          watermark: 0,
+          quiet: false,
         };
         void activate(active, speaker, replySignal, id);
       } else if (active) {
+        if (
+          /^(?:please )?(?:(?:stay|be|keep) (?:quiet|silent)|stop talking|just listen|don t interrupt)\b/u.test(
+            normalized,
+          )
+        ) {
+          active.quiet = true;
+          active.queue.length = 0;
+          interrupt();
+          return;
+        }
+        if (active.quiet) {
+          if (
+            /^(?:please )?(?:resume|you can (?:talk|speak|respond) now|go ahead)$/u.test(normalized)
+          ) {
+            active.quiet = false;
+          }
+          return;
+        }
         if (active.queue.length >= 16) {
           off();
           ops.log("voice why=queue-full");

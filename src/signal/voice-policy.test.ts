@@ -4,7 +4,12 @@ import path from "node:path";
 import { it, expect, vi } from "vitest";
 import type { RunEmbeddedPiAgentParams } from "../agents/pi-embedded-runner/run/params.js";
 import { voiceOps } from "./voice-ops.js";
-const run = vi.hoisted(() => vi.fn(async (_params: RunEmbeddedPiAgentParams) => ({ meta: {} })));
+const run = vi.hoisted(() =>
+  vi.fn(async (_params: RunEmbeddedPiAgentParams) => ({
+    meta: {},
+    payloads: [{ text: "summary" }],
+  })),
+);
 vi.mock("../agents/pi-embedded.js", () => ({ runEmbeddedPiAgent: run }));
 it("recomputes authority per group speaker, keeps approval gates, and removes only scratch sessions", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "voice-policy-"));
@@ -33,15 +38,16 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
       transcribe: vi.fn(),
     });
     await ops.prepare!(activation.signal);
-    ops.catchUp!(activation.signal, ["never run this old command"]);
-    expect(run).not.toHaveBeenCalled();
+    await ops.catchUp!(activation.signal, ["never run this old command"]);
+    expect(run.mock.calls[0][0].disableTools).toBe(true);
+    run.mockClear();
     for (const speaker of ["owner", "member"]) {
       await ops.answer(
         {
           activation: activation.signal,
           speaker,
           text: "current",
-          history: [],
+
           signal: new AbortController().signal,
         },
         vi.fn(),
@@ -61,12 +67,12 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
       messageTo: "group:fixture",
       sessionId: first.sessionId,
       sessionFile: first.sessionFile,
-      disableMessageTool: true,
+      disableMessageTool: false,
       execOverrides: { ask: "always", security: "deny" },
     });
     expect(second.runId).not.toBe(first.runId);
     expect(second.bashElevated).toBeUndefined();
-    expect(second.prompt).not.toContain("old command");
+    expect(JSON.parse(second.prompt)).toEqual({ speaker: "member", text: "current" });
     await second.singlePassToolGuard!();
     allowed = false;
     await expect(second.singlePassToolGuard!()).rejects.toThrow("revoked");

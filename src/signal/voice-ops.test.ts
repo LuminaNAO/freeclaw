@@ -35,8 +35,8 @@ it.each(["direct", "group"] as const)(
       req.on("end", () => {
         hits.push(body);
         res.writeHead(200, { "content-type": "text/event-stream" });
-        const tool = hits.length === 2 || hits.length === 4 || hits.length === 6;
-        if (hits.length === 6) {
+        const tool = hits.length === 4 || hits.length === 6 || hits.length === 8;
+        if (hits.length === 8) {
           revoked = true;
         }
         for (const [delta, finish_reason] of tool
@@ -53,7 +53,7 @@ it.each(["direct", "group"] as const)(
                         name: "read",
                         arguments: JSON.stringify({
                           path:
-                            hits.length === 4 ? `${ws.tempRoot}/existing.jsonl` : "sessions.jsonl",
+                            hits.length === 6 ? `${ws.tempRoot}/existing.jsonl` : "sessions.jsonl",
                         }),
                       },
                     },
@@ -64,7 +64,18 @@ it.each(["direct", "group"] as const)(
               [{}, "tool_calls"],
             ]
           : [
-              [{ role: "assistant", content: "Five." }, null],
+              [
+                {
+                  role: "assistant",
+                  content:
+                    hits.length === 1
+                      ? "chat summary"
+                      : hits.length === 2
+                        ? "call summary"
+                        : "Five.",
+                },
+                null,
+              ],
               [{}, "stop"],
             ]) {
           res.write(
@@ -174,41 +185,45 @@ it.each(["direct", "group"] as const)(
         await vi.waitFor(() => expect(log).toHaveBeenCalledWith("voice why=playback-complete"), {
           timeout: 30000,
         });
-        expect(hits).toHaveLength(1);
-        expect(JSON.parse(hits[0]).model).toBe("deepseek-flash");
-        expect(hits[0]).toContain(question);
+        expect(hits).toHaveLength(3);
+        expect(JSON.parse(hits[2]).model).toBe("deepseek-flash");
+        expect(hits[2]).toContain(question);
         expect(synthesize.mock.calls.map(([text]) => text)).toEqual([
           "Interactive mode enabled, building context",
           "I’m listening",
           "Five.",
         ]);
         expect(hits[0]).toContain("visible-context");
-        expect(hits[0]).not.toMatch(/private-summary|private-unsent|foreign-peer|other-account/);
-        expect(hits[0]).toContain("never search files");
-        expect(hits[0]).toContain("Do not greet");
-        const names = JSON.parse(hits[0]).tools.map(
+        expect(hits[1]).toContain("call so far");
+        expect(hits[2]).not.toContain("visible-context");
+        expect(hits[2]).toContain("chat summary");
+        expect(hits[2]).toContain("call summary");
+        expect(hits[2]).not.toMatch(/private-summary|private-unsent|foreign-peer|other-account/);
+        expect(hits[2]).toContain("never search files");
+        expect(hits[2]).toContain("Do not greet");
+        const names = JSON.parse(hits[2]).tools.map(
           (tool: { function: { name: string } }) => tool.function.name,
         );
         expect(names).toContain("read");
-        expect(names).not.toContain("message");
+        expect(names).toContain("message");
         expect(names).not.toContain("write");
         log.mockClear();
         say("read sample");
-        await vi.waitFor(() => expect(hits.length).toBe(3), { timeout: 5000 });
-        expect(hits[2]).toContain("fixture-content");
-        expect(hits[2]).toContain(question);
+        await vi.waitFor(() => expect(hits.length).toBe(5), { timeout: 5000 });
+        expect(hits[4]).toContain("fixture-content");
+        expect(hits[4]).toContain(question);
         await vi.waitFor(() => expect(log).toHaveBeenCalledWith("voice why=playback-complete"));
         say("what was in chat?");
-        await vi.waitFor(() => expect(hits.length).toBe(5));
-        expect(hits[4]).toContain("Session lookup unavailable");
+        await vi.waitFor(() => expect(hits.length).toBe(7));
+        expect(hits[6]).toContain("Session lookup unavailable");
         await vi.waitFor(() =>
           expect(
             log.mock.calls.filter(([line]) => line === "voice why=playback-complete"),
           ).toHaveLength(2),
         );
         say("read after revocation");
-        await vi.waitFor(() => expect(hits.length).toBe(7), { timeout: 5000 });
-        expect(hits[6]).toContain("revoked");
+        await vi.waitFor(() => expect(hits.length).toBe(9), { timeout: 5000 });
+        expect(hits[8]).toContain("revoked");
         expect(send).not.toHaveBeenCalled();
         expect(fail).not.toHaveBeenCalled();
       } finally {
