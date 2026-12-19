@@ -297,7 +297,11 @@ describe("AND composition with legacy policy (ARCH §5.4)", () => {
   it("a trusted sender under dmPolicy=pairing who is not in allowFrom still gets today's pairing flow", async () => {
     await trust([{ number: TRUSTED_NUM }]);
     await makeHandler({ dmPolicy: "pairing", allowFrom: [] })(
-      createSignalReceiveEvent({ sourceNumber: TRUSTED_NUM, dataMessage: dataMessage() }),
+      createSignalReceiveEvent({
+        sourceNumber: TRUSTED_NUM,
+        sourceUuid: TRUSTED_UUID,
+        dataMessage: dataMessage(),
+      }),
     );
     expect(mocks.resolveSignalAccessState).toHaveBeenCalledTimes(1);
     expect(mocks.upsertChannelPairingRequest).toHaveBeenCalledTimes(1);
@@ -435,7 +439,11 @@ describe("fail-closed store at the handler (ARCH §5.2)", () => {
       const handler = makeHandler();
       for (let i = 0; i < 3; i += 1) {
         await handler(
-          createSignalReceiveEvent({ sourceNumber: TRUSTED_NUM, dataMessage: dataMessage() }),
+          createSignalReceiveEvent({
+            sourceNumber: TRUSTED_NUM,
+            sourceUuid: TRUSTED_UUID,
+            dataMessage: dataMessage(),
+          }),
         );
       }
       expectZeroSinkCalls();
@@ -455,6 +463,7 @@ describe("defense in depth (ARCH §5.6)", () => {
       await handler(
         createSignalReceiveEvent({
           sourceNumber: TRUSTED_NUM,
+          sourceUuid: TRUSTED_UUID,
           dataMessage: dataMessage({ attachments: [] }),
         }),
       );
@@ -481,7 +490,11 @@ describe("defense in depth (ARCH §5.6)", () => {
 
 describe("positive path (ARCH §5.7)", () => {
   it.each<[string, Array<{ number?: string; uuid?: string }>, Record<string, unknown>]>([
-    ["number entry", [{ number: TRUSTED_NUM }], { sourceNumber: TRUSTED_NUM }],
+    [
+      "number entry",
+      [{ number: TRUSTED_NUM }],
+      { sourceNumber: TRUSTED_NUM, sourceUuid: TRUSTED_UUID },
+    ],
     ["uuid entry", [{ uuid: TRUSTED_UUID }], { sourceNumber: null, sourceUuid: TRUSTED_UUID }],
     [
       "bound pair",
@@ -503,6 +516,7 @@ describe("positive path (ARCH §5.7)", () => {
     await makeHandler()(
       createSignalReceiveEvent({
         sourceNumber: TRUSTED_NUM,
+        sourceUuid: TRUSTED_UUID,
         reactionMessage: { emoji: "👍", targetAuthor: TRUSTED_NUM, targetSentTimestamp: 1 },
       }),
     );
@@ -514,7 +528,11 @@ describe("positive path (ARCH §5.7)", () => {
     const handler = makeHandler();
     const group = { groupInfo: { groupId: GROUP_ID, groupName: "Synthetic" }, attachments: [] };
     await handler(
-      createSignalReceiveEvent({ sourceNumber: TRUSTED_NUM, dataMessage: dataMessage(group) }),
+      createSignalReceiveEvent({
+        sourceNumber: TRUSTED_NUM,
+        sourceUuid: TRUSTED_UUID,
+        dataMessage: dataMessage(group),
+      }),
     );
     await handler(
       createSignalReceiveEvent({ sourceNumber: UNTRUSTED_NUM, dataMessage: dataMessage(group) }),
@@ -523,3 +541,13 @@ describe("positive path (ARCH §5.7)", () => {
     expect(readAttempts()).toHaveLength(1);
   });
 });
+
+// Synthetic graph profiles for this suite; the account store and channel policy still apply.
+vi.mock("../../gateway/desktop-link/trust-graph.js", () => ({
+  readSenderTrust: async ({ senderUuid }: { senderUuid: string }) =>
+    ["00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000f"].includes(
+      senderUuid,
+    )
+      ? 3
+      : 0,
+}));

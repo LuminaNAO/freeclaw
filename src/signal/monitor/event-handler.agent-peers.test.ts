@@ -317,3 +317,15 @@ describe("signal quiet sessions: slashCommands off at ingress (ARCH §3.1)", () 
     expect(captured[0]?.BodyForAgent).toBe("/status");
   });
 });
+
+// Synthetic graph profiles for this suite; the account store and channel policy still apply.
+vi.mock("../../gateway/desktop-link/trust-graph.js", () => ({
+  readSenderTrust: async ({ senderUuid }: { senderUuid: string }) =>
+    [
+      "00000000-0000-4000-8000-0000000000a1",
+      "00000000-0000-4000-8000-0000000000b2",
+      "00000000-0000-4000-8000-0000000000c3",
+    ].includes(senderUuid)
+      ? 1
+      : 0,
+}));

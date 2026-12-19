@@ -234,6 +234,8 @@ DMs:
   grants. Unknown/zero contacts receive nothing. Configure the primary private operator as the first
   `commands.ownerAllowFrom` entry (explicit Signal UUID); no wildcard, group or fallback destination.
   Use separate agent workspaces for accounts needing separate graphs.
+  Phone-only inbound contacts cannot qualify. The optional account store still records its own
+  denials even when the graph also denies; graph-only denials are not store attempts.
 - Eligible unpaired senders receive a pairing code; messages are ignored until approved (codes expire after 1 hour).
 - Approve via:
   - `openclaw pairing list signal`

@@ -79,6 +79,7 @@ describe("Signal reply path emits desktop `delivered` (desktop-link §5)", () =>
     );
     await handler(
       createSignalReceiveEvent({
+        sourceUuid: "00000000-0000-4000-8000-00000000000a",
         dataMessage: {
           message: "hi",
           attachments: [],
@@ -99,3 +100,9 @@ describe("Signal reply path emits desktop `delivered` (desktop-link §5)", () =>
     ]);
   });
 });
+
+// Synthetic graph profiles for this suite; the account store and channel policy still apply.
+vi.mock("../../gateway/desktop-link/trust-graph.js", () => ({
+  readSenderTrust: async ({ senderUuid }: { senderUuid: string }) =>
+    ["00000000-0000-4000-8000-00000000000a"].includes(senderUuid) ? 1 : 0,
+}));

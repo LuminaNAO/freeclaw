@@ -72,6 +72,7 @@ describe("signal blockStreaming reaches the reply pipeline override", () => {
       );
       await handler(
         createSignalReceiveEvent({
+          sourceUuid: "00000000-0000-4000-8000-00000000000a",
           dataMessage: { message: "hi", attachments: [] },
         }),
       );
@@ -80,3 +81,9 @@ describe("signal blockStreaming reaches the reply pipeline override", () => {
     });
   }
 });
+
+// Synthetic graph profiles for this suite; the account store and channel policy still apply.
+vi.mock("../../gateway/desktop-link/trust-graph.js", () => ({
+  readSenderTrust: async ({ senderUuid }: { senderUuid: string }) =>
+    ["00000000-0000-4000-8000-00000000000a"].includes(senderUuid) ? 1 : 0,
+}));

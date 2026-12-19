@@ -723,3 +723,17 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
     }
   }, 40_000);
 });
+
+// Synthetic graph profiles for this suite; the account store and channel policy still apply.
+vi.mock("../gateway/desktop-link/trust-graph.js", () => ({
+  readSenderTrust: async ({ senderUuid }: { senderUuid: string }) =>
+    [
+      "99999999-9999-4999-8999-999999999999",
+      "a1a1a1a1-0000-4000-8000-000000000001",
+      "b2b2b2b2-0000-4000-8000-000000000002",
+      "c3c3c3c3-0000-4000-8000-000000000003",
+      "c4c4c4c4-0000-4000-8000-000000000004",
+    ].includes(senderUuid)
+      ? 2
+      : 0,
+}));

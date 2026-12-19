@@ -68,6 +68,7 @@ describe("signal createSignalEventHandler inbound contract", () => {
 
     await handler(
       createSignalReceiveEvent({
+        sourceUuid: "00000000-0000-4000-8000-00000000000a",
         dataMessage: {
           message: "hi",
           attachments: [],
@@ -96,6 +97,7 @@ describe("signal createSignalEventHandler inbound contract", () => {
 
     await handler(
       createSignalReceiveEvent({
+        sourceUuid: "00000000-0000-4000-8000-00000000000a",
         sourceNumber: "+15550002222",
         sourceName: "Bob",
         timestamp: 1700000000001,
@@ -109,8 +111,8 @@ describe("signal createSignalEventHandler inbound contract", () => {
     expect(capture.ctx).toBeTruthy();
     const context = capture.ctx!;
     expect(context.ChatType).toBe("direct");
-    expect(context.To).toBe("+15550002222");
-    expect(context.OriginatingTo).toBe("+15550002222");
+    expect(context.To).toBe("00000000-0000-4000-8000-00000000000a");
+    expect(context.OriginatingTo).toBe("00000000-0000-4000-8000-00000000000a");
   });
 
   it("isolates direct Signal DMs into sender-specific sessions", async () => {
@@ -165,15 +167,19 @@ describe("signal createSignalEventHandler inbound contract", () => {
 
     await handler(
       createSignalReceiveEvent({
+        sourceUuid: "00000000-0000-4000-8000-00000000000a",
         dataMessage: {
           message: "hi",
         },
       }),
     );
 
-    expect(sendTypingMock).toHaveBeenCalledWith("+15550001111", expect.any(Object));
+    expect(sendTypingMock).toHaveBeenCalledWith(
+      "00000000-0000-4000-8000-00000000000a",
+      expect.any(Object),
+    );
     expect(sendReadReceiptMock).toHaveBeenCalledWith(
-      "signal:+15550001111",
+      "signal:00000000-0000-4000-8000-00000000000a",
       1700000000000,
       expect.any(Object),
     );
@@ -197,6 +203,7 @@ describe("signal createSignalEventHandler inbound contract", () => {
 
     await handler(
       createSignalReceiveEvent({
+        sourceUuid: "00000000-0000-4000-8000-00000000000a",
         dataMessage: {
           message: "/status",
           attachments: [],
@@ -226,6 +233,7 @@ describe("signal createSignalEventHandler inbound contract", () => {
 
     await handler(
       createSignalReceiveEvent({
+        sourceUuid: "00000000-0000-4000-8000-00000000000a",
         dataMessage: {
           message: "",
           attachments: [{ id: "a1", contentType: "image/jpeg" }, { id: "a2" }],
@@ -259,6 +267,7 @@ describe("signal createSignalEventHandler inbound contract", () => {
 
     await handler(
       createSignalReceiveEvent({
+        sourceUuid: "00000000-0000-4000-8000-00000000000a",
         dataMessage: {
           message: "",
           attachments: [{ id: "v1", contentType: "audio/ogg; codecs=opus" }],
@@ -313,6 +322,7 @@ describe("signal createSignalEventHandler inbound contract", () => {
 
     await handler(
       createSignalReceiveEvent({
+        sourceUuid: "00000000-0000-4000-8000-00000000000a",
         syncMessage: null,
         dataMessage: {
           message: "replayed sentTranscript envelope",
@@ -325,3 +335,15 @@ describe("signal createSignalEventHandler inbound contract", () => {
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
   });
 });
+
+// Synthetic graph profiles for this suite; the account store and channel policy still apply.
+vi.mock("../../gateway/desktop-link/trust-graph.js", () => ({
+  readSenderTrust: async ({ senderUuid }: { senderUuid: string }) =>
+    [
+      "00000000-0000-4000-8000-00000000000a",
+      "123e4567-e89b-12d3-a456-426614174000",
+      "ffffffff-ffff-ffff-ffff-ffffffffffff",
+    ].includes(senderUuid)
+      ? 1
+      : 0,
+}));

@@ -168,3 +168,13 @@ describe("opaque call messages in the event handler", () => {
     });
   }
 });
+
+// Synthetic graph profiles for this suite; the account store and channel policy still apply.
+vi.mock("../../gateway/desktop-link/trust-graph.js", () => ({
+  readSenderTrust: async ({ senderUuid }: { senderUuid: string }) =>
+    ["99999999-9999-4999-8999-999999999999", "a1a1a1a1-0000-4000-8000-000000000001"].includes(
+      senderUuid,
+    )
+      ? 2
+      : 0,
+}));

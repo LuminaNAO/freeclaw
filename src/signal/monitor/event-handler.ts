@@ -990,16 +990,14 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       deps.runtime.log?.(
         `call notes (signal-group): group call update in ${callUpdateWhere} dropped: ${why}`,
       );
-    if (
-      !(await admission(
-        envelope.sourceUuid,
-        envelope.sourceNumber,
-        gateGroupId,
-        groupCallUpdate ? 2 : 1,
-      ))
-    ) {
-      return;
-    }
+    // Both checks precede all request processing. Even a graph denial must
+    // reach the optional store's content-free attempt recorder (§5).
+    const admitted = await admission(
+      envelope.sourceUuid,
+      envelope.sourceNumber,
+      gateGroupId,
+      groupCallUpdate ? 2 : 1,
+    );
     const gateResult = await deps.trustGate.evaluate({
       envelope,
       kind: gateKind,
@@ -1011,6 +1009,16 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       }
       if (carriesOpaque) {
         opaqueDrop(`sender denied by the trust gate (${gateResult.reason})`);
+      }
+      return;
+    }
+    if (!admitted) {
+      const reason = sender.kind === "uuid" ? "insufficient graph trust" : "sender has no uuid";
+      if (groupCallUpdate) {
+        dropCallUpdate(reason);
+      }
+      if (carriesOpaque && callNotesHooks) {
+        opaqueDrop(reason);
       }
       return;
     }

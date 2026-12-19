@@ -375,3 +375,9 @@ Only their summaries seed the disposable Pi conversation. Readiness follows the
 seed; subsequent runner prompts contain speaker and speech only. Provider replay
 is expected. Abort owns scratch cleanup, not the independent notes recorder.
 Recovery text is evidence for notes, never proof of an authorised action.
+
+Revision 3 ordering clarification: a graph denial does not skip the account store's
+content-free evaluation and denial recording (§5). Neither check permits inbound
+processing by itself. Phone-only envelopes cannot establish a graph identity; the
+legacy phone route is for migration/outbound use, not inbound admission. Missing
+ACI call diagnostics retain their non-identifying drop reason.

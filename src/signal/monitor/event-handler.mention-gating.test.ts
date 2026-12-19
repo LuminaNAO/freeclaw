@@ -42,6 +42,7 @@ type GroupEventOpts = {
 
 function makeGroupEvent(opts: GroupEventOpts) {
   return createSignalReceiveEvent({
+    sourceUuid: "00000000-0000-4000-8000-00000000000a",
     dataMessage: {
       message: opts.message ?? "",
       attachments: opts.attachments ?? [],
@@ -231,7 +232,7 @@ describe("signal mention gating", () => {
     );
 
     expect(capturedCtx).toBeTruthy();
-    const body = String(getCapturedCtx()?.Body ?? "");
+    const body = getCapturedCtx()?.Body ?? "";
     expect(body).toContain("@123e4567 hi @+15550002222");
     expect(body).not.toContain(placeholder);
   });
@@ -255,7 +256,7 @@ describe("signal mention gating", () => {
     );
 
     expect(capturedCtx).toBeTruthy();
-    expect(String(getCapturedCtx()?.Body ?? "")).toContain("@123e4567");
+    expect(getCapturedCtx()?.Body ?? "").toContain("@123e4567");
     expect(getCapturedCtx()?.WasMentioned).toBe(true);
   });
 });
@@ -297,3 +298,9 @@ describe("renderSignalMentions", () => {
     expect(normalized).toBe("@valid ping");
   });
 });
+
+// Synthetic graph profiles for this suite; the account store and channel policy still apply.
+vi.mock("../../gateway/desktop-link/trust-graph.js", () => ({
+  readSenderTrust: async ({ senderUuid }: { senderUuid: string }) =>
+    ["00000000-0000-4000-8000-00000000000a"].includes(senderUuid) ? 1 : 0,
+}));

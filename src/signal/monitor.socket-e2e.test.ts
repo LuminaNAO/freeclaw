@@ -52,7 +52,7 @@ const server = net.createServer((c) => {
         send({ result: 0, id: req.id });
         send({ method: "receive", params: { subscription: 0, result: {
           account: "+15550001111",
-          envelope: { sourceNumber: "+15550002222", sourceName: "Ada", timestamp: 1,
+          envelope: { sourceUuid:"00000000-0000-4000-8000-00000000000a",sourceNumber: "+15550002222", sourceName: "Ada", timestamp: 1,
             dataMessage: { message: "hello over the socket" } } } } });
       } else if (req.method === "send") {
         send({ result: { timestamp: 42 }, id: req.id });
@@ -156,3 +156,9 @@ describe("signal monitor over a real unix socket (fake signal-cli)", () => {
     await waitFor(() => !fs.existsSync(socketPath));
   }, 30_000);
 });
+
+// Synthetic graph profiles for this suite; the account store and channel policy still apply.
+vi.mock("../gateway/desktop-link/trust-graph.js", () => ({
+  readSenderTrust: async ({ senderUuid }: { senderUuid: string }) =>
+    ["00000000-0000-4000-8000-00000000000a"].includes(senderUuid) ? 1 : 0,
+}));

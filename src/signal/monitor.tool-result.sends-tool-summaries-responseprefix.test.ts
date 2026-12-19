@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { peekSystemEvents } from "../infra/system-events.js";
-import { normalizeE164 } from "../utils.js";
 import type { SignalDaemonExitEvent } from "./daemon.js";
 import { resolveSignalInboundRoute } from "./inbound-route.js";
 import {
@@ -107,13 +106,14 @@ function getDirectSignalEventsFor(sender: string) {
     cfg: config as OpenClawConfig,
     accountId: "default",
     isGroup: false,
-    senderPeerId: normalizeE164(sender),
+    senderPeerId: sender,
   });
   return peekSystemEvents(route.sessionKey);
 }
 
 function makeBaseEnvelope(overrides: Record<string, unknown> = {}) {
   return {
+    sourceUuid: "00000000-0000-4000-8000-00000000000a",
     sourceNumber: "+15550001111",
     sourceName: "Ada",
     timestamp: 1,
@@ -293,6 +293,7 @@ describe("monitorSignalProvider tool results", () => {
       payloads: [
         {
           envelope: {
+            sourceUuid: "00000000-0000-4000-8000-00000000000a",
             sourceNumber: "+15550001111",
             sourceName: "Ada",
             timestamp: 1,
@@ -323,6 +324,7 @@ describe("monitorSignalProvider tool results", () => {
     });
     const inbound = {
       envelope: {
+        sourceUuid: "00000000-0000-4000-8000-00000000000a",
         sourceNumber: "+15550001111",
         sourceName: "Ada",
         timestamp: 1,
@@ -371,6 +373,7 @@ describe("monitorSignalProvider tool results", () => {
       payloads: [
         {
           envelope: {
+            sourceUuid: "00000000-0000-4000-8000-00000000000a",
             sourceNumber: "+15550001111",
             sourceName: "Ada",
             timestamp: 1,
@@ -393,6 +396,7 @@ describe("monitorSignalProvider tool results", () => {
       payloads: [
         {
           envelope: {
+            sourceUuid: "00000000-0000-4000-8000-00000000000a",
             sourceNumber: "+15550001111",
             sourceName: "Ada",
             timestamp: 1,
@@ -407,7 +411,9 @@ describe("monitorSignalProvider tool results", () => {
     expect(replyMock).not.toHaveBeenCalled();
     expect(upsertPairingRequestMock).toHaveBeenCalled();
     expect(sendMock).toHaveBeenCalledTimes(1);
-    expect(String(sendMock.mock.calls[0]?.[1] ?? "")).toContain("Your Signal number: +15550001111");
+    expect(String(sendMock.mock.calls[0]?.[1] ?? "")).toContain(
+      "Your Signal sender id: uuid:00000000-0000-4000-8000-00000000000a",
+    );
     expect(String(sendMock.mock.calls[0]?.[1] ?? "")).toContain("Pairing code: PAIRCODE");
   });
 
@@ -451,7 +457,7 @@ describe("monitorSignalProvider tool results", () => {
       },
     });
 
-    const events = getDirectSignalEventsFor("+15550001111");
+    const events = getDirectSignalEventsFor("uuid:00000000-0000-4000-8000-00000000000a");
     expect(events.some((text) => text.includes("Signal reaction added"))).toBe(true);
   });
 
@@ -492,7 +498,7 @@ describe("monitorSignalProvider tool results", () => {
       },
     });
 
-    const events = getDirectSignalEventsFor("+15550001111");
+    const events = getDirectSignalEventsFor("uuid:00000000-0000-4000-8000-00000000000a");
     expect(events.some((text) => text.includes("Signal reaction added"))).toBe(shouldEnqueue);
     expect(sendMock).not.toHaveBeenCalled();
     expect(upsertPairingRequestMock).not.toHaveBeenCalled();
@@ -510,7 +516,7 @@ describe("monitorSignalProvider tool results", () => {
       },
     });
 
-    const events = getDirectSignalEventsFor("+15550001111");
+    const events = getDirectSignalEventsFor("uuid:00000000-0000-4000-8000-00000000000a");
     expect(events.some((text) => text.includes("Signal reaction added"))).toBe(true);
   });
 
@@ -521,6 +527,7 @@ describe("monitorSignalProvider tool results", () => {
       payloads: [
         {
           envelope: {
+            sourceUuid: "00000000-0000-4000-8000-00000000000a",
             sourceNumber: "+15550001111",
             sourceName: "Ada",
             timestamp: 1,
@@ -551,6 +558,7 @@ describe("monitorSignalProvider tool results", () => {
 
     const payload = {
       envelope: {
+        sourceUuid: "00000000-0000-4000-8000-00000000000a",
         sourceNumber: "+15550001111",
         sourceName: "Ada",
         timestamp: 1,
@@ -572,3 +580,13 @@ describe("monitorSignalProvider tool results", () => {
     expect(sendMock).toHaveBeenCalledTimes(1);
   });
 });
+
+// Synthetic graph profiles for this suite; the account store and channel policy still apply.
+vi.mock("../gateway/desktop-link/trust-graph.js", () => ({
+  readSenderTrust: async ({ senderUuid }: { senderUuid: string }) =>
+    ["00000000-0000-4000-8000-00000000000a", "123e4567-e89b-12d3-a456-426614174000"].includes(
+      senderUuid,
+    )
+      ? 3
+      : 0,
+}));

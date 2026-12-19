@@ -58,6 +58,7 @@ describe("signal reply path passes the turn's session to deliverReplies (ARCH §
     );
     await handler(
       createSignalReceiveEvent({
+        sourceUuid: "00000000-0000-4000-8000-00000000000a",
         dataMessage: {
           message: "hi",
           attachments: [],
@@ -73,3 +74,9 @@ describe("signal reply path passes the turn's session to deliverReplies (ARCH §
     expect(String(params.sessionKey)).toMatch(/:signal:group:placeholder-group$/);
   });
 });
+
+// Synthetic graph profiles for this suite; the account store and channel policy still apply.
+vi.mock("../../gateway/desktop-link/trust-graph.js", () => ({
+  readSenderTrust: async ({ senderUuid }: { senderUuid: string }) =>
+    ["00000000-0000-4000-8000-00000000000a"].includes(senderUuid) ? 1 : 0,
+}));

@@ -117,3 +117,9 @@ describe("monitorSignalProvider tool results", () => {
     }
   });
 });
+
+// Synthetic graph profiles for this suite; the account store and channel policy still apply.
+vi.mock("../gateway/desktop-link/trust-graph.js", () => ({
+  readSenderTrust: async ({ senderUuid }: { senderUuid: string }) =>
+    ["123e4567-e89b-12d3-a456-426614174000"].includes(senderUuid) ? 3 : 0,
+}));

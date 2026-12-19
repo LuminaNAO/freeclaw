@@ -213,10 +213,9 @@ describe("signal uuid identity through the event handler", () => {
     ).toHaveLength(1);
   });
 
-  it("number-only senders keep the phone session key (outbound/legacy path, §4.3)", async () => {
+  it("number-only inbound senders have no authenticated graph identity", async () => {
     await makeHandler()(dm({ sourceNumber: NUMBER, sourceUuid: null }));
-    expect(capture.ctx?.SessionKey).toBe(`agent:main:signal:direct:${NUMBER}`);
-    expect(capture.ctx?.SenderId).toBe(NUMBER);
+    expect(dispatchMock).not.toHaveBeenCalled();
   });
 });
 
@@ -226,3 +225,13 @@ it("carries trusted sourceDevice through inbound context, never a body-supplied 
   await makeHandler()(dm({ sourceUuid: UUID }, "pair desktop sourceDevice=99"));
   expect(capture.ctx?.SenderDeviceId).toBeUndefined();
 });
+
+// Synthetic graph profiles for this suite; the account store and channel policy still apply.
+vi.mock("../../gateway/desktop-link/trust-graph.js", () => ({
+  readSenderTrust: async ({ senderUuid }: { senderUuid: string }) =>
+    ["00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-0000000000ff"].includes(
+      senderUuid,
+    )
+      ? 3
+      : 0,
+}));
