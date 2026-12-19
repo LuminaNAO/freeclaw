@@ -22,8 +22,9 @@ export type VoiceQuestion = {
 export type VoiceOps = {
   name: string;
   allowed: (id: string) => Promise<boolean>;
-  transcribe: (pcm: Buffer, signal: AbortSignal) => Promise<string>;
+  transcribe: (pcm: Buffer, signal: AbortSignal, rate?: number) => Promise<string>;
   prepare?: (signal: AbortSignal) => Promise<void>;
+  catchUp?: (signal: AbortSignal, history: readonly string[]) => void;
   human?: (from: number, to: number, speaker: string, text: string) => void;
   played?: (at: number, pcm: Buffer, completeText?: string) => void;
   answer: (question: VoiceQuestion, clause: (text: string) => void) => Promise<void>;
@@ -71,6 +72,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   let generation = 0,
     closed = false,
     pending = 0;
+  const notes = new AbortController();
   const lifetime = new AbortController();
   let commands = Promise.resolve();
   let controller = new AbortController();
@@ -106,6 +108,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     closed = true;
     lifetime.abort();
     ops.disposeSpeech?.();
+    void commands.finally(() => notes.abort());
   }
   const ack = "Interactive mode enabled, building context";
   const prepared = Promise.resolve()
@@ -241,8 +244,16 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       ops.log("voice why=context-start");
       await Promise.all([announcement, ops.prepare?.(signal)]);
       signal.throwIfAborted();
-      ops.log("voice why=context-loaded");
       await commands;
+      signal.throwIfAborted();
+      // Freeze only the historical prefix. Everything after the first live
+      // sequence number is consumed by pump, once, in command order.
+      const boundary = a.queue[0]?.seq ?? transcript.length;
+      if (ops.catchUp) {
+        ops.catchUp(signal, transcript.slice(0, boundary));
+        a.watermark = boundary;
+      }
+      ops.log("voice why=context-loaded");
       signal.throwIfAborted();
       const ready = controller.signal;
       try {
@@ -273,7 +284,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     replySignal: AbortSignal,
     settleUntil: number,
   ) {
-    const signal = lifetime.signal;
+    const signal = notes.signal;
     let stage = "attribution";
     try {
       if (port.settleMs) {
@@ -305,11 +316,14 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         return;
       }
       signal.throwIfAborted();
-      if (text) {
-        ops.human?.(from, to, speaker, text);
-      }
+
       const mode = modeCommand(text, ops.name);
       if (mode === "off") {
+        if (active && !replySignal.aborted) {
+          interrupt();
+        }
+        ops.human?.(from, to, speaker, text);
+        transcript.push(JSON.stringify({ from, to, speaker, text }));
         ops.log("voice why=mode-off");
         off();
         return;
@@ -324,7 +338,14 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
             (` ${r.text} `.includes(` ${normalized} `) || normalized.includes(r.text)),
         )
       ) {
+        if (normalized && text.length <= 2000) {
+          ops.human?.(from, to, speaker, "");
+        }
         ops.log("voice why=transcription-filtered");
+        return;
+      }
+      ops.human?.(from, to, speaker, text);
+      if (closed) {
         return;
       }
       const seq = transcript.push(JSON.stringify({ from, to, speaker, text })) - 1;
@@ -361,6 +382,10 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   return {
     interrupt,
     close,
+    drain: async () => {
+      await commands;
+      await Promise.resolve();
+    },
     turn: (pcm: Buffer, from: number, to: number) => {
       if (closed) {
         return;

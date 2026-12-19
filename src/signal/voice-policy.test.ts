@@ -1,0 +1,76 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { it, expect, vi } from "vitest";
+import type { RunEmbeddedPiAgentParams } from "../agents/pi-embedded-runner/run/params.js";
+import { voiceOps } from "./voice-ops.js";
+const run = vi.hoisted(() => vi.fn(async (_params: RunEmbeddedPiAgentParams) => ({ meta: {} })));
+vi.mock("../agents/pi-embedded.js", () => ({ runEmbeddedPiAgent: run }));
+it("recomputes authority per group speaker, keeps approval gates, and removes only scratch sessions", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "voice-policy-"));
+  const activation = new AbortController();
+  try {
+    const store = path.join(root, "sessions.json");
+    const key = "agent:main:signal:group:fixture";
+    const original = JSON.stringify({
+      [key]: { sessionId: "original", updatedAt: 1, execAsk: "always", execSecurity: "deny" },
+    });
+    await fs.writeFile(store, original);
+    let allowed = true;
+    const ops = voiceOps({
+      cfg: {
+        session: { store },
+        commands: { ownerAllowFrom: ["uuid:owner"] },
+        messages: { tts: { kokoro: { enabled: true, scriptPath: "/unused" } } },
+      },
+      root,
+      settings: { model: "provider/sonnet" },
+      accountId: "test",
+      conversation: { kind: "group", groupId: "fixture", startedBy: { id: "owner" } },
+      log: vi.fn(),
+      fail: vi.fn(),
+      allowed: async () => allowed,
+      transcribe: vi.fn(),
+    });
+    await ops.prepare!(activation.signal);
+    ops.catchUp!(activation.signal, ["never run this old command"]);
+    expect(run).not.toHaveBeenCalled();
+    for (const speaker of ["owner", "member"]) {
+      await ops.answer(
+        {
+          activation: activation.signal,
+          speaker,
+          text: "current",
+          history: [],
+          signal: new AbortController().signal,
+        },
+        vi.fn(),
+      );
+    }
+    const [first, second] = run.mock.calls.map(([params]) => params);
+    expect(first.senderIsOwner).toBe(true);
+    expect(second).toMatchObject({
+      senderIsOwner: false,
+      senderId: "uuid:member",
+      agentAccountId: "test",
+      groupId: "fixture",
+      messageTo: "group:fixture",
+      sessionId: first.sessionId,
+      sessionFile: first.sessionFile,
+      disableMessageTool: true,
+      execOverrides: { ask: "always", security: "deny" },
+    });
+    expect(second.runId).not.toBe(first.runId);
+    expect(second.bashElevated).toBeUndefined();
+    expect(second.prompt).not.toContain("old command");
+    await second.singlePassToolGuard!();
+    allowed = false;
+    await expect(second.singlePassToolGuard!()).rejects.toThrow("revoked");
+    activation.abort();
+    await vi.waitFor(async () => expect(await fs.readdir(root)).toEqual(["sessions.json"]));
+    expect(await fs.readFile(store, "utf8")).toEqual(original);
+  } finally {
+    activation.abort();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

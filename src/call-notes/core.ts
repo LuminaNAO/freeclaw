@@ -18,6 +18,7 @@ import type {
   CallSourceEvent,
   CallSourceSink,
 } from "./types.js";
+import { voiceNotes } from "./voice-notes.js";
 
 /**
  * signal-call-notes §6.1: the call notes core. It knows nothing about Signal: call sources feed
@@ -70,11 +71,12 @@ export type CallNotesCoreDeps = {
    */
   startRecorder: StartCallRecorder;
   startVoice?: (params: {
+    notes: ReturnType<typeof voiceNotes>;
     callId: string;
     conversation: CallConversation;
     outputDevice: string;
     inputDevice?: string;
-  }) => () => void;
+  }) => () => void | Promise<void>;
   transcribe: (params: {
     filePath: string;
     conversation: CallConversation;
@@ -104,7 +106,8 @@ type ActiveCall = {
   callId: string;
   conversation: CallConversation;
   outputDevice?: string;
-  stopVoice?: () => void;
+  stopVoice?: () => void | Promise<void>;
+  notes?: ReturnType<typeof voiceNotes>;
   inputDevice?: string;
   acceptedAt: number;
   connectedAt?: number;
@@ -153,7 +156,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
 
   const hangup = async (call: ActiveCall): Promise<boolean> => {
     try {
-      call.stopVoice?.();
+      void call.stopVoice?.();
       await call.source.hangup(call.callId);
       return true;
     } catch (err) {
@@ -281,7 +284,11 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
         await recorder.stop();
       } else if (deps.startVoice && !stopped) {
         try {
+          call.notes = voiceNotes(call.connectedAt, (id) =>
+            call.conversation.kind === "direct" ? "Caller" : participantName(call, id),
+          );
           call.stopVoice = deps.startVoice({
+            notes: call.notes,
             callId: call.callId,
             conversation: call.conversation,
             outputDevice: call.outputDevice,
@@ -289,7 +296,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
           });
           void recorder.exited.then(() => {
             if (!recorder.isRunning()) {
-              call.stopVoice?.();
+              void call.stopVoice?.();
             }
           });
         } catch {
@@ -331,7 +338,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
           clearTimeout(call.maxTimer);
           call.maxTimer = undefined;
         }
-        call.stopVoice?.();
+        const drain = call.stopVoice?.();
         const endedAt = now();
         deps.log(`${tag(call.source)}: call ${call.callId} ended (${why})`);
         try {
@@ -356,9 +363,21 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
             return;
           }
           const durationMs = endedAt - call.connectedAt;
-          const result = await transcribeCall(call, call.filePath);
+          await drain;
+          const recovered = call.notes?.used
+            ? await call.notes.finish(
+                call.filePath,
+                call.speaking,
+                call.conversation.kind === "direct",
+                (filePath) => deps.transcribe({ filePath, conversation: call.conversation }),
+              )
+            : undefined;
+          const result: Awaited<ReturnType<typeof transcribeCall>> =
+            recovered ?? (await transcribeCall(call, call.filePath));
           const text = result.text?.trim();
-          const outcome = text ? "transcribed" : (result.outcome ?? "failed");
+          const outcome = text
+            ? "transcribed"
+            : (result.outcome ?? (recovered ? "empty" : "failed"));
           if (outcome === "failed") {
             await postFailure(
               call.source,
@@ -404,6 +423,8 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
                   durationMs,
                 });
               } catch (err) {
+                // An ambiguous send failure must not trigger a second delivery.
+                postedFile = Boolean(deps.startVoice);
                 deps.error(
                   `${tag(call.source)}: could not post the transcript file: ${errorText(err)}`,
                 );
@@ -411,13 +432,18 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
             }
             if (!postedFile) {
               try {
-                await deps.post(call.conversation, formatCallTranscriptPost(transcript));
+                await deps.post(
+                  call.conversation,
+                  deps.startVoice
+                    ? formatCallTranscriptDocument(transcript)
+                    : formatCallTranscriptPost(transcript),
+                );
               } catch (err) {
                 deps.error(`${tag(call.source)}: could not post the transcript: ${errorText(err)}`);
               }
             }
           }
-          if (!deps.keepAudio) {
+          if (!deps.keepAudio && !recovered?.partial) {
             removeAudio(call);
           }
           // The line is free again before the agent's turn runs (it may take a while).

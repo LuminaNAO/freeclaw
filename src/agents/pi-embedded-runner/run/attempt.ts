@@ -1592,13 +1592,14 @@ export async function runEmbeddedAttempt(
     // Set by the tool-result context guard when it is over the prune trigger
     // with nothing left to prune — run.ts escalates to compaction once per run.
     let pruneExhausted = false;
-    const toolsRaw = params.disableTools
+    const baseTools = params.disableTools
       ? []
       : createOpenClawCodingTools({
           agentId: sessionAgentId,
           exec: {
             ...params.execOverrides,
             elevated: params.bashElevated,
+            approvalGuard: params.singlePassToolGuard,
           },
           sandbox,
           messageProvider: params.messageChannel ?? params.messageProvider,
@@ -1664,15 +1665,24 @@ export async function runEmbeddedAttempt(
           },
         });
     const guard = params.singlePassToolGuard;
-    if (guard) {
-      for (const tool of toolsRaw) {
-        const execute = tool.execute.bind(tool);
-        tool.execute = async (...args) => {
-          await guard();
-          return execute(...args);
-        };
-      }
-    }
+    // Never mutate plugin-owned tool objects. Claim before dispatch, including
+    // failed/ambiguous executions: a repeated provider event cannot run twice.
+    const claimed = new Set<string>();
+    const toolsRaw = guard
+      ? baseTools.map((tool) => {
+          const execute: typeof tool.execute = async (...args) => {
+            await guard();
+            const fingerprint = JSON.stringify([tool.name, args[1]]);
+            if (claimed.has(args[0]) || claimed.has(fingerprint)) {
+              throw new Error("duplicate tool request");
+            }
+            claimed.add(args[0]);
+            claimed.add(fingerprint);
+            return tool.execute(...args);
+          };
+          return { ...tool, execute };
+        })
+      : baseTools;
     const toolsEnabled = supportsModelTools(params.model);
     const tools = sanitizeToolsForGoogle({
       tools: toolsEnabled ? toolsRaw : [],
@@ -2310,8 +2320,25 @@ export async function runEmbeddedAttempt(
       }
 
       try {
+        // A shared call may change speakers between turns. Do not expose raw
+        // private tool results, tool calls or reasoning to a later principal.
+        const messages = guard
+          ? activeSession.messages.flatMap<AgentMessage>((message) => {
+              if (message.role === "user") {
+                return [message];
+              }
+              if (message.role !== "assistant" || message.stopReason !== "stop") {
+                return [];
+              }
+              const content = message.content.filter((block) => block.type === "text");
+              return content.length ? [{ ...message, content }] : [];
+            })
+          : activeSession.messages;
+        if (guard) {
+          activeSession.agent.replaceMessages(messages);
+        }
         const prior = await sanitizeSessionHistory({
-          messages: activeSession.messages,
+          messages,
           modelApi: params.model.api,
           modelId: params.modelId,
           provider: params.provider,

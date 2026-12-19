@@ -335,18 +335,18 @@ export function startSignalCallNotes(params: {
     startVoice:
       !configured || !settings
         ? undefined
-        : ({ callId, conversation, outputDevice, inputDevice }) => {
+        : ({ callId, conversation, outputDevice, inputDevice, notes }) => {
             let stopped = false;
-            let close: (() => void) | undefined;
+            let close: (() => Promise<void>) | undefined;
             const stop = () => {
               stopped = true;
-              close?.();
+              return close?.();
             };
             const fail = (reason: string) => {
               if (!stopped) {
                 error(`call voice unavailable: ${reason}; continuing notes`);
               }
-              stop();
+              void stop();
             };
             void import("./voice-ops.js")
               .then(({ voiceOps }) => {
@@ -394,7 +394,14 @@ export function startSignalCallNotes(params: {
                   worker: settings.worker!,
                   outputDevice,
                   port,
-                  ops,
+                  ops: {
+                    ...ops,
+                    human: notes.human,
+                    played: (at, pcm, text) =>
+                      notes.played(at, pcm, text, (audio) =>
+                        ops.transcribe(audio, new AbortController().signal, 48000),
+                      ),
+                  },
                 });
               })
               .catch(() => fail("check voice configuration and private devices"));

@@ -400,6 +400,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       replyOptions: {
         ...replyOptions,
         onAgentRunStart: (runId) => {
+          recordUser();
           desktopRunId = runId;
         },
         ...(entry.callTranscript

@@ -1,6 +1,14 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { it, expect, vi } from "vitest";
 import { createVoiceSession, modeCommand, type VoiceOps } from "./voice.js";
+function deferred<T>() {
+  let resolve!: (value: T) => void, reject!: (err: Error) => void;
+  const promise = new Promise<T>((ok, fail) => {
+    resolve = ok;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
 function fixture(settleMs = 0, warmup?: Promise<Buffer>) {
   const frame = vi.fn(),
     stop = vi.fn(),
@@ -70,7 +78,7 @@ it("standalone commands only", () => {
 });
 it("queues live turns exactly once while loading and keeps activation local", async () => {
   const t = fixture(),
-    load = Promise.withResolvers<void>();
+    load = deferred<void>();
   t.prepare.mockReturnValueOnce(load.promise);
   t.speaker.mockReturnValueOnce(undefined).mockReturnValueOnce("denied");
   await t.say("interactive mode on");
@@ -147,7 +155,7 @@ it("preserves covered OFF across a later speech start during group settle", asyn
 
 it("drops late context after off", async () => {
   const t = fixture(),
-    load = Promise.withResolvers<void>();
+    load = deferred<void>();
   t.prepare.mockReturnValueOnce(load.promise);
   await t.say("interactive mode on");
   await t.say("live");
@@ -159,7 +167,7 @@ it("drops late context after off", async () => {
   t.session.close();
 });
 it("honors off during warmup and aborts outstanding preparation on hangup", async () => {
-  const warm = Promise.withResolvers<Buffer>();
+  const warm = deferred<Buffer>();
   const t = fixture(0, warm.promise);
   await t.say("interactive mode on");
   await t.say("interactive mode off");
@@ -167,7 +175,7 @@ it("honors off during warmup and aborts outstanding preparation on hangup", asyn
   await t.say("what is two plus three?");
   expect(t.frame).not.toHaveBeenCalled();
   t.session.close();
-  const pending = Promise.withResolvers<Buffer>();
+  const pending = deferred<Buffer>();
   const other = fixture(0, pending.promise);
   await other.say("interactive mode on");
   other.session.close();

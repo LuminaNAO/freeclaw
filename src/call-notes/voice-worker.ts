@@ -31,17 +31,18 @@ export function startVoiceWorker(params: {
   const startup = setTimeout(() => fail("Pipecat startup timeout"), 30000);
   function close() {
     if (stopped) {
-      return;
+      return session.drain();
     }
     stopped = true;
     clearTimeout(startup);
     session.close();
     capture?.kill("SIGKILL");
     worker.kill("SIGKILL");
+    return session.drain();
   }
   function fail(reason: string) {
     if (!stopped) {
-      close();
+      void close();
       params.ops.fail(reason);
     }
   }

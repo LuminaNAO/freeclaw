@@ -23,6 +23,8 @@ it.each(["direct", "group"] as const)(
     const log = vi.fn(),
       fail = vi.fn();
     const hits: string[] = [];
+    let revoked = false;
+    await fs.writeFile(`${ws.workspaceDir}/sample.txt`, "fixture-content");
     const server = http.createServer((req, res) => {
       let body = "";
       req.on("data", (b) => {
@@ -31,10 +33,32 @@ it.each(["direct", "group"] as const)(
       req.on("end", () => {
         hits.push(body);
         res.writeHead(200, { "content-type": "text/event-stream" });
-        for (const [delta, finish_reason] of [
-          [{ role: "assistant", content: "Five." }, null],
-          [{}, "stop"],
-        ]) {
+        const tool = hits.length === 2 || hits.length === 4;
+        if (hits.length === 4) {
+          revoked = true;
+        }
+        for (const [delta, finish_reason] of tool
+          ? [
+              [
+                {
+                  role: "assistant",
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: `call_${hits.length}`,
+                      type: "function",
+                      function: { name: "read", arguments: JSON.stringify({ path: "sample.txt" }) },
+                    },
+                  ],
+                },
+                null,
+              ],
+              [{}, "tool_calls"],
+            ]
+          : [
+              [{ role: "assistant", content: "Five." }, null],
+              [{}, "stop"],
+            ]) {
           res.write(
             `data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
           );
@@ -55,7 +79,8 @@ it.each(["direct", "group"] as const)(
             : { kind: "group", groupId: "Z3JvdXA=" },
         log,
         fail,
-        allowed: async () => true,
+        allowed: async () => !revoked,
+        visible: () => ["visible-context"],
         transcribe: async (file) => {
           const wav = await fs.readFile(file);
           expect(wav.readUInt32LE(40)).toBe(16002);
@@ -69,6 +94,7 @@ it.each(["direct", "group"] as const)(
           return { text: "question" };
         },
         cfg: {
+          tools: { allow: ["read", "message"], deny: ["write"] },
           agents: {
             list: [{ id: "main", agentDir: ws.agentDir, workspace: ws.workspaceDir }],
             defaults: { model: { primary: "upstream/sonnet" } },
@@ -127,6 +153,22 @@ it.each(["direct", "group"] as const)(
           "Agent ready",
           "Five.",
         ]);
+        expect(hits[0]).toContain("visible-context");
+        const names = JSON.parse(hits[0]).tools.map(
+          (tool: { function: { name: string } }) => tool.function.name,
+        );
+        expect(names).toContain("read");
+        expect(names).not.toContain("message");
+        expect(names).not.toContain("write");
+        log.mockClear();
+        say("read sample");
+        await vi.waitFor(() => expect(hits.length).toBe(3), { timeout: 5000 });
+        expect(hits[2]).toContain("fixture-content");
+        expect(hits[2]).toContain(question);
+        await vi.waitFor(() => expect(log).toHaveBeenCalledWith("voice why=playback-complete"));
+        say("read after revocation");
+        await vi.waitFor(() => expect(hits.length).toBe(5), { timeout: 5000 });
+        expect(hits[4]).toContain("revoked");
         expect(send).not.toHaveBeenCalled();
         expect(fail).not.toHaveBeenCalled();
       } finally {

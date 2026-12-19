@@ -417,33 +417,51 @@ uv pip install --python .venv/bin/python -r scripts/requirements-call-voice.txt
 CALL_VOICE_PYTHON="$PWD/.venv/bin/python" pnpm exec vitest run src/signal/voice-direct.test.ts
 ```
 
-Add this under `channels.signal.callNotes`, replacing paths and the small model reference:
+Add this under `channels.signal.callNotes`, replacing paths and the Sonnet reference:
 
 ```json5
 interactive: {
   enabled: true,
   python: "/absolute/checkout/.venv/bin/python",
   worker: "/absolute/checkout/scripts/call-voice.py",
-  classifierModel: "provider/small-model",
-  name: "Sam", // optional; defaults to routed identity name or agent ID
+  model: "provider/claude-sonnet-4-6",
+  name: "TestClaw", // optional; defaults to routed identity name or agent ID
 }
 ```
 
-The local Pipecat worker listens only to the remote monitor. STT runs even before activation;
-configured transcription, classifier and agent providers may receive audio or text. Use local
-providers if required. Group audio is mixed: uncertain speakers, gaps and overlap are discarded for
-interaction, including mode commands. Keep turns under 20 seconds. The final recording is transcribed
-as usual, but interactive calls post the file without replaying speech into the chat agent.
+Migration: remove `classifierModel` (accepted but ignored). Use an available Sonnet model
+or omit `model` if the routed primary already names Sonnet. A missing or incompatible setup
+leaves silent notes. Keep `call-voice-tts.py` beside the worker for warm offline Kokoro.
+Pipecat reads only the remote monitor. STT runs even before activation. Configured providers
+may receive audio or text. Once active **all authorised speech**, not just named questions,
+goes to the agent. Keep turns under 20 seconds. Unknown or overlapping group speakers cannot
+activate or use tools. Off stops the agent, not recording. Disable `interactive.enabled` to
+restore ordinary notes and their usual session handoff.
 
-**Operator live check** (consenting test accounts, after kit verification): call directly, then repeat
-in a group. Verify silence on join. Say “interactive mode on” or “hey Sam interactive mode” alone;
-expect one spoken acknowledgement. Ask Sam a question and a follow-up. Check side talk and echo get
-no reply. Speak over a long answer: playback should stop immediately without cancelling other tasks.
-Say “interactive mode off” or “hey Sam stop interactive”; expect silence. In the group also try a
-denied member and simultaneous speakers; neither should switch modes. Check `why=attribution-ambiguous`
-versus `why=attribution-single-speaker`. Hang up, verify one transcript covering both modes, no duplicate
-chat answers or remaining worker, then redial to confirm reset. Disable `interactive.enabled` to return
-to ordinary notes.
+Chat context is a bounded in-memory view of inbound turns and successful reply text observed
+by the armed account monitor in the current session (64 entries / 32k characters). No raw
+session logs, hidden tools, other chats or pre-monitor backfill. Session reset clears eligibility.
+Call history is untrusted context, not a sequence of prompts. Tool checks use the current
+speaker; no message tool, elevated execution or automatic retry. Restrictive session exec
+overrides can cause a denial rather than inherited access. Voice is not an approval channel.
+
+**TestClaw operator check** (consenting test accounts only, after kit verification):
+
+1. Seed different harmless markers in two chats and accounts. Call directly, then repeat in a
+   group. Check initial silence. Say a call marker, then “interactive mode on” or “hey TestClaw
+   interactive mode” alone. Expect “Interactive mode enabled, building context” then “Agent ready”.
+   Ask during loading and repeat on. Verify one answer per question, both local markers and no
+   foreign marker. Historical requests must not execute.
+2. Alternate authorised speakers. Try an allowed fixture read, a denied action and an approval-
+   gated harmless action. Deny, then separately allow once through normal approvals. Revoke
+   while pending; check no execution or retry. Try overlap, denied members and device changes.
+3. Interrupt a long answer, turn off during loading, reactivate, then hang up mid-sentence.
+   Compare received audio to one chronological transcript in the originating chat: both
+   announcements, interrupted prefix only, final words and no duplicate replies. Timing measures
+   frames emitted to the private transport, not remote receipt. Check timestamped `why=` stages,
+   no late speech, scratch sessions or surviving workers. Redial without activation and verify
+   notes only. Check a long direct call and worker failure; gaps should be marked, audio retained
+   for incomplete recovery. Do not deploy until live alignment and policy checks pass.
 
 ## The Signal call kit (install)
 

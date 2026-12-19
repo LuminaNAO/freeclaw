@@ -46,6 +46,7 @@ export type ExecuteNodeHostCommandParams = {
   defaultTimeoutSec: number;
   approvalRunningNoticeMs: number;
   warnings: string[];
+  approvalGuard?: () => Promise<void>;
   notifySessionKey?: string;
   trustedSafeBinDirs?: ReadonlySet<string>;
 };
@@ -240,6 +241,7 @@ export async function executeNodeHostCommand(
       register: registerNodeApproval,
     });
     const followupTarget = execHostShared.buildExecApprovalFollowupTarget({
+      suppressFollowup: Boolean(params.approvalGuard),
       approvalId,
       sessionKey: params.notifySessionKey,
       turnSourceChannel: params.turnSourceChannel,
@@ -260,6 +262,14 @@ export async function executeNodeHostCommand(
       });
       if (decision === undefined) {
         return;
+      }
+      // The caller can lose access or hang up while the approval is pending.
+      if (params.approvalGuard) {
+        try {
+          await params.approvalGuard();
+        } catch {
+          return;
+        }
       }
 
       const {
