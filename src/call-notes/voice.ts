@@ -5,6 +5,11 @@ export type VoicePort = {
   stop: (generation: number) => void;
   drain?: () => void;
   speaker: (from: number, to: number) => string | undefined;
+  attribute?: (
+    from: number,
+    to: number,
+    pcm: Buffer,
+  ) => { reason: string; speaker?: string; pcm?: Buffer };
   settleMs: number;
 };
 export type VoiceQuestion = {
@@ -77,6 +82,28 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       recent.length = 0;
     }
   };
+  // Call-scoped, not generation-scoped: speech cancels a waiting playback,
+  // never starts a second Kokoro job. Defer even synchronous startup errors.
+  const acknowledgement = "I am listening.";
+  const prepared = Promise.resolve()
+    .then(async () => {
+      lifetime.signal.throwIfAborted();
+      ops.log("voice why=ack-preparing");
+      const audio = await ops.synthesize(acknowledgement, lifetime.signal);
+      lifetime.signal.throwIfAborted();
+      if (!audio.length || audio.length > 5760000 || audio.length % 2) {
+        throw new Error("invalid acknowledgement");
+      }
+      ops.log("voice why=ack-ready");
+      return audio;
+    })
+    .catch(() => {
+      if (!closed) {
+        close();
+        ops.fail("ack preparation");
+      }
+      return undefined;
+    });
   async function handle(
     pcm: Buffer,
     from: number,
@@ -92,7 +119,11 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         await delay(Math.max(0, settleUntil - Date.now()), undefined, { signal });
       }
       signal.throwIfAborted();
-      const speaker = port.speaker(from, to);
+      const attribution = port.attribute?.(from, to, pcm);
+      const speaker = attribution ? attribution.speaker : port.speaker(from, to);
+      if (attribution) {
+        ops.log(`voice why=coverage-${attribution.reason}`);
+      }
       ops.log(`voice why=attribution-${speaker ? "single-speaker" : "ambiguous"}`);
       if (!speaker) {
         return;
@@ -103,7 +134,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       }
       signal.throwIfAborted();
       stage = "transcription";
-      const text = (await ops.transcribe(pcm, signal)).trim();
+      const text = (await ops.transcribe(attribution?.pcm ?? pcm, signal)).trim();
       signal.throwIfAborted();
       if (!(await ops.allowed(speaker))) {
         ops.log("voice why=policy-denied");
@@ -160,7 +191,15 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     let stage = "classification";
     try {
       const question = { text, speaker, signal, history: history.slice() };
-      if (!activate) {
+      let ack: Buffer | undefined;
+      if (activate) {
+        stage = "playback";
+        ack = await prepared;
+        signal.throwIfAborted();
+        if (!ack) {
+          return;
+        }
+      } else {
         const addressed = await ops.addressed(question);
         signal.throwIfAborted();
         if (!addressed) {
@@ -185,8 +224,10 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         output = output
           .then(async () => {
             signal.throwIfAborted();
-            ops.log("voice why=synthesis-start");
-            const audio = await ops.synthesize(part, signal);
+            if (!ack) {
+              ops.log("voice why=synthesis-start");
+            }
+            const audio = ack ?? (await ops.synthesize(part, signal));
             signal.throwIfAborted();
             if (!audio.length || audio.length > 5760000) {
               throw new Error("invalid speech");
@@ -216,7 +257,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       };
       stage = "response";
       if (activate) {
-        clause("I am listening.");
+        clause(acknowledgement);
       } else {
         ops.log("voice why=agent-start");
         await ops.answer(question, clause);

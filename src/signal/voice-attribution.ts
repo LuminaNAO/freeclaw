@@ -71,15 +71,51 @@ export function mixedTrack(members: Set<string>, self: string) {
       invalidate(at);
     }
   }
-  function speaker(from: number, to: number) {
-    if (uncertain || from <= unsafeThrough || from >= to) {
-      return undefined;
+  function attribute(
+    from: number,
+    to: number,
+    pcm?: Buffer,
+  ): { reason: string; speaker?: string; pcm?: Buffer } {
+    if (uncertain) {
+      return { reason: "unknown-roster-or-device" };
+    }
+    if (from <= unsafeThrough || !(from < to)) {
+      return { reason: "unsafe-window" };
     }
     const hits = spans.filter((s) => s.start <= to && s.tail >= from);
     const s = hits[0];
-    return hits.length === 1 && s && s.id !== self && s.start <= from && s.end >= to
-      ? s.id
-      : undefined;
+    if (!s) {
+      return { reason: "no-edge" };
+    }
+    if (hits.length !== 1) {
+      return { reason: "multiple-spans" };
+    }
+    if (s.id === self) {
+      return { reason: "self" };
+    }
+    if (s.start <= from && s.end >= to) {
+      return { reason: "full", speaker: s.id };
+    }
+    // Only after checking the ORIGINAL interval for unknowns and overlap.
+    // Remove exactly digital silence outside the edge, never low-energy speech.
+    // Round outward to whole s16 samples (16 samples/ms), retaining clock slack.
+    const head = Math.ceil(Math.max(0, s.start - from) * 16) * 2;
+    const tail = Math.ceil(Math.max(0, to - s.end) * 16) * 2;
+    if (!pcm || pcm.length % 2 || head + tail >= pcm.length || to - from < pcm.length / 32) {
+      return { reason: "insufficient-coverage" };
+    }
+    const end = pcm.length - tail;
+    if (pcm.subarray(0, head).some(Boolean)) {
+      return { reason: "uncovered-start-nonzero" };
+    }
+    if (pcm.subarray(end).some(Boolean)) {
+      return { reason: "uncovered-end-nonzero" };
+    }
+    const covered = pcm.subarray(head, end);
+    if (!covered.some(Boolean)) {
+      return { reason: "silence" };
+    }
+    return { reason: "zero-padding-trimmed", speaker: s.id, pcm: covered };
   }
-  return { observe, speaker };
+  return { observe, attribute, speaker: (from: number, to: number) => attribute(from, to).speaker };
 }

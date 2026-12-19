@@ -25,6 +25,12 @@ export function groupVoice(params: {
   const port: VoicePort = {
     settleMs: EDGE_SETTLE_MS,
     speaker: (from, to) => (ready && !failed && !pending ? track.speaker(from, to) : undefined),
+    attribute: (from, to, pcm) => {
+      if (failed || !ready) {
+        return { reason: failed ? "transport-failed" : "not-ready" };
+      }
+      return pending ? { reason: "signalling-pending" } : track.attribute(from, to, pcm);
+    },
     frame: (generation, pcm) => {
       if (
         !ready ||

@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { it, expect, vi } from "vitest";
 import { createVoiceSession, modeCommand, type VoiceOps, type VoiceQuestion } from "./voice.js";
-function fixture(settleMs = 0) {
+function fixture(settleMs = 0, warmup?: Promise<Buffer>) {
   const frame = vi.fn(),
     stop = vi.fn(),
     log = vi.fn(),
@@ -10,7 +10,10 @@ function fixture(settleMs = 0) {
   const transcribe = vi.fn(async (pcm: Buffer) => pcm.toString());
   const addressed = vi.fn(async (q: VoiceQuestion) => q.text !== "side talk");
   const answer = vi.fn<VoiceOps["answer"]>(async (_, say) => say("Answer."));
-  const synthesize = vi.fn(async () => Buffer.alloc(1920, 1));
+  const synthesize = vi.fn<VoiceOps["synthesize"]>(async () => Buffer.alloc(1920, 1));
+  if (warmup) {
+    synthesize.mockReturnValueOnce(warmup);
+  }
   const session = createVoiceSession(
     { speaker, frame, stop, settleMs },
     {
@@ -158,4 +161,44 @@ it("discards a classifier YES that arrives after barge-in and off", async () => 
   expect(t.frame).toHaveBeenCalledTimes(1);
   expect(t.fail).not.toHaveBeenCalled();
   t.session.close();
+});
+
+it("shares startup synthesis, cancels stale acknowledgement but keeps direct mode active", async () => {
+  const warm = Promise.withResolvers<Buffer>();
+  const t = fixture(0, warm.promise);
+  await vi.waitFor(() => expect(t.synthesize).toHaveBeenCalledTimes(1));
+  expect(t.frame).not.toHaveBeenCalled();
+  await t.say("interactive mode on");
+  expect(t.frame).not.toHaveBeenCalled();
+  await t.say("What is two plus three?");
+  expect(t.answer).toHaveBeenCalledTimes(1);
+  warm.resolve(Buffer.alloc(1920, 2));
+  await vi.waitFor(() => expect(t.log).toHaveBeenCalledWith("voice why=playback-cancelled"));
+  expect(t.frame).toHaveBeenCalledTimes(1);
+  await t.say("interactive mode off");
+  await t.say("interactive mode on");
+  expect(t.frame).toHaveBeenLastCalledWith(4, Buffer.alloc(1920, 2));
+  expect(t.synthesize).toHaveBeenCalledTimes(2);
+  t.session.close();
+});
+
+it("honors off during warmup and aborts outstanding preparation on hangup", async () => {
+  const warm = Promise.withResolvers<Buffer>();
+  const t = fixture(0, warm.promise);
+  await t.say("interactive mode on");
+  await t.say("interactive mode off");
+  warm.resolve(Buffer.alloc(1920));
+  await t.say("what is two plus three?");
+  expect(t.frame).not.toHaveBeenCalled();
+  expect(t.addressed).not.toHaveBeenCalled();
+  t.session.close();
+  const pending = Promise.withResolvers<Buffer>();
+  const other = fixture(0, pending.promise);
+  await other.say("interactive mode on");
+  other.session.close();
+  expect(other.synthesize.mock.calls[0][1].aborted).toBe(true);
+  pending.reject(new Error("aborted"));
+  await delay(0);
+  expect(other.frame).not.toHaveBeenCalled();
+  expect(other.fail).not.toHaveBeenCalled();
 });

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { startVoiceWorker } from "../call-notes/voice-worker.js";
 import { directVoice } from "./voice-direct.js";
@@ -48,6 +49,8 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON)(
         Buffer.alloc(16000),
         raw("interactive mode on", 16000),
         Buffer.alloc(40000),
+        raw("What is two plus three?", 16000),
+        Buffer.alloc(40000),
         raw("interactive mode off", 16000),
         Buffer.alloc(32000),
       ]);
@@ -66,6 +69,14 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON)(
         "I am listening. This is a long reply that should be interrupted by another speaker before it ends.",
         48000,
       );
+      const log = vi.fn();
+      const answer = vi.fn(async (_q: unknown, say: (value: string) => void) => say("Five."));
+      const synthesize = vi.fn(async (text: string) => {
+        if (text === "I am listening.") {
+          await delay(7000);
+        }
+        return speech;
+      });
       close = startVoiceWorker({
         python: process.env.CALL_VOICE_PYTHON!,
         worker: path.resolve("scripts/call-voice.py"),
@@ -75,21 +86,34 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON)(
         ops: {
           name: "Sam",
           fail,
-          log: vi.fn(),
+          log,
           allowed: async () => true,
           transcribe: async (b) => {
             expect(b.length).toBeGreaterThan(8000);
-            return ++count === 1 ? "interactive mode on" : "interactive mode off";
+            return ["interactive mode on", "What is two plus three?", "interactive mode off"][
+              count++
+            ];
           },
-          addressed: async () => false,
-          answer: vi.fn(),
-          synthesize: async () => speech,
+          addressed: async ({ text }) => text === "What is two plus three?",
+          answer,
+          synthesize,
         },
       });
-      await vi.waitFor(() => expect(count, JSON.stringify(fail.mock.calls)).toBe(2), {
+      await vi.waitFor(() => expect(count, JSON.stringify(fail.mock.calls)).toBe(3), {
         timeout: 20000,
       });
+      await vi.waitFor(() => expect(log).toHaveBeenCalledWith("voice why=ack-ready"), {
+        timeout: 8000,
+      });
+      expect(log).toHaveBeenCalledWith("voice why=mode-off");
+      expect(synthesize.mock.calls.map(([text]) => text)).toEqual(["I am listening.", "Five."]);
+      expect(answer).toHaveBeenCalledTimes(1);
       expect(stop).toHaveBeenCalledWith(1);
+      expect(stop).toHaveBeenCalledWith(2);
+      expect(frame.mock.calls.every(([generation]) => generation === 1 || generation === 2)).toBe(
+        true,
+      );
+      expect(frame.mock.calls.some(([generation]) => generation === 2)).toBe(true);
       expect(frame.mock.calls.length).toBeGreaterThan(0);
       expect(frame.mock.calls.length * 1920).toBeLessThan(speech.length);
       expect(fail).not.toHaveBeenCalled();

@@ -44,3 +44,22 @@ it("rejects self, unmapped devices, unknown ACI and conflicting demux", () => {
   u.observe({ type: "participants", participants: [null] }, 350);
   expect(u.speaker(200, 800)).toBeUndefined();
 });
+
+it("never trims through overlap, unknown devices or a nonzero sample", () => {
+  const t = fixture();
+  const pcm = Buffer.alloc(3200);
+  pcm[900] = 1;
+  t.edge("a", "stop", 300, 140);
+  expect(t.attribute(80, 180, pcm).pcm).toEqual(pcm.subarray(640, 2560));
+  pcm[639] = 1;
+  expect(t.attribute(80, 180, pcm)).toEqual({ reason: "uncovered-start-nonzero" });
+  pcm[639] = 0;
+  pcm[2560] = 1;
+  expect(t.attribute(80, 180, pcm)).toEqual({ reason: "uncovered-end-nonzero" });
+  pcm[2560] = 0;
+  t.edge("b", "start", 310, 225);
+  t.edge("b", "stop", 320, 230);
+  expect(t.attribute(80, 180, pcm)).toEqual({ reason: "multiple-spans" });
+  t.edge("unknown", "start", 330);
+  expect(t.attribute(80, 180, pcm)).toEqual({ reason: "unknown-roster-or-device" });
+});
