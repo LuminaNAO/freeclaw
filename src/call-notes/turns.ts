@@ -28,6 +28,7 @@ export type CallTurnsResult = CallNotesTranscription & {
 export async function transcribeCallTurns(params: {
   filePath: string;
   speaking: SpeakingMark[];
+  direct?: boolean;
   transcribe: (filePath: string) => Promise<CallNotesTranscription>;
   speakerName: (id: string) => string;
   log: (message: string) => void;
@@ -44,6 +45,56 @@ export async function transcribeCallTurns(params: {
     params.log(`speaker turns unavailable (${why}); one block`);
     return { ...(await run(filePath)), attribution: { unavailable: why } };
   };
+  if (params.direct && !params.speaking.length) {
+    let wav: ReturnType<typeof readWavInfo>;
+    try {
+      wav = readWavInfo(filePath);
+    } catch {
+      return run(filePath);
+    }
+    const duration = Math.ceil(wavDurationMs(wav));
+    if (duration <= 25000) {
+      return run(filePath);
+    }
+    // Keep complete, contiguous ranges below the recogniser's 30 second window.
+    const count = Math.ceil(duration / 24000);
+    const ranges = snapSpansToPauses(
+      Array.from({ length: count }, (_, i) => ({
+        id: "peer",
+        startMs: Math.floor((duration * i) / count),
+        endMs: Math.floor((duration * (i + 1)) / count),
+      })),
+      (a, b) => readWavRms(filePath, wav, a, b, 20),
+    );
+    const texts: string[] = [];
+    const scratch = fs.mkdtempSync(path.join(path.dirname(filePath), ".direct-turns-"));
+    try {
+      for (const span of ranges) {
+        const segment = path.join(scratch, "part.wav");
+        writeWavSegment(filePath, wav, segment, span.startMs, span.endMs);
+        const result = await run(segment);
+        fs.rmSync(segment, { force: true });
+        if (result.outcome === "failed" || (!result.text?.trim() && result.outcome !== "empty")) {
+          return {
+            text: undefined,
+            outcome: "failed",
+            reason: result.reason ?? "direct segment failed",
+          };
+        }
+        if (result.text?.trim()) {
+          texts.push(result.text.trim());
+        }
+      }
+      params.log(
+        `direct recording ${duration}ms: ${ranges.length} segments, ${texts.length} with text`,
+      );
+      return texts.length
+        ? { text: texts.join("\n"), outcome: "transcribed" }
+        : { text: undefined, outcome: "empty" };
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  }
   if (params.speaking.length === 0) {
     return await oneBlock("the call reported no speaking events");
   }

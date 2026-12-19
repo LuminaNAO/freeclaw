@@ -205,3 +205,22 @@ it("honors off during warmup and aborts outstanding preparation on hangup", asyn
   expect(other.frame).not.toHaveBeenCalled();
   expect(other.fail).not.toHaveBeenCalled();
 });
+
+it("recovers on the next utterance after STT, classifier or agent failure without replay", async () => {
+  const t = fixture();
+  await t.say("interactive mode on");
+  t.transcribe.mockRejectedValueOnce(new Error("stt"));
+  await t.say("missed");
+  t.addressed.mockRejectedValueOnce(new Error("timeout"));
+  await t.say("ignored");
+  t.answer.mockRejectedValueOnce(new Error("agent"));
+  await t.say("failed");
+  await t.say("second question");
+  expect(t.answer).toHaveBeenCalledTimes(2);
+  expect(t.frame).toHaveBeenCalledTimes(2);
+  expect(t.fail).not.toHaveBeenCalled();
+  await t.say("interactive mode off");
+  await t.say("question");
+  expect(t.answer).toHaveBeenCalledTimes(2);
+  t.session.close();
+});

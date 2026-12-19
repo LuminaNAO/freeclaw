@@ -130,14 +130,21 @@ it.each(["direct", "group"] as const)(
         await vi.waitFor(() => expect(log).toHaveBeenCalledWith("voice why=playback-complete"), {
           timeout: 30000,
         });
+        if (kind === "direct") {
+          expect(hits).toHaveLength(1);
+          expect(JSON.parse(hits[0]).model).toBe("large");
+          expect(hits[0]).toContain(question);
+          expect(synthesize.mock.calls.map(([text]) => text)).toEqual(["I am listening.", "Five."]);
+          expect(send).not.toHaveBeenCalled();
+          expect(fail).not.toHaveBeenCalled();
+          return;
+        }
         expect(hits).toHaveLength(2);
         const request = JSON.parse(hits[0]);
         expect(request.max_tokens ?? request.max_completion_tokens).toBe(256);
         expect(hits[0]).toContain("TestClaw");
         expect(hits[1]).toContain("speaker-2");
         expect(hits[1]).toContain(question);
-        expect(hits[0].includes("sole peer activated you")).toBe(kind === "direct");
-        expect(hits[0].includes("needs no repeated name")).toBe(kind === "direct");
         expect(hits[0]).toContain("quoted words");
         expect(hits[0].includes("same caller just switched")).toBe(kind === "group");
         expect(JSON.parse(hits[1]).tools ?? []).toEqual([]);

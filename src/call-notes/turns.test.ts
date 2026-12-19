@@ -93,3 +93,35 @@ describe("speaker turns and pauses", () => {
     expect(result.turns?.[1]?.startMs).toBe(3_000);
   });
 });
+
+it("keeps later questions after activation and never delivers partial notes on failure", async () => {
+  const filePath = writeWav(95, () => false);
+  const sizes: number[] = [];
+  const opts = {
+    filePath,
+    direct: true,
+    speaking: [],
+    speakerName: () => "peer",
+    log: () => {},
+    transcribe: async (file: string) => {
+      sizes.push(readWavInfo(file).dataBytes);
+      return { text: `part ${sizes.length}` };
+    },
+  };
+  const result = await transcribeCallTurns(opts);
+  expect(result.text).toBe("part 1\npart 2\npart 3\npart 4");
+  expect(sizes.reduce((a, b) => a + b, 0)).toBe(readWavInfo(filePath).dataBytes);
+  let n = 0;
+  const failed = await transcribeCallTurns({
+    ...opts,
+    transcribe: async () => {
+      if (++n === 3) {
+        throw Error("failed");
+      }
+      return { text: "early" };
+    },
+  });
+  expect(failed.outcome).toBe("failed");
+  expect(failed.text).toBeUndefined();
+  expect(fs.readdirSync(path.dirname(filePath))).toEqual(["call.wav"]);
+});

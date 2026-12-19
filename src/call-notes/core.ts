@@ -314,6 +314,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
     transcribeCallTurns({
       filePath,
       speaking: call.speaking,
+      direct: call.conversation.kind === "direct",
       transcribe: (segment) =>
         deps.transcribe({ filePath: segment, conversation: call.conversation }),
       speakerName: (id) => participantName(call, id),

@@ -190,7 +190,9 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         void respond(text, speaker, mode === "on", id, replySignal);
       }
     } catch {
-      if (!signal.aborted) {
+      if (!signal.aborted && stage === "transcription") {
+        ops.log("voice why=transcription-failed");
+      } else if (!signal.aborted) {
         close();
         ops.fail(stage);
       }
@@ -298,6 +300,11 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     } catch {
       if (signal.aborted) {
         ops.log(`voice why=${stage}-cancelled`);
+      } else if (stage === "classification" || stage === "response") {
+        ops.log(`voice why=${stage}-failed`);
+        if (id === generation) {
+          interrupt();
+        }
       } else {
         close();
         ops.fail(stage);
