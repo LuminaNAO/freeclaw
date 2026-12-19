@@ -478,6 +478,9 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
             /^(?:please )?(?:resume|you can (?:talk|speak|respond) now|go ahead)$/u.test(normalized)
           ) {
             active.quiet = false;
+          } else {
+            // Quiet stops live replies, not notes or later review of retractions.
+            candidate(text);
           }
           return;
         }

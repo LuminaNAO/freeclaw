@@ -872,3 +872,33 @@ it.each([direct(), group()])(
     expect(t.turnTexts()).toEqual([expect.stringContaining("please write the report")]);
   },
 );
+it.each([0, 40, 100])(
+  "bounds direct post-call review and keeps retractions in order (%i lines)",
+  async (count) => {
+    const lines = Array.from(
+      { length: count },
+      (_, i) => `weather ${i} ${count === 100 ? "x".repeat(800) : ""}`,
+    );
+    if (count) {
+      lines.push("please send the invoice", "actually, don't");
+    }
+    const t = setup({
+      startVoice: ({ notes }) => {
+        lines.forEach((line, i) => notes.request(i, PEER, line));
+        return () => {};
+      },
+    });
+    const sink = t.core.attach(fakeSource("direct").source);
+    sink(offered("42", direct()));
+    sink({ type: "connected", callId: "42" });
+    await t.core.idle();
+    sink({ type: "ended", callId: "42" });
+    await t.core.idle();
+    expect(t.files).toHaveLength(1);
+    if (count === 40) {
+      expect(t.turnTexts()).toEqual([expect.stringContaining(JSON.stringify(lines))]);
+    } else {
+      expect(t.turnTexts()).toEqual([]);
+    }
+  },
+);

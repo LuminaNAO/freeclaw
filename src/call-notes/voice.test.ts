@@ -328,3 +328,12 @@ it("never promotes ambient inactive group requests and accepts named speech with
   expect(t.request.mock.calls).toEqual([[2, "alice", "Sam, reconcile those invoices tomorrow"]]);
   t.session.close();
 });
+it("keeps named corrections during quiet for review without answering", async () => {
+  const t = fixture();
+  await t.say("interactive mode on");
+  await t.say("please stay quiet");
+  await t.say("Sam, cancel the invoice");
+  expect(t.request).toHaveBeenCalledWith(expect.any(Number), "alice", "Sam, cancel the invoice");
+  expect(t.answer).not.toHaveBeenCalled();
+  t.session.close();
+});
