@@ -359,7 +359,10 @@ Any speech can interrupt playback without granting permission to address the age
 
 Interactive recordings remain intact. Publish the final transcript as a document only, never replay
 it as addressed requests. Ordinary silent notes retain their existing handoff. Accepted questions
-use the routed agent with tools disabled, bounded call-local history and independent cancellation.
+use the routed agent with normal speaker-scoped tools, approvals and revocation. Only the two
+preparation summaries disable tools. Freeze context at activation, before even a pending fragment;
+quiet suppresses readiness. Unclaimed live speech is only evidence for the originating agent to
+assess, not an instruction by default. Group candidates require explicit address to the agent.
 See [installation and checks](docs/channels/signal.md#interactive-call-voice).
 
 ## Revision 3: mandatory numeric admission and disposable voice (§6.7)

@@ -17,6 +17,7 @@ function fixture(settleMs = 0, warmup?: Promise<Buffer>) {
   const speaker = vi.fn((): string | undefined => "alice");
   const transcribe = vi.fn(async (pcm: Buffer) => pcm.toString());
   const prepare = vi.fn<NonNullable<VoiceOps["prepare"]>>(async () => {});
+  const request = vi.fn();
   const catchUp = vi.fn();
   const answer = vi.fn<VoiceOps["answer"]>(async (_, say) => say("Answer."));
   const synthesize = vi.fn<VoiceOps["synthesize"]>(async () => Buffer.alloc(1920, 1));
@@ -27,6 +28,8 @@ function fixture(settleMs = 0, warmup?: Promise<Buffer>) {
     { speaker, frame, stop, settleMs },
     {
       name: "Sam",
+      conversationKind: "group",
+      request,
       log,
       fail,
       allowed: async (id) => id === "alice",
@@ -44,6 +47,7 @@ function fixture(settleMs = 0, warmup?: Promise<Buffer>) {
   };
   return {
     session,
+    request,
     say,
     speaker,
     frame,
@@ -286,5 +290,41 @@ it("waits through fragments and quiet, rejects quoted off, and handles Okay befo
   await t.say("Okay, interactive mode off");
   await t.say("still there?");
   expect(t.answer).toHaveBeenCalledTimes(2);
+  t.session.close();
+});
+it("quiet during catch-up suppresses readiness until resumed", async () => {
+  const t = fixture(),
+    load = deferred<void>();
+  t.catchUp.mockReturnValueOnce(load.promise);
+  await t.say("interactive mode on");
+  await t.say("please stay quiet");
+  load.resolve();
+  await t.say("still quiet");
+  expect(t.synthesize).toHaveBeenCalledTimes(1);
+  expect(t.answer).not.toHaveBeenCalled();
+  await t.say("resume");
+  await t.say("what now?");
+  expect(t.answer).toHaveBeenCalledTimes(1);
+  t.session.close();
+});
+it("keeps loading fragments out of catch-up even when joined before preparation finishes", async () => {
+  const t = fixture(),
+    load = deferred<void>();
+  t.prepare.mockReturnValueOnce(load.promise);
+  await t.say("interactive mode on");
+  await t.say("blueberries and");
+  await t.say("pears");
+  load.resolve();
+  await vi.waitFor(() => expect(t.answer).toHaveBeenCalledTimes(1));
+  expect(t.catchUp.mock.calls[0][1].join()).not.toContain("blueberries");
+  expect(t.answer.mock.calls[0][0].text).toBe("blueberries and pears");
+  t.session.close();
+});
+it("never promotes ambient inactive group requests and accepts named speech without a verb list", async () => {
+  const t = fixture();
+  await t.say("please send the invoices");
+  await t.say("Alex, could you write this down?");
+  await t.say("Sam, reconcile those invoices tomorrow");
+  expect(t.request.mock.calls).toEqual([[2, "alice", "Sam, reconcile those invoices tomorrow"]]);
   t.session.close();
 });

@@ -19,6 +19,7 @@ export type VoiceQuestion = {
   signal: AbortSignal;
 };
 export type VoiceOps = {
+  conversationKind?: "direct" | "group";
   name: string;
   allowed: (id: string) => Promise<boolean>;
   transcribe: (pcm: Buffer, signal: AbortSignal, rate?: number) => Promise<string>;
@@ -83,6 +84,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   type Live = { speaker: string; text: string; seq: number };
   type Activation = {
     life: AbortController;
+    boundary: number;
     queue: Live[];
     ready: boolean;
     busy: boolean;
@@ -315,29 +317,31 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       signal.throwIfAborted();
       await commands;
       signal.throwIfAborted();
-      // Freeze only the historical prefix. Everything after the first live
-      // sequence number is consumed by pump, once, in command order.
-      const boundary = a.queue[0]?.seq ?? transcript.length;
+      // The first live sequence is fixed before ASR fragments can be joined.
       if (ops.catchUp) {
-        await ops.catchUp(signal, transcript.slice(0, boundary));
+        await ops.catchUp(signal, transcript.slice(0, a.boundary));
       }
       ops.log(loaded === false ? "voice why=context-unavailable" : "voice why=context-loaded");
       signal.throwIfAborted();
-      const ready = controller.signal;
-      try {
-        await speak(
-          loaded === false ? "Chat history is unavailable. I’m listening" : "I’m listening",
-          speaker,
-          ready,
-          generation,
-        );
-        port.drain?.();
-      } catch {
-        if (!ready.aborted) {
-          throw new Error("speech");
-        }
-      }
+      await commands;
       signal.throwIfAborted();
+      if (!a.quiet) {
+        const ready = controller.signal;
+        try {
+          await speak(
+            loaded === false ? "Chat history is unavailable. I’m listening" : "I’m listening",
+            speaker,
+            ready,
+            generation,
+          );
+          port.drain?.();
+        } catch {
+          if (!ready.aborted) {
+            throw new Error("speech");
+          }
+        }
+        signal.throwIfAborted();
+      }
       ops.log("voice why=ready");
       a.ready = true;
       void pump(a);
@@ -419,17 +423,23 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       }
       ops.human?.(from, to, speaker, text);
       const seq = transcript.push(JSON.stringify({ from, to, speaker, text })) - 1;
-      const addressed = normalized.startsWith(`${words(ops.name)} `);
-      const request = addressed ? normalized.slice(words(ops.name).length + 1) : normalized;
-      if (
-        !mode &&
-        !active?.quiet &&
-        !/["“”`]/u.test(text) &&
-        /^(?:please |can you |could you |would you )(?:send|write|prepare|make|create|summarize|post|report|remind|check|tell|give|find|explain|answer|look up)\b/u.test(
-          request,
-        )
-      ) {
-        ops.request?.(seq, speaker, text);
+      // Address evidence only. The originating agent decides whether there is
+      // actually an outstanding request, never a verb matcher.
+      const name = words(ops.name);
+      const candidate = (speech: string) => {
+        if (/["“”`]/u.test(speech)) {
+          return;
+        }
+        if (
+          ops.conversationKind !== "direct" &&
+          (!name || !words(speech).replace(/^hey /u, "").startsWith(`${name} `))
+        ) {
+          return;
+        }
+        ops.request?.(seq, speaker, speech);
+      };
+      if (!mode && !active) {
+        candidate(text);
       }
       if (closed) {
         return;
@@ -441,6 +451,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         ops.log("voice why=mode-on");
         active = {
           life: new AbortController(),
+          boundary: seq + 1,
           queue: [],
           busy: false,
           ready: false,
@@ -485,14 +496,9 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         }
         const fragment = active.fragment;
         active.fragment = undefined;
-        if (fragment?.speaker === speaker) {
-          ops.claim?.(fragment.seq);
-        }
-        active.queue.push({
-          speaker,
-          text: fragment?.speaker === speaker ? `${fragment.text} ${text}` : text,
-          seq,
-        });
+        const speech = fragment?.speaker === speaker ? `${fragment.text} ${text}` : text;
+        candidate(speech);
+        active.queue.push({ speaker, text: speech, seq });
       }
     } catch {
       if (!signal.aborted && stage === "transcription") {

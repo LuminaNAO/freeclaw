@@ -121,6 +121,7 @@ export function voiceOps(params: {
   return {
     disposeSpeech: () => warm?.close(),
     name,
+    conversationKind: conversation.kind,
     allowed: params.allowed,
     log: params.log,
     fail: params.fail,
