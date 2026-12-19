@@ -75,7 +75,7 @@ export function mixedTrack(members: Set<string>, self: string) {
     from: number,
     to: number,
     pcm?: Buffer,
-  ): { reason: string; speaker?: string; pcm?: Buffer } {
+  ): { reason: string; speaker?: string; pcm?: Buffer; gapMs?: number } {
     if (uncertain) {
       return { reason: "unknown-roster-or-device" };
     }
@@ -106,10 +106,10 @@ export function mixedTrack(members: Set<string>, self: string) {
     }
     const end = pcm.length - tail;
     if (pcm.subarray(0, head).some(Boolean)) {
-      return { reason: "uncovered-start-nonzero" };
+      return { reason: "uncovered-start-nonzero", gapMs: Math.ceil(head / 32) };
     }
     if (pcm.subarray(end).some(Boolean)) {
-      return { reason: "uncovered-end-nonzero" };
+      return { reason: "uncovered-end-nonzero", gapMs: Math.ceil(tail / 32) };
     }
     const covered = pcm.subarray(head, end);
     if (!covered.some(Boolean)) {

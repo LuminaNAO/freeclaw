@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import http from "node:http";
 import { it, expect, vi } from "vitest";
 import {
@@ -66,7 +67,18 @@ it.each(["direct", "group"] as const)(
         log,
         fail,
         allowed: async () => true,
-        transcribe: async () => ({ text: "question" }),
+        transcribe: async (file) => {
+          const wav = await fs.readFile(file);
+          expect(wav.readUInt32LE(40)).toBe(16002);
+          expect(
+            wav
+              .subarray(44)
+              .equals(
+                Buffer.concat([Buffer.alloc(8000), Buffer.from([12, 34]), Buffer.alloc(8000)]),
+              ),
+          ).toBe(true);
+          return { text: "question" };
+        },
         cfg: {
           agents: {
             list: [{ id: "main", agentDir: ws.agentDir, workspace: ws.workspaceDir }],
@@ -93,6 +105,9 @@ it.each(["direct", "group"] as const)(
           },
         },
       });
+      await expect(
+        ops.transcribe(Buffer.from([12, 34]), new AbortController().signal),
+      ).resolves.toBe("question");
       const frame = vi.fn(),
         synthesize = vi.fn(async (_text: string) => Buffer.alloc(1920, 1));
       const session = createVoiceSession(

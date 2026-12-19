@@ -64,17 +64,20 @@ export function voiceOps(params: {
     transcribe: (pcm, signal) =>
       temporary(async (dir) => {
         const file = path.join(dir, "turn.wav");
+        // Synthetic context only: never include adjacent speakers in the ASR window.
+        const silence = Buffer.alloc(8000);
+        const padded = Buffer.concat([silence, pcm, silence]);
         const header = wavHeader(
           {
             dataOffset: 44,
-            dataBytes: pcm.length,
+            dataBytes: padded.length,
             sampleRate: 16000,
             bitsPerSample: 16,
             channels: 1,
           },
-          pcm.length,
+          padded.length,
         );
-        await fs.writeFile(file, Buffer.concat([header, pcm]), { mode: 0o600, signal });
+        await fs.writeFile(file, Buffer.concat([header, padded]), { mode: 0o600, signal });
         const result = await params.transcribe(file);
         if (result.outcome === "failed") {
           throw new Error("transcription failed");

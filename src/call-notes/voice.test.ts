@@ -47,6 +47,9 @@ function fixture(settleMs = 0, warmup?: Promise<Buffer>) {
   };
 }
 it("standalone commands only", () => {
+  expect(modeCommand("Hey Test Claw, interactive mode!", "TestClaw")).toBe("on");
+  expect(modeCommand("TestClaw interactive mode off", "Test Claw")).toBe("off");
+  expect(modeCommand("say Test Claw interactive mode on", "TestClaw")).toBeUndefined();
   for (const line of [
     "interactive mode on",
     "Hey, Sam, interactive mode!",

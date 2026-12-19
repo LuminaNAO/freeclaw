@@ -52,10 +52,10 @@ it("never trims through overlap, unknown devices or a nonzero sample", () => {
   t.edge("a", "stop", 300, 140);
   expect(t.attribute(80, 180, pcm).pcm).toEqual(pcm.subarray(640, 2560));
   pcm[639] = 1;
-  expect(t.attribute(80, 180, pcm)).toEqual({ reason: "uncovered-start-nonzero" });
+  expect(t.attribute(80, 180, pcm)).toEqual({ reason: "uncovered-start-nonzero", gapMs: 20 });
   pcm[639] = 0;
   pcm[2560] = 1;
-  expect(t.attribute(80, 180, pcm)).toEqual({ reason: "uncovered-end-nonzero" });
+  expect(t.attribute(80, 180, pcm)).toEqual({ reason: "uncovered-end-nonzero", gapMs: 20 });
   pcm[2560] = 0;
   t.edge("b", "start", 310, 225);
   t.edge("b", "stop", 320, 230);

@@ -36,8 +36,16 @@ function words(text: string) {
     .trim();
 }
 export function modeCommand(text: string, name: string) {
-  const line = words(text),
-    agent = words(name);
+  const agent = words(name);
+  let line = words(text);
+  if (agent) {
+    const prefix = line.startsWith("hey ") ? "hey " : "";
+    const parts = line.slice(prefix.length).split(" ");
+    const index = parts.findIndex((part) => part === "interactive" || part === "stop");
+    if (index > 0 && parts.slice(0, index).join("") === agent.replaceAll(" ", "")) {
+      line = prefix + agent + " " + parts.slice(index).join(" ");
+    }
+  }
   if (agent && line === `hey ${agent} interactive mode`) {
     return "on";
   }
@@ -123,6 +131,9 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       const speaker = attribution ? attribution.speaker : port.speaker(from, to);
       if (attribution) {
         ops.log(`voice why=coverage-${attribution.reason}`);
+        if ("gapMs" in attribution && typeof attribution.gapMs === "number") {
+          ops.log(`voice coverage gapMs=${attribution.gapMs}`);
+        }
       }
       ops.log(`voice why=attribution-${speaker ? "single-speaker" : "ambiguous"}`);
       if (!speaker) {
