@@ -70,6 +70,7 @@ export type CallNotesCoreDeps = {
    * call runs (streaming speech-to-text) can replace it without touching the sources.
    */
   startRecorder: StartCallRecorder;
+  recoveryDetector?: Parameters<typeof voiceNotes>[2];
   startVoice?: (params: {
     notes: ReturnType<typeof voiceNotes>;
     callId: string;
@@ -284,8 +285,10 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
         await recorder.stop();
       } else if (deps.startVoice && !stopped) {
         try {
-          call.notes = voiceNotes(call.connectedAt, (id) =>
-            call.conversation.kind === "direct" ? "Caller" : participantName(call, id),
+          call.notes = voiceNotes(
+            call.connectedAt,
+            (id) => (call.conversation.kind === "direct" ? "Caller" : participantName(call, id)),
+            deps.recoveryDetector,
           );
           call.stopVoice = deps.startVoice({
             notes: call.notes,

@@ -6,6 +6,8 @@ import {
   cleanupEmbeddedPiRunnerTestWorkspace,
 } from "../agents/test-helpers/pi-embedded-runner-e2e-fixtures.js";
 import { createVoiceSession } from "../call-notes/voice.js";
+import { resolveSignalInboundRoute } from "./inbound-route.js";
+import { visibleSignalTurns } from "./voice-context.js";
 import { voiceOps } from "./voice-ops.js";
 
 const send = vi.hoisted(() => vi.fn());
@@ -33,8 +35,8 @@ it.each(["direct", "group"] as const)(
       req.on("end", () => {
         hits.push(body);
         res.writeHead(200, { "content-type": "text/event-stream" });
-        const tool = hits.length === 2 || hits.length === 4;
-        if (hits.length === 4) {
+        const tool = hits.length === 2 || hits.length === 4 || hits.length === 6;
+        if (hits.length === 6) {
           revoked = true;
         }
         for (const [delta, finish_reason] of tool
@@ -47,7 +49,12 @@ it.each(["direct", "group"] as const)(
                       index: 0,
                       id: `call_${hits.length}`,
                       type: "function",
-                      function: { name: "read", arguments: JSON.stringify({ path: "sample.txt" }) },
+                      function: {
+                        name: "read",
+                        arguments: JSON.stringify({
+                          path: hits.length === 4 ? "sessions/existing.jsonl" : "sample.txt",
+                        }),
+                      },
                     },
                   ],
                 },
@@ -69,6 +76,26 @@ it.each(["direct", "group"] as const)(
     try {
       await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
       const port = (server.address() as { port: number }).port;
+      const store = `${ws.tempRoot}/sessions.json`;
+      const key = resolveSignalInboundRoute({
+        cfg: {},
+        accountId: "test",
+        isGroup: kind === "group",
+        groupId: kind === "group" ? "Z3JvdXA=" : undefined,
+        senderPeerId: "uuid:speaker-2",
+      }).sessionKey;
+      await fs.writeFile(
+        store,
+        JSON.stringify({
+          [key]: { sessionId: "existing", updatedAt: 1, summary: "private-summary" },
+        }),
+      );
+      await fs.writeFile(`${ws.tempRoot}/existing.jsonl`, "private-unsent");
+      const before = visibleSignalTurns("test");
+      const target = kind === "group" ? "group:Z3JvdXA=" : "signal:uuid:SPEAKER-2";
+      before.append(store, key, target, "peer", "visible-context");
+      before.append(store, key, "signal:another", "peer", "foreign-peer");
+      visibleSignalTurns("other").append(store, key, target, "peer", "other-account");
       const ops = voiceOps({
         root: ws.tempRoot,
         accountId: "test",
@@ -80,7 +107,7 @@ it.each(["direct", "group"] as const)(
         log,
         fail,
         allowed: async () => !revoked,
-        visible: () => ["visible-context"],
+        visible: visibleSignalTurns("test").read,
         transcribe: async (file) => {
           const wav = await fs.readFile(file);
           expect(wav.readUInt32LE(40)).toBe(16002);
@@ -94,6 +121,7 @@ it.each(["direct", "group"] as const)(
           return { text: "question" };
         },
         cfg: {
+          session: { store },
           tools: { allow: ["read", "message"], deny: ["write"] },
           agents: {
             list: [{ id: "main", agentDir: ws.agentDir, workspace: ws.workspaceDir }],
@@ -150,10 +178,12 @@ it.each(["direct", "group"] as const)(
         expect(hits[0]).toContain(question);
         expect(synthesize.mock.calls.map(([text]) => text)).toEqual([
           "Interactive mode enabled, building context",
-          "Agent ready",
+          "I’m listening",
           "Five.",
         ]);
         expect(hits[0]).toContain("visible-context");
+        expect(hits[0]).not.toMatch(/private-summary|private-unsent|foreign-peer|other-account/);
+        expect(hits[0]).toContain("never search files");
         const names = JSON.parse(hits[0]).tools.map(
           (tool: { function: { name: string } }) => tool.function.name,
         );
@@ -166,9 +196,17 @@ it.each(["direct", "group"] as const)(
         expect(hits[2]).toContain("fixture-content");
         expect(hits[2]).toContain(question);
         await vi.waitFor(() => expect(log).toHaveBeenCalledWith("voice why=playback-complete"));
+        say("what was in chat?");
+        await vi.waitFor(() => expect(hits.length).toBe(5));
+        expect(hits[4]).toContain("Session lookup unavailable");
+        await vi.waitFor(() =>
+          expect(
+            log.mock.calls.filter(([line]) => line === "voice why=playback-complete"),
+          ).toHaveLength(2),
+        );
         say("read after revocation");
-        await vi.waitFor(() => expect(hits.length).toBe(5), { timeout: 5000 });
-        expect(hits[4]).toContain("revoked");
+        await vi.waitFor(() => expect(hits.length).toBe(7), { timeout: 5000 });
+        expect(hits[6]).toContain("revoked");
         expect(send).not.toHaveBeenCalled();
         expect(fail).not.toHaveBeenCalled();
       } finally {

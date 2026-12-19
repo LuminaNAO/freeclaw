@@ -439,8 +439,9 @@ goes to the agent. Keep turns under 20 seconds. Unknown or overlapping group spe
 activate or use tools. Off stops the agent, not recording. Disable `interactive.enabled` to
 restore ordinary notes and their usual session handoff.
 
-Chat context is a bounded in-memory view of inbound turns and successful reply text observed
-by the armed account monitor in the current session (64 entries / 32k characters). No raw
+Chat context is a private restart-safe index of inbound turns and successful reply text observed
+by the armed account monitor in the current session (64 entries / 32k characters per chat, mode 0600
+`sessions.json.signal-visible-*` beside the session store). No raw
 session logs, hidden tools, other chats or pre-monitor backfill. Session reset clears eligibility.
 Call history is untrusted context, not a sequence of prompts. Tool checks use the current
 speaker; no message tool, elevated execution or automatic retry. Restrictive session exec
@@ -448,11 +449,16 @@ overrides can cause a denial rather than inherited access. Voice is not an appro
 
 **TestClaw operator check** (consenting test accounts only, after kit verification):
 
-1. Seed different harmless markers in two chats and accounts. Call directly, then repeat in a
+1. With this build armed, seed different harmless markers in two chats and accounts. Restart
+   the TestClaw monitor as operator. Without another DM, call directly, then repeat in a
    group. Check initial silence. Say a call marker, then “interactive mode on” or “hey TestClaw
-   interactive mode” alone. Expect “Interactive mode enabled, building context” then “Agent ready”.
+   interactive mode” alone. Expect “Interactive mode enabled, building context” then “I’m listening” once.
    Ask during loading and repeat on. Verify one answer per question, both local markers and no
-   foreign marker. Historical requests must not execute.
+   foreign marker. Historical requests must not execute. Ask for three sentences. Listen for
+   smooth clauses, no repeated greeting; compare `why=playback-gap ms=` with audible breaks.
+   Try a fresh chat and a reset session: expect an unavailable-history notice if empty, no
+   old marker and no file search. Leave silence and room noise before a quiet final phrase;
+   check the transcript has the words, not invented speech in the gap.
 2. Alternate authorised speakers. Try an allowed fixture read, a denied action and an approval-
    gated harmless action. Deny, then separately allow once through normal approvals. Revoke
    while pending; check no execution or retry. Try overlap, denied members and device changes.

@@ -1,8 +1,10 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { it, expect, vi } from "vitest";
 import { voiceNotes } from "./voice-notes.js";
+import { recoveryDetector } from "./voice-worker.js";
 import { createVoiceSession } from "./voice.js";
 import { wavHeader } from "./wav.js";
 it.each([true, false])(
@@ -31,7 +33,7 @@ it.each([true, false])(
       const notes = voiceNotes(5000, () => "Peer");
       notes.human(6000, 7000, "peer", "middle");
       const prefix = vi.fn(async () => "partial");
-      notes.played(6100, Buffer.alloc(1920), "Agent ready", prefix);
+      notes.played(6100, Buffer.alloc(1920), "I’m listening", prefix);
       notes.played(6600, Buffer.alloc(1920), undefined, prefix);
       const result = await notes.finish(file, [], direct, async (segment) => {
         const pcm = fs.readFileSync(segment).subarray(44);
@@ -42,7 +44,7 @@ it.each([true, false])(
       expect(result.turns.map((t) => [t.startMs, t.text])).toEqual([
         [0, "[transcript gap]"],
         [1000, "middle"],
-        [1100, "Agent ready"],
+        [1100, "I’m listening"],
         [1600, "partial [interrupted]"],
         [2000, "turn 3"],
       ]);
@@ -84,3 +86,73 @@ it("captures emitted frames only and drains pending human ASR after close", asyn
   expect(human).toHaveBeenLastCalledWith(3, 4, "peer", "last");
   expect(answer).not.toHaveBeenCalled();
 });
+it.skipIf(!process.env.CALL_VOICE_PYTHON)(
+  "Silero rejects silence and hiss before hallucinating ASR but keeps quiet final words",
+  async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "gap-"));
+    try {
+      const file = path.join(root, "audio.wav");
+      const quiet = execFileSync(
+        "ffmpeg",
+        [
+          "-loglevel",
+          "error",
+          "-i",
+          "-",
+          "-af",
+          "volume=0.004",
+          "-ar",
+          "48000",
+          "-ac",
+          "1",
+          "-f",
+          "s16le",
+          "-",
+        ],
+        { input: execFileSync("espeak", ["--stdout", "see you tomorrow"]) },
+      );
+      const hiss = Buffer.alloc(96000);
+      let seed = 123;
+      for (let i = 0; i < hiss.length; i += 2) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        hiss.writeInt16LE((seed >>> 23) - 256, i);
+      }
+      const data = Buffer.concat([Buffer.alloc(192000), hiss, Buffer.alloc(96000), quiet]);
+      fs.writeFileSync(
+        file,
+        Buffer.concat([
+          wavHeader(
+            {
+              dataBytes: data.length,
+              dataOffset: 44,
+              sampleRate: 48000,
+              channels: 1,
+              bitsPerSample: 16,
+            },
+            data.length,
+          ),
+          data,
+        ]),
+      );
+      const notes = voiceNotes(
+        0,
+        () => "Peer",
+        () =>
+          recoveryDetector(process.env.CALL_VOICE_PYTHON!, path.resolve("scripts/call-voice.py")),
+      );
+      notes.human(1000, 2000, "peer", "first");
+      notes.human(3000, 4000, "peer", "second");
+      const asr = vi.fn(async (segment: string) => ({
+        text: fs.readFileSync(segment).subarray(44, 1044).equals(quiet.subarray(0, 1000))
+          ? "quiet words"
+          : "invented",
+      }));
+      const result = await notes.finish(file, [], true, asr);
+      expect(result.text).toBe("first\nsecond\nquiet words");
+      expect(asr).toHaveBeenCalledTimes(1);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+  40000,
+);

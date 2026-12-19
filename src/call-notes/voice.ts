@@ -23,7 +23,7 @@ export type VoiceOps = {
   name: string;
   allowed: (id: string) => Promise<boolean>;
   transcribe: (pcm: Buffer, signal: AbortSignal, rate?: number) => Promise<string>;
-  prepare?: (signal: AbortSignal) => Promise<void>;
+  prepare?: (signal: AbortSignal) => Promise<boolean | void>;
   catchUp?: (signal: AbortSignal, history: readonly string[]) => void;
   human?: (from: number, to: number, speaker: string, text: string) => void;
   played?: (at: number, pcm: Buffer, completeText?: string) => void;
@@ -130,9 +130,17 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       }
       return undefined;
     });
-  async function speak(part: string, speaker: string, signal: AbortSignal, id: number) {
+  async function speak(
+    part: string,
+    speaker: string,
+    signal: AbortSignal,
+    id: number,
+    audioReady?: Buffer,
+    started?: (at: number) => void,
+  ) {
     signal.throwIfAborted();
-    const audio = part === ack ? await prepared : await ops.synthesize(part, signal);
+    const audio =
+      audioReady ?? (part === ack ? await prepared : await ops.synthesize(part, signal));
     signal.throwIfAborted();
     if (!audio?.length || audio.length > 5760000 || audio.length % 2) {
       throw new Error("invalid speech");
@@ -150,11 +158,18 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     try {
       while (sent < audio.length) {
         signal.throwIfAborted();
+        if (sent && sent % 48000 === 0) {
+          if (!(await ops.allowed(speaker))) {
+            throw new Error("revoked");
+          }
+          signal.throwIfAborted();
+        }
         const frame = Buffer.alloc(1920);
         audio.copy(frame, 0, sent, sent + 1920);
         port.frame(id, frame);
         sent += 1920;
         if (sent === 1920) {
+          started?.(at);
           ops.log("voice why=playback-start");
         }
         await delay(20, undefined, { signal });
@@ -188,6 +203,68 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
           }
           signal.throwIfAborted();
           ops.log("voice why=agent-start");
+          // Start synthesis only when the previous clause emits its first frame.
+          // The playback chain still waits for its last frame, even for instant TTS.
+          let slot = Promise.resolve(),
+            previousEnd = 0,
+            buffer = "",
+            opening = true;
+          function enqueue(part: string) {
+            const prior = output;
+            const available = slot;
+            let release!: () => void;
+            slot = new Promise<void>((resolve) => {
+              release = resolve;
+            });
+            output = available.then(async () => {
+              try {
+                signal.throwIfAborted();
+                if (!(await ops.allowed(speaker))) {
+                  throw new Error("revoked");
+                }
+                signal.throwIfAborted();
+                const audio = await ops.synthesize(part, signal);
+                await prior;
+                await speak(part, speaker, signal, id, audio, (at) => {
+                  if (previousEnd) {
+                    ops.log(`voice why=playback-gap ms=${Math.max(0, at - previousEnd)}`);
+                  }
+
+                  release();
+                });
+                previousEnd = Date.now();
+              } catch {
+                if (!signal.aborted) {
+                  interrupt();
+                }
+              } finally {
+                release();
+              }
+            });
+          }
+          function flush(final: boolean) {
+            while (buffer) {
+              const boundary = /[.!?;。！？]+(?=\s|$)/u.exec(buffer);
+              if (!boundary && !final) {
+                return;
+              }
+              const end = boundary ? boundary.index + boundary[0].length : buffer.length;
+              const part = buffer.slice(0, end).trim();
+              buffer = buffer.slice(end).trim();
+              if (
+                opening &&
+                /^(?:hello|hi|hey|agent ready|interactive mode (?:enabled|on).*|i(?:['’]m| am) (?:ready(?: to (?:help|listen))?|listening|here)|chat history is unavailable|ready to (?:help|listen)|how can i help(?: you)?)[.!?]*$/iu.test(
+                  part,
+                )
+              ) {
+                continue;
+              }
+              opening = false;
+              if (part) {
+                enqueue(part);
+              }
+            }
+          }
           await ops.answer(
             { speaker, text, history, signal, activation: a.life.signal },
             (value) => {
@@ -202,15 +279,11 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
                 return;
               }
               length += part.length;
-              output = output
-                .then(() => speak(part, speaker, signal, id))
-                .catch(() => {
-                  if (!signal.aborted) {
-                    interrupt();
-                  }
-                });
+              buffer += (buffer && !/^[,.:;!?]/u.test(part) ? " " : "") + part;
+              flush(false);
             },
           );
+          flush(true);
           accepting = false;
           await output;
           signal.throwIfAborted();
@@ -242,7 +315,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         }
       });
       ops.log("voice why=context-start");
-      await Promise.all([announcement, ops.prepare?.(signal)]);
+      const [, loaded] = await Promise.all([announcement, ops.prepare?.(signal)]);
       signal.throwIfAborted();
       await commands;
       signal.throwIfAborted();
@@ -253,11 +326,16 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         ops.catchUp(signal, transcript.slice(0, boundary));
         a.watermark = boundary;
       }
-      ops.log("voice why=context-loaded");
+      ops.log(loaded === false ? "voice why=context-unavailable" : "voice why=context-loaded");
       signal.throwIfAborted();
       const ready = controller.signal;
       try {
-        await speak("Agent ready", speaker, ready, generation);
+        await speak(
+          loaded === false ? "Chat history is unavailable. I’m listening" : "I’m listening",
+          speaker,
+          ready,
+          generation,
+        );
         port.drain?.();
       } catch {
         if (!ready.aborted) {

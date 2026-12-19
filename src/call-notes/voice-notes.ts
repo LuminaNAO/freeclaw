@@ -10,7 +10,12 @@ import type { CallNotesTranscription } from "./types.js";
 import { readWavInfo, readWavRms, wavDurationMs, writeWavSegment } from "./wav.js";
 
 // All times are relative to the independent recorder, never ASR completion time.
-export function voiceNotes(epoch: number, name: (speaker: string) => string) {
+export function voiceNotes(
+  epoch: number,
+  name: (speaker: string) => string,
+  detector?: () => { detect: (pcm: Buffer) => Promise<boolean>; close: () => void },
+) {
+  let vad: ReturnType<NonNullable<typeof detector>> | undefined;
   const covered: { start: number; end: number }[] = [];
   const turns: CallTranscriptTurn[] = [];
   let partial = false;
@@ -105,6 +110,15 @@ export function voiceNotes(epoch: number, name: (speaker: string) => string) {
                 continue;
               }
               writeWavSegment(file, wav, segment, startMs, endMs);
+              if (detector) {
+                if (wav.sampleRate !== 48000 || wav.channels !== 1 || wav.bitsPerSample !== 16) {
+                  throw new Error("unsupported recording");
+                }
+                vad ??= detector();
+                if (!(await vad.detect(fs.readFileSync(segment).subarray(44)))) {
+                  continue;
+                }
+              }
               const result = await transcribe(segment);
               const text = result.text?.trim();
               if (text) {
@@ -137,6 +151,7 @@ export function voiceNotes(epoch: number, name: (speaker: string) => string) {
     } catch {
       gap(0);
     } finally {
+      vad?.close();
       fs.rmSync(scratch, { recursive: true, force: true });
     }
     turns.sort((a, b) => (a.startMs ?? 0) - (b.startMs ?? 0));

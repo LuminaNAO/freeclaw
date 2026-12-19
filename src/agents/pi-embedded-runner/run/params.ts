@@ -65,7 +65,7 @@ export type RunEmbeddedPiAgentParams = {
   /** Require the exact supplied provider and model, independent of routing hooks. */
   pinModel?: boolean;
   /** Non-replayable turn: recheck the principal immediately before every tool. */
-  singlePassToolGuard?: () => Promise<void>;
+  singlePassToolGuard?: (tool?: string, input?: unknown) => Promise<void>;
   /** If true, omit the message tool from the tool list. */
   disableMessageTool?: boolean;
   /**

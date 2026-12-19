@@ -107,7 +107,7 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON)(
       expect(log).toHaveBeenCalledWith("voice why=mode-off");
       expect(synthesize.mock.calls.map(([text]) => text)).toEqual([
         "Interactive mode enabled, building context",
-        "Agent ready",
+        "I’m listening",
         "Five.",
       ]);
       expect(answer).toHaveBeenCalledTimes(1);

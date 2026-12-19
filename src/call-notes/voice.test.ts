@@ -202,3 +202,55 @@ it("recovers on the next utterance after STT or agent failure without replay", a
   expect(t.answer).toHaveBeenCalledTimes(2);
   t.session.close();
 });
+it("joins fragments and prepares just one clause ahead during playback", async () => {
+  const t = fixture();
+  await t.say("interactive mode on");
+  t.synthesize.mockResolvedValue(Buffer.alloc(19200, 2));
+  t.answer.mockImplementation(async (_, say) => {
+    for (const part of [
+      "I’m listening.",
+      "The answer",
+      "to that",
+      "is five.",
+      "That is correct.",
+      "Another complete sentence.",
+    ]) {
+      say(part);
+    }
+  });
+  await t.say("tell me");
+  expect(t.synthesize.mock.calls.map(([text]) => text).slice(1)).toEqual([
+    "I’m listening",
+    "The answer to that is five.",
+    "That is correct.",
+  ]);
+  await vi.waitFor(() => expect(t.log).toHaveBeenCalledWith("voice why=playback-complete"));
+  expect(t.log.mock.calls.filter(([m]) => m.includes("playback-gap"))).toHaveLength(2);
+  t.session.close();
+});
+it("announces missing chat without claiming it loaded", async () => {
+  const t = fixture();
+  t.prepare.mockResolvedValue(false);
+  await t.say("interactive mode on");
+  expect(t.synthesize.mock.calls[1][0]).toBe("Chat history is unavailable. I’m listening");
+  expect(t.log).not.toHaveBeenCalledWith("voice why=context-loaded");
+  t.session.close();
+});
+it("discards late lookahead audio and never starts a third synthesis after barge-in", async () => {
+  const t = fixture();
+  await t.say("interactive mode on");
+  const late = deferred<Buffer>();
+  t.synthesize.mockResolvedValueOnce(Buffer.alloc(96000, 1)).mockReturnValueOnce(late.promise);
+  t.answer.mockImplementation(async (_, say) =>
+    say("Here is a longer answer. This is queued. This must not start."),
+  );
+  await t.say("tell me more");
+  expect(t.synthesize).toHaveBeenCalledTimes(4);
+  t.session.interrupt();
+  const count = t.frame.mock.calls.length;
+  late.resolve(Buffer.alloc(1920, 2));
+  await delay(60);
+  expect(t.frame).toHaveBeenCalledTimes(count);
+  expect(t.synthesize).toHaveBeenCalledTimes(4);
+  t.session.close();
+});

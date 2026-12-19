@@ -73,5 +73,38 @@ async def main():
         await task.stop_when_done()
 
 
+# Independent inference for each uncovered span. No volume gate: a quiet
+# syllable can be speech even when louder background hiss is not.
+def recover():
+    import struct
+    import numpy as np
+    from importlib.resources import files
+    from pipecat.audio.vad.silero import SileroOnnxModel
+
+    model = SileroOnnxModel(str(files('pipecat.audio.vad.data') / 'silero_vad.onnx'))
+    stream = sys.stdin.buffer
+    while header := stream.read(4):
+        size, = struct.unpack('<I', header)
+        if not 0 < size <= 5760000 or size % 2:
+            raise ValueError('invalid PCM')
+        samples = np.frombuffer(stream.read(size), dtype='<i2').astype(np.float32)
+        # The private recorder and the agent prefix tee both use 48 kHz mono.
+        samples = samples[:len(samples) // 3 * 3].reshape(-1, 3).mean(axis=1)
+        samples -= samples.mean() if samples.size else 0
+        samples *= 0.7 / max(1, np.abs(samples).max(initial=0))
+        samples = np.pad(samples, (512, 1024 - len(samples) % 512))
+        model.reset_states()
+        consecutive = 0
+        for frame in samples.reshape(-1, 512):
+            confidence = model(frame, 16000).item()
+            consecutive = consecutive + 1 if confidence >= 0.5 else 0
+            if consecutive >= 2:
+                break
+        print('1' if consecutive >= 2 else '0', flush=True)
+
+
 if __name__ == '__main__':
-    asyncio.run(main())
+    if sys.argv[1:] == ['--recover']:
+        recover()
+    else:
+        asyncio.run(main())

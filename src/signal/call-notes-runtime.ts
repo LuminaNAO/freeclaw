@@ -9,7 +9,7 @@ import {
 } from "../call-notes/core.js";
 import { startParecRecorder, type StartCallRecorder } from "../call-notes/recorder.js";
 import type { CallConversation, CallNotesTranscription } from "../call-notes/types.js";
-import { startVoiceWorker } from "../call-notes/voice-worker.js";
+import { recoveryDetector, startVoiceWorker } from "../call-notes/voice-worker.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { SignalCallNotesConfig } from "../config/types.signal.js";
@@ -152,7 +152,7 @@ export function startSignalCallNotes(params: {
    * allowFrom or groupPolicy / groupAllowFrom, and the trust gate), the same check that decides
    * whether the transcript reaches the session. No call allow list (operator, 13 Dec 2026).
    */
-  visible?: (key: string, chat: string) => readonly string[];
+  visible?: (key: string, chat: string, storePath: string) => readonly string[];
   checkCallConversation: (conversation: CallConversation) => Promise<CallConversationAccess>;
   injectCallTranscript: (p: { peer: CallNotesPeer; text: string }) => Promise<boolean>;
   injectGroupCallTranscript?: (p: GroupCallTranscriptTarget) => Promise<boolean>;
@@ -340,6 +340,10 @@ export function startSignalCallNotes(params: {
     );
   }
   const core: CallNotesCore = createCallNotesCore({
+    recoveryDetector:
+      configured && settings
+        ? () => recoveryDetector(settings.python!, settings.worker!)
+        : undefined,
     startVoice:
       !configured || !settings
         ? undefined

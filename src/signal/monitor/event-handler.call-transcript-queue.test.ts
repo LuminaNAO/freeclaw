@@ -1,6 +1,10 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MsgContext } from "../../auto-reply/templating.js";
 import type { GetReplyOptions } from "../../auto-reply/types.js";
+import { resolveSignalInboundRoute } from "../inbound-route.js";
 import { createSignalEventHandler } from "./event-handler.js";
 import { createBaseSignalEventHandlerDeps } from "./event-handler.test-harness.js";
 
@@ -118,4 +122,44 @@ describe("call transcript hand-off to a busy session (§6.12)", () => {
     expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);
     expect(lastReplyOptions()?.queueBehindRunningTurn).toBeUndefined();
   });
+});
+
+it("recovers the real DM route after recreating the monitor, excluding injected call prompts", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dm-"));
+  try {
+    const store = path.join(root, "sessions.json");
+    const deps = createBaseSignalEventHandlerDeps({
+      voiceContext: true,
+      cfg: { session: { store } },
+      historyLimit: 0,
+    });
+    const key = resolveSignalInboundRoute({
+      cfg: deps.cfg,
+      accountId: deps.accountId,
+      isGroup: false,
+      senderPeerId: `uuid:${ALICE}`,
+    }).sessionKey;
+    fs.writeFileSync(
+      store,
+      JSON.stringify({ [key]: { sessionId: "current", updatedAt: Date.now() } }),
+    );
+    const handler = createSignalEventHandler(deps);
+    await handler({
+      event: "receive",
+      data: JSON.stringify({
+        envelope: {
+          sourceUuid: ALICE,
+          timestamp: Date.now(),
+          dataMessage: { message: "pre-call-marker", attachments: [] },
+        },
+      }),
+    });
+    await handler.injectCallTranscript({ peer: { uuid: ALICE }, text: "hidden" });
+    const after = createSignalEventHandler(deps);
+    expect(after.visible?.(key, `signal:${ALICE}`, store)).toEqual([
+      JSON.stringify({ speaker: `uuid:${ALICE}`, text: "pre-call-marker" }),
+    ]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

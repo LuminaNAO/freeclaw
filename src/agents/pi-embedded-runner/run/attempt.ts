@@ -1671,7 +1671,7 @@ export async function runEmbeddedAttempt(
     const toolsRaw = guard
       ? baseTools.map((tool) => {
           const execute: typeof tool.execute = async (...args) => {
-            await guard();
+            await guard(tool.name, args[1]);
             const fingerprint = JSON.stringify([tool.name, args[1]]);
             if (claimed.has(args[0]) || claimed.has(fingerprint)) {
               throw new Error("duplicate tool request");

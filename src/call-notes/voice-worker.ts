@@ -136,3 +136,58 @@ export function startVoiceWorker(params: {
   worker.once("exit", () => fail("Pipecat exited; check pinned dependency"));
   return close;
 }
+
+// One offline Silero instance for the reconciliation pass, not one Python
+// startup per gap. Requests are sequential and never share recurrent state.
+export function recoveryDetector(python: string, worker: string) {
+  const child = spawn(python, ["-I", worker, "--recover"], {
+    stdio: ["pipe", "pipe", "ignore"],
+    env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, HF_HUB_OFFLINE: "1" },
+  });
+  let pending: ((speech: boolean | undefined) => void) | undefined;
+  let closed = false;
+  const close = () => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    child.kill("SIGKILL");
+    pending?.(undefined);
+  };
+  child.once("error", close);
+  child.once("exit", close);
+  child.stdin.on("error", close);
+  child.stdout.on("error", close);
+  let line = "";
+  child.stdout.on("data", (data: Buffer) => {
+    line += data.toString();
+    if (line === "1\n" || line === "0\n") {
+      pending?.(line === "1\n");
+      line = "";
+    } else if (line.length > 1) {
+      close();
+    }
+  });
+  function detect(pcm: Buffer) {
+    if (closed || pending || !pcm.length || pcm.length > 5760000) {
+      throw new Error("speech detection unavailable");
+    }
+    return new Promise<boolean>((resolve, reject) => {
+      const timer = setTimeout(close, 30000);
+      pending = (speech) => {
+        clearTimeout(timer);
+        pending = undefined;
+        if (speech === undefined) {
+          reject(new Error("speech detection failed"));
+        } else {
+          resolve(speech);
+        }
+      };
+      const size = Buffer.alloc(4);
+      size.writeUInt32LE(pcm.length);
+      child.stdin.write(size);
+      child.stdin.write(pcm);
+    });
+  }
+  return { detect, close };
+}
