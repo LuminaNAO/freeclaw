@@ -188,6 +188,11 @@ export function wordMatch(sentence, text) {
   const words = (s) =>
     s
       .toLowerCase()
+      .replace(/(\d)\s*\+\s*(?=\d)/g, "$1 plus ")
+      .replace(
+        /\b[0-9]\b/g,
+        (digit) => "zero one two three four five six seven eight nine".split(" ")[Number(digit)],
+      )
       .replace(/[^a-z0-9' ]+/g, " ")
       .split(/\s+/)
       .filter(Boolean);
@@ -256,11 +261,20 @@ export function agentTranscriptFile(dm, leftAt, raw = false) {
 
 /** Transcript lines: [{ speaker, text }] from "[m:ss] Name: text" lines. */
 export function parseTranscript(body) {
-  return body
-    .split("\n")
-    .map((l) => l.match(/^\[\d+:\d{2}\] ([^:]+): (.*)$/))
-    .filter(Boolean)
-    .map((m) => ({ speaker: m[1].trim(), text: m[2] }));
+  const lines = [];
+  let current;
+  for (const line of body.split(/\r?\n/)) {
+    const match = line.match(/^\[\d+:\d{2}\] ([^:]+): (.*)$/);
+    if (match) {
+      current = { speaker: match[1].trim(), text: match[2] };
+      lines.push(current);
+    } else if (!line.trim() || line.startsWith("[")) {
+      current = undefined;
+    } else if (current) {
+      current.text += ` ${line.trim()}`;
+    }
+  }
+  return lines;
 }
 
 /** Every sentence must be found (>= 80%) in the concatenated lines of its speaker. */

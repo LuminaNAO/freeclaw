@@ -71,6 +71,15 @@ describe("group call loop test verdict", () => {
     ]);
   });
 
+  it("preserves wrapped utterances and recognises numeric speech without merging speakers", () => {
+    expect(parseTranscript("[0:00] A: One\ncontinued\n[0:02] B: Two\n\nfooter")).toEqual([
+      { speaker: "A", text: "One continued" },
+      { speaker: "B", text: "Two" },
+    ]);
+    expect(wordMatch("two plus three", "2+3")).toBe(1);
+    expect(wordMatch("two plus three", "2-3")).toBeLessThan(0.8);
+  });
+
   it("fuzzy word match tolerates one-letter slips and ignores case and punctuation", () => {
     expect(wordMatch("The quarterly budget meeting", "the quartely budget. Meeting!")).toBe(1);
     expect(wordMatch("move it to thursday", "move it to friday")).toBe(0.75);
