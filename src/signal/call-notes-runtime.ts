@@ -151,6 +151,7 @@ export function startSignalCallNotes(params: {
    * allowFrom or groupPolicy / groupAllowFrom, and the trust gate), the same check that decides
    * whether the transcript reaches the session. No call allow list (operator, 13 Dec 2026).
    */
+  visible?: (key: string, chat: string) => readonly string[];
   checkCallConversation: (conversation: CallConversation) => Promise<CallConversationAccess>;
   injectCallTranscript: (p: { peer: CallNotesPeer; text: string }) => Promise<boolean>;
   injectGroupCallTranscript?: (p: GroupCallTranscriptTarget) => Promise<boolean>;
@@ -317,8 +318,7 @@ export function startSignalCallNotes(params: {
     armed &&
     self &&
     /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(self) &&
-    settings?.classifierModel &&
-    settings.python &&
+    settings?.python &&
     settings.worker &&
     path.isAbsolute(settings.python) &&
     path.isAbsolute(settings.worker) &&
@@ -328,7 +328,7 @@ export function startSignalCallNotes(params: {
   );
   if (armed && !configured) {
     error(
-      "call voice unavailable: check accountUuid, Pipecat python/worker, classifierModel and Kokoro; continuing silent notes",
+      "call voice unavailable: check accountUuid, Pipecat python/worker, Sonnet and Kokoro; continuing silent notes",
     );
   }
   const core: CallNotesCore = createCallNotesCore({
@@ -369,7 +369,8 @@ export function startSignalCallNotes(params: {
                   settings,
                   conversation,
                   root: audioRoot,
-                  log,
+                  visible: params.visible,
+                  log: (line) => log(`${new Date().toISOString()} ${line}`),
                   fail,
                   allowed: async (id) =>
                     Boolean(

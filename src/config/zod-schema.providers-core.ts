@@ -1007,6 +1007,7 @@ export const SignalCallNotesSchema = z
         enabled: z.boolean().optional(),
         python: z.string().optional(),
         worker: z.string().optional(),
+        model: z.string().trim().min(1).optional(),
         classifierModel: z.string().trim().min(1).optional(),
         name: z.string().trim().min(1).optional(),
       })

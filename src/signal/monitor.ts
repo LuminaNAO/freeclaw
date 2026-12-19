@@ -397,6 +397,7 @@ export async function deliverReplies(params: {
   textLimit: number;
   chunkMode: "length" | "newline";
   /** desktop-link §4 `delivered`: told the signal-cli timestamp of each successful send. */
+  onVisible?: (text: string) => void;
   onSent?: (messageTimestamp: number) => void;
 }) {
   const { replies, target, baseUrl, account, accountId, runtime, maxBytes, textLimit, chunkMode } =
@@ -407,6 +408,7 @@ export async function deliverReplies(params: {
     const content = args[1];
     try {
       const result = await sendMessageSignal(...args);
+      params.onVisible?.(content);
       if (typeof result?.timestamp === "number" && Number.isFinite(result.timestamp)) {
         try {
           params.onSent?.(result.timestamp);
@@ -781,6 +783,7 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
     const agentPeers = createSignalAgentPeers({ accountId: accountInfo.accountId, runtime });
 
     const handleEvent = createSignalEventHandler({
+      voiceContext: callNotesActive && callNotesConfig?.interactive?.enabled === true,
       runtime,
       trustGate,
       agentPeers,
@@ -822,6 +825,7 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
         textLimit,
         chunkMode,
         mediaMaxBytes,
+        visible: handleEvent.visible,
         checkCallConversation: handleEvent.checkCallConversation,
         injectCallTranscript: handleEvent.injectCallTranscript,
         injectGroupCallTranscript: handleEvent.injectGroupCallTranscript,

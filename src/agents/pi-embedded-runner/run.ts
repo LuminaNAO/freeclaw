@@ -913,6 +913,9 @@ export async function runEmbeddedPiAgent(
         // Hoisted so the retry-limit error path can use the most recent API total.
         let lastTurnTotal: number | undefined;
         while (true) {
+          if (params.singlePassToolGuard && runLoopIterations > 0) {
+            throw new Error("non-replayable turn");
+          }
           if (runLoopIterations >= MAX_RUN_LOOP_ITERATIONS) {
             const message =
               `Exceeded retry limit after ${runLoopIterations} attempts ` +
@@ -958,6 +961,7 @@ export async function runEmbeddedPiAgent(
             (onWatchdogArmed, setupAbortSignal) =>
               runWithProviderRetryBudget(providerRetryBudget, () =>
                 runEmbeddedAttempt({
+                  singlePassToolGuard: params.singlePassToolGuard,
                   onWatchdogArmed,
                   setupAbortSignal,
                   sessionId: params.sessionId,

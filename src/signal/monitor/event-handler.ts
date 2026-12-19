@@ -54,6 +54,7 @@ import {
 import { buildSignalDirectSessionKey, resolveSignalInboundRoute } from "../inbound-route.js";
 import { sendMessageSignal, sendReadReceiptSignal, sendTypingSignal } from "../send.js";
 import type { SignalTrustedSender } from "../trust/gate.js";
+import { visibleSignalTurns } from "../voice-context.js";
 import { handleSignalDirectMessageAccess, resolveSignalAccessState } from "./access-policy.js";
 import type {
   SignalCallNotesHooks,
@@ -89,6 +90,7 @@ function formatAttachmentSummaryPlaceholder(contentTypes: Array<string | undefin
 }
 
 export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
+  const visible = deps.voiceContext ? visibleSignalTurns() : undefined;
   type SignalInboundEntry = {
     senderName: string;
     senderDisplay: string;
@@ -330,6 +332,23 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     // desktop-link §4 `delivered`: remember the run this turn started so its final reply's
     // Signal timestamp can be reported. Observation only; delivery is unchanged.
     let desktopRunId: string | undefined;
+    const record = (speaker: string, text: string) => {
+      if (!visible || entry.callTranscript) {
+        return;
+      }
+      try {
+        visible.append(storePath, route.sessionKey, signalToRaw, speaker, text);
+      } catch {
+        logVerbose("signal: visible turn unavailable");
+      }
+    };
+    let recorded = false;
+    function recordUser() {
+      if (!recorded) {
+        recorded = true;
+        record(entry.senderDisplay, entry.bodyText);
+      }
+    }
     const { dispatcher, replyOptions, markDispatchIdle } = createReplyDispatcherWithTyping({
       ...prefixOptions,
       humanDelay: resolveHumanDelayConfig(deps.cfg, route.agentId),
@@ -339,6 +358,14 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
         const runId = info?.kind !== "tool" ? desktopRunId : undefined;
         await deps.deliverReplies({
           replies: [payload],
+          ...(visible && info?.kind !== "tool" && !payload.isReasoning && !payload.isError
+            ? {
+                onVisible: (text: string) => {
+                  recordUser();
+                  record("assistant", text);
+                },
+              }
+            : {}),
           target: ctxPayload.To,
           baseUrl: deps.baseUrl,
           account: deps.account,
@@ -389,6 +416,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
         onModelSelected,
       },
     });
+    recordUser();
     markDispatchIdle();
     if (!queuedFinal) {
       if (entry.isGroup && historyKey) {
@@ -1289,6 +1317,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
   return Object.assign(handleEvent, {
     injectCallTranscript,
     injectGroupCallTranscript,
+    visible: visible?.read,
     checkCallConversation,
     setCallNotesHooks,
   });

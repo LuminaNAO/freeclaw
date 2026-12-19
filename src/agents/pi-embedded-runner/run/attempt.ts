@@ -1663,6 +1663,16 @@ export async function runEmbeddedAttempt(
             silentReplyReason ??= "no_action";
           },
         });
+    const guard = params.singlePassToolGuard;
+    if (guard) {
+      for (const tool of toolsRaw) {
+        const execute = tool.execute.bind(tool);
+        tool.execute = async (...args) => {
+          await guard();
+          return execute(...args);
+        };
+      }
+    }
     const toolsEnabled = supportsModelTools(params.model);
     const tools = sanitizeToolsForGoogle({
       tools: toolsEnabled ? toolsRaw : [],
@@ -1928,6 +1938,12 @@ export async function runEmbeddedAttempt(
         agentDir,
         cfg: params.config,
       });
+      if (guard) {
+        settingsManager.applyOverrides({
+          retry: { enabled: false },
+          compaction: { enabled: false },
+        });
+      }
       applyPiAutoCompactionGuard({
         settingsManager,
         contextEngineInfo: params.contextEngine?.info,

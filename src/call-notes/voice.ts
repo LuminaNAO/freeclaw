@@ -13,7 +13,7 @@ export type VoicePort = {
   settleMs: number;
 };
 export type VoiceQuestion = {
-  afterActivation?: boolean;
+  activation: AbortSignal;
   speaker: string;
   text: string;
   history: readonly string[];
@@ -23,7 +23,9 @@ export type VoiceOps = {
   name: string;
   allowed: (id: string) => Promise<boolean>;
   transcribe: (pcm: Buffer, signal: AbortSignal) => Promise<string>;
-  addressed: (question: VoiceQuestion) => Promise<boolean>;
+  prepare?: (signal: AbortSignal) => Promise<void>;
+  human?: (from: number, to: number, speaker: string, text: string) => void;
+  played?: (at: number, pcm: Buffer, completeText?: string) => void;
   answer: (question: VoiceQuestion, clause: (text: string) => void) => Promise<void>;
   disposeSpeech?: () => void;
   synthesize: (text: string, signal: AbortSignal) => Promise<Buffer>;
@@ -67,45 +69,54 @@ export function modeCommand(text: string, name: string) {
 /** Ordered commands survive barge-in; only replies are generation-scoped. Never hold up the independent note recorder. */
 export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   let generation = 0,
-    active = false,
     closed = false,
     pending = 0;
   const lifetime = new AbortController();
   let commands = Promise.resolve();
   let controller = new AbortController();
-  let activation: { id: string; at: number } | undefined;
-  const history: string[] = [];
+  type Live = { speaker: string; text: string; seq: number };
+  type Activation = {
+    life: AbortController;
+    queue: Live[];
+    ready: boolean;
+    busy: boolean;
+    watermark: number;
+  };
+  let active: Activation | undefined;
+  const transcript: string[] = [];
   const recent: { text: string; until: number }[] = [];
-  const interrupt = () => {
+  function interrupt() {
     if (closed) {
       return;
     }
     controller.abort();
     port.stop(generation++);
     controller = new AbortController();
-  };
-  const close = () => {
-    if (!closed) {
-      interrupt();
-      closed = true;
-      lifetime.abort();
-      ops.disposeSpeech?.();
-      history.length = 0;
-      recent.length = 0;
+  }
+  function off() {
+    active?.life.abort();
+    active = undefined;
+  }
+  function close() {
+    if (closed) {
+      return;
     }
-  };
-  // Call-scoped, not generation-scoped: speech cancels a waiting playback,
-  // never starts a second Kokoro job. Defer even synchronous startup errors.
-  const acknowledgement = "I am listening.";
+    interrupt();
+    off();
+    closed = true;
+    lifetime.abort();
+    ops.disposeSpeech?.();
+  }
+  const ack = "Interactive mode enabled, building context";
   const prepared = Promise.resolve()
     .then(async () => {
       lifetime.signal.throwIfAborted();
       ops.log("voice why=ack-preparing");
-      const audio = await ops.synthesize(acknowledgement, lifetime.signal);
-      lifetime.signal.throwIfAborted();
+      const audio = await ops.synthesize(ack, lifetime.signal);
       if (!audio.length || audio.length > 5760000 || audio.length % 2) {
-        throw new Error("invalid acknowledgement");
+        throw new Error("invalid speech");
       }
+      lifetime.signal.throwIfAborted();
       ops.log("voice why=ack-ready");
       return audio;
     })
@@ -116,6 +127,144 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       }
       return undefined;
     });
+  async function speak(part: string, speaker: string, signal: AbortSignal, id: number) {
+    signal.throwIfAborted();
+    const audio = part === ack ? await prepared : await ops.synthesize(part, signal);
+    signal.throwIfAborted();
+    if (!audio?.length || audio.length > 5760000 || audio.length % 2) {
+      throw new Error("invalid speech");
+    }
+    if (!(await ops.allowed(speaker))) {
+      throw new Error("revoked");
+    }
+    signal.throwIfAborted();
+    recent.push({ text: words(part), until: Date.now() + audio.length / 96 + 5000 });
+    if (recent.length > 16) {
+      recent.shift();
+    }
+    let sent = 0;
+    const at = Date.now();
+    try {
+      while (sent < audio.length) {
+        signal.throwIfAborted();
+        const frame = Buffer.alloc(1920);
+        audio.copy(frame, 0, sent, sent + 1920);
+        port.frame(id, frame);
+        sent += 1920;
+        if (sent === 1920) {
+          ops.log("voice why=playback-start");
+        }
+        await delay(20, undefined, { signal });
+      }
+    } finally {
+      if (sent) {
+        const complete = sent >= audio.length && !signal.aborted;
+        ops.played?.(at, audio.subarray(0, sent), complete ? part : undefined);
+        transcript.push(JSON.stringify({ at, agent: complete ? part : "[interrupted]" }));
+      }
+    }
+  }
+  async function pump(a: Activation) {
+    if (a !== active || a.busy || !a.ready || pending) {
+      return;
+    }
+    a.busy = true;
+    try {
+      while (a === active && !pending && a.queue.length) {
+        const { speaker, text, seq } = a.queue.shift()!;
+        const signal = controller.signal,
+          id = generation;
+        const history = transcript.slice(a.watermark, seq);
+        a.watermark = seq + 1;
+        let output = Promise.resolve(),
+          length = 0,
+          accepting = true;
+        try {
+          if (!(await ops.allowed(speaker))) {
+            continue;
+          }
+          signal.throwIfAborted();
+          ops.log("voice why=agent-start");
+          await ops.answer(
+            { speaker, text, history, signal, activation: a.life.signal },
+            (value) => {
+              const part = value.trim();
+              if (
+                !accepting ||
+                signal.aborted ||
+                !part ||
+                part === "NO_REPLY" ||
+                length + part.length > 1600
+              ) {
+                return;
+              }
+              length += part.length;
+              output = output
+                .then(() => speak(part, speaker, signal, id))
+                .catch(() => {
+                  if (!signal.aborted) {
+                    interrupt();
+                  }
+                });
+            },
+          );
+          accepting = false;
+          await output;
+          signal.throwIfAborted();
+          port.drain?.();
+          ops.log("voice why=playback-complete");
+          // The agent session itself contains the answer. Don't inject that answer again.
+          if (!a.queue.length) {
+            a.watermark = transcript.length;
+          }
+        } catch {
+          if (!signal.aborted) {
+            ops.log("voice why=response-failed");
+            interrupt();
+          }
+        } finally {
+          accepting = false;
+        }
+      }
+    } finally {
+      a.busy = false;
+    }
+  }
+  async function activate(a: Activation, speaker: string, initial: AbortSignal, id: number) {
+    const signal = a.life.signal;
+    try {
+      const announcement = speak(ack, speaker, initial, id).catch(() => {
+        if (!initial.aborted) {
+          throw new Error("speech");
+        }
+      });
+      ops.log("voice why=context-start");
+      await Promise.all([announcement, ops.prepare?.(signal)]);
+      signal.throwIfAborted();
+      ops.log("voice why=context-loaded");
+      await commands;
+      signal.throwIfAborted();
+      const ready = controller.signal;
+      try {
+        await speak("Agent ready", speaker, ready, generation);
+        port.drain?.();
+      } catch {
+        if (!ready.aborted) {
+          throw new Error("speech");
+        }
+      }
+      signal.throwIfAborted();
+      ops.log("voice why=ready");
+      a.ready = true;
+      void pump(a);
+    } catch {
+      if (a === active) {
+        off();
+        interrupt();
+        ops.log("voice why=context-failed");
+      }
+    }
+  }
   async function handle(
     pcm: Buffer,
     from: number,
@@ -156,12 +305,13 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         return;
       }
       signal.throwIfAborted();
+      if (text) {
+        ops.human?.(from, to, speaker, text);
+      }
       const mode = modeCommand(text, ops.name);
       if (mode === "off") {
         ops.log("voice why=mode-off");
-        activation = undefined;
-        active = false;
-        history.length = 0;
+        off();
         return;
       }
       const normalized = words(text);
@@ -177,137 +327,32 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         ops.log("voice why=transcription-filtered");
         return;
       }
-      if (!mode && !active) {
-        ops.log("voice why=inactive");
-        return;
-      }
+      const seq = transcript.push(JSON.stringify({ from, to, speaker, text })) - 1;
       if (mode === "on") {
+        if (active) {
+          return;
+        }
         ops.log("voice why=mode-on");
-        activation = { id: speaker, at: Date.now() };
-        active = true;
-      }
-      if (replySignal.aborted) {
-        ops.log("voice why=turn-cancelled");
-      } else {
-        void respond(text, speaker, mode === "on", id, replySignal);
+        active = {
+          life: new AbortController(),
+          queue: [],
+          busy: false,
+          ready: false,
+          watermark: 0,
+        };
+        void activate(active, speaker, replySignal, id);
+      } else if (active) {
+        if (active.queue.length >= 16) {
+          off();
+          ops.log("voice why=queue-full");
+          return;
+        }
+        active.queue.push({ speaker, text, seq });
       }
     } catch {
       if (!signal.aborted && stage === "transcription") {
         ops.log("voice why=transcription-failed");
       } else if (!signal.aborted) {
-        close();
-        ops.fail(stage);
-      }
-    }
-  }
-  async function respond(
-    text: string,
-    speaker: string,
-    activate: boolean,
-    id: number,
-    signal: AbortSignal,
-  ) {
-    let stage = "classification";
-    try {
-      const afterActivation =
-        !activate && activation?.id === speaker && Date.now() - activation.at < 30000;
-      if (!activate) {
-        activation = undefined;
-      }
-      const question = { text, speaker, signal, history: history.slice(), afterActivation };
-      let ack: Buffer | undefined;
-      if (activate) {
-        stage = "playback";
-        ack = await prepared;
-        signal.throwIfAborted();
-        if (!ack) {
-          return;
-        }
-      } else {
-        const addressed = await ops.addressed(question);
-        signal.throwIfAborted();
-        if (!addressed) {
-          return;
-        }
-      }
-      signal.throwIfAborted();
-      stage = "policy";
-      if (!(await ops.allowed(speaker))) {
-        ops.log("voice why=policy-denied");
-        return;
-      }
-      signal.throwIfAborted();
-      let output = Promise.resolve(),
-        spoken = "";
-      const clause = (value: string) => {
-        const part = value.trim();
-        if (signal.aborted || !part || spoken.length + part.length > 1600 || part === "NO_REPLY") {
-          return;
-        }
-        spoken += ` ${part}`;
-        output = output
-          .then(async () => {
-            signal.throwIfAborted();
-            if (!ack) {
-              ops.log("voice why=synthesis-start");
-            }
-            const audio = ack ?? (await ops.synthesize(part, signal));
-            signal.throwIfAborted();
-            if (!audio.length || audio.length > 5760000) {
-              throw new Error("invalid speech");
-            }
-            const echo = { text: words(part), until: Date.now() + audio.length / 96 + 5000 };
-            recent.push(echo);
-            if (recent.length > 16) {
-              recent.shift();
-            }
-            for (let offset = 0; offset < audio.length; offset += 1920) {
-              signal.throwIfAborted();
-              const frame = Buffer.alloc(1920);
-              audio.copy(frame, 0, offset, offset + 1920);
-              port.frame(id, frame);
-              if (!offset) {
-                ops.log("voice why=playback-start");
-              }
-              await delay(20, undefined, { signal });
-            }
-          })
-          .catch(() => {
-            if (!signal.aborted) {
-              close();
-              ops.fail("speech playback");
-            }
-          });
-      };
-      stage = "response";
-      if (activate) {
-        clause(acknowledgement);
-      } else {
-        ops.log("voice why=agent-start");
-        await ops.answer(question, clause);
-        signal.throwIfAborted();
-        ops.log(spoken ? "voice why=agent-output" : "voice why=agent-empty");
-      }
-      stage = "playback";
-      await output;
-      signal.throwIfAborted();
-      port.drain?.();
-      if (spoken) {
-        ops.log("voice why=playback-complete");
-      }
-      if (!activate && spoken) {
-        history.push(`${speaker}: ${text}`, `assistant:${spoken}`);
-        history.splice(0, Math.max(0, history.length - 10));
-      }
-    } catch {
-      if (signal.aborted) {
-        ops.log(`voice why=${stage}-cancelled`);
-      } else if (stage === "classification" || stage === "response") {
-        ops.log(`voice why=${stage}-failed`);
-        if (id === generation) {
-          interrupt();
-        }
-      } else {
         close();
         ops.fail(stage);
       }
@@ -331,7 +376,12 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         settleUntil = Date.now() + port.settleMs;
       commands = commands
         .then(() => handle(pcm, from, to, id, signal, settleUntil))
-        .finally(() => pending--);
+        .finally(() => {
+          pending--;
+          if (active) {
+            void pump(active);
+          }
+        });
     },
   };
 }

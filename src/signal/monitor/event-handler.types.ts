@@ -95,6 +95,7 @@ export type SignalReceivePayload = {
 };
 
 export type SignalEventHandlerDeps = {
+  voiceContext?: boolean;
   runtime: RuntimeEnv;
   /** Ingress trust gate (ARCH §4.4); runs before every other access or sink decision. */
   trustGate: SignalTrustGate;
@@ -142,6 +143,7 @@ export type SignalEventHandlerDeps = {
     maxBytes: number;
     textLimit: number;
     /** desktop-link §4 `delivered`: told the Signal timestamp of each successful send. */
+    onVisible?: (text: string) => void;
     onSent?: (messageTimestamp: number) => void;
   }) => Promise<void>;
   resolveSignalReactionTargets: (reaction: SignalReactionMessage) => SignalReactionTarget[];

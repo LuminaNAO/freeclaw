@@ -72,10 +72,10 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON)(
       const log = vi.fn();
       const answer = vi.fn(async (_q: unknown, say: (value: string) => void) => say("Five."));
       const synthesize = vi.fn(async (text: string) => {
-        if (text === "I am listening.") {
-          await delay(7000);
+        if (text === "Interactive mode enabled, building context") {
+          await delay(100);
         }
-        return speech;
+        return text === "Five." ? speech : speech.subarray(0, 1920);
       });
       close = startVoiceWorker({
         python: process.env.CALL_VOICE_PYTHON!,
@@ -94,7 +94,6 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON)(
               count++
             ];
           },
-          addressed: async ({ text }) => text === "What is two plus three?",
           answer,
           synthesize,
         },
@@ -106,7 +105,11 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON)(
         timeout: 8000,
       });
       expect(log).toHaveBeenCalledWith("voice why=mode-off");
-      expect(synthesize.mock.calls.map(([text]) => text)).toEqual(["I am listening.", "Five."]);
+      expect(synthesize.mock.calls.map(([text]) => text)).toEqual([
+        "Interactive mode enabled, building context",
+        "Agent ready",
+        "Five.",
+      ]);
       expect(answer).toHaveBeenCalledTimes(1);
       expect(stop).toHaveBeenCalledWith(1);
       expect(stop).toHaveBeenCalledWith(2);

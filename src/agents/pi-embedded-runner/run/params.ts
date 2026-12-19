@@ -63,6 +63,8 @@ export type RunEmbeddedPiAgentParams = {
   /** Require explicit message tool targets (no implicit last-route sends). */
   requireExplicitMessageTarget?: boolean;
   /** If true, omit the message tool from the tool list. */
+  /** Non-replayable turn: recheck the principal immediately before every tool. */
+  singlePassToolGuard?: () => Promise<void>;
   disableMessageTool?: boolean;
   /**
    * The run has a reply target (inbound channel message, heartbeat, cron with delivery). Only such runs are
