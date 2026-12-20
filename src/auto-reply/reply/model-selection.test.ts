@@ -187,11 +187,11 @@ describe("createModelSelectionState parent inheritance", () => {
     expect(state.model).toBe("gpt-4o");
   });
 
-  it("skips stored override when heartbeat override was resolved", async () => {
+  it("keeps the stored provider and model ahead of a resolved heartbeat preference", async () => {
     const state = await resolveHeartbeatStoredOverrideState(true);
 
-    expect(state.provider).toBe("anthropic");
-    expect(state.model).toBe("claude-opus-4-5");
+    expect(state.provider).toBe("openai");
+    expect(state.model).toBe("gpt-4o");
   });
 });
 

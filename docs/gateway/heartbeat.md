@@ -211,7 +211,7 @@ Use `accountId` to target a specific account on multi-account channels like Tele
 ### Field notes
 
 - `every`: heartbeat interval (duration string; default unit = minutes).
-- `model`: optional model override for heartbeat runs (`provider/model`). It applies to the heartbeat turn only; the pre-turn compaction of the heartbeat session runs on the session's own model (see `compactAt`).
+- `model`: preferred model for heartbeat runs (`provider/model`). A valid stored session or inherited parent model takes precedence, including on main-session scheduled wakes. It applies to the heartbeat turn only; the pre-turn compaction of the heartbeat session runs on the session's own model (see `compactAt`).
 - `includeReasoning`: when enabled, also deliver the separate `Reasoning:` message when available (same shape as `/reasoning on`).
 - `lightContext`: when true, heartbeat runs use lightweight bootstrap context and keep only `HEARTBEAT.md` from workspace bootstrap files.
 - `session`: optional session key for heartbeat runs.

@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { loadSessionStore, resolveSessionKey } from "../config/sessions.js";
 import { registerGroupIntroPromptCases } from "./reply.triggers.group-intro-prompts.cases.js";
 import { registerTriggerHandlingUsageSummaryCases } from "./reply.triggers.trigger-handling.filters-usage-summary-current-model-provider.cases.js";
@@ -234,40 +234,6 @@ describe("trigger handling", () => {
         getRunEmbeddedPiAgentMock().mockClear();
       }
 
-      const modelCases = [
-        {
-          label: "heartbeat-override",
-          setup: (cfg: ReturnType<typeof makeCfg>) => {
-            cfg.agents = {
-              ...cfg.agents,
-              defaults: {
-                ...cfg.agents?.defaults,
-                heartbeat: { model: "anthropic/claude-haiku-4-5-20251001" },
-              },
-            };
-          },
-          expected: { provider: "anthropic", model: "claude-haiku-4-5-20251001" },
-        },
-        {
-          label: "stored-override",
-          setup: () => undefined,
-          expected: { provider: "openai", model: "gpt-5.2" },
-        },
-      ] as const;
-
-      for (const testCase of modelCases) {
-        mockEmbeddedOkPayload();
-        runEmbeddedPiAgentMock.mockClear();
-        const cfg = makeCfg(home);
-        cfg.session = { ...cfg.session, store: join(home, `${testCase.label}.sessions.json`) };
-        await writeStoredModelOverride(cfg);
-        testCase.setup(cfg);
-        await getReplyFromConfig(BASE_MESSAGE, { isHeartbeat: true }, cfg);
-
-        const call = runEmbeddedPiAgentMock.mock.calls[0]?.[0];
-        expect(call?.provider).toBe(testCase.expected.provider);
-        expect(call?.model).toBe(testCase.expected.model);
-      }
       {
         const storePath = join(home, "compact-main.sessions.json");
         const cfg = makeCfg(home);
@@ -489,6 +455,55 @@ describe("trigger handling", () => {
       expect(inlineRunEmbeddedPiAgentMock).toHaveBeenCalled();
       const prompt = inlineRunEmbeddedPiAgentMock.mock.calls.at(-1)?.[0]?.prompt ?? "";
       expect(prompt).toContain("/status");
+    });
+  });
+  it("respects main session pins on heartbeat and scheduled wakes", async () => {
+    // Reload after the harness installs its embedded runner mocks.
+    vi.resetModules();
+    const { getReplyFromConfig: reply } = await import("./reply.js");
+    await withTempHome(async (home) => {
+      const heartbeatModel = "anthropic/claude-haiku-4-5-20251001";
+      const stored = { provider: "openai", model: "gpt-5.2" };
+      const modelCases = [
+        {
+          label: "heartbeat-unpinned",
+          pinned: false,
+          expected: { provider: "anthropic", model: "claude-haiku-4-5-20251001" },
+        },
+        { label: "heartbeat-pinned", pinned: true, expected: stored },
+        { label: "no-preference", pinned: true, expected: stored },
+        { label: "cron-event", pinned: true, expected: stored },
+      ] as const;
+
+      for (const testCase of modelCases) {
+        mockEmbeddedOkPayload();
+        getRunEmbeddedPiAgentMock().mockClear();
+        const cfg = makeCfg(home);
+        cfg.session = { ...cfg.session, store: join(home, `${testCase.label}.sessions.json`) };
+        if (testCase.pinned) {
+          await writeStoredModelOverride(cfg);
+        }
+        if (testCase.label !== "no-preference") {
+          cfg.agents = {
+            ...cfg.agents,
+            defaults: { ...cfg.agents?.defaults, heartbeat: { model: heartbeatModel } },
+          };
+        }
+        const cron = testCase.label === "cron-event";
+        await reply(
+          {
+            ...BASE_MESSAGE,
+            Provider: cron ? "cron-event" : "heartbeat",
+            SessionKey: MAIN_SESSION_KEY,
+          },
+          { isHeartbeat: true, heartbeatModelOverride: cron ? heartbeatModel : undefined },
+          cfg,
+        );
+
+        const call = getRunEmbeddedPiAgentMock().mock.calls[0]?.[0];
+        expect(call?.provider).toBe(testCase.expected.provider);
+        expect(call?.model).toBe(testCase.expected.model);
+      }
     });
   });
 });

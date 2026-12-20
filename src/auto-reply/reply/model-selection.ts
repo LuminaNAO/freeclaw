@@ -286,8 +286,7 @@ export async function createModelSelectionState(params: {
   provider: string;
   model: string;
   hasModelDirective: boolean;
-  /** True when heartbeat.model was explicitly resolved for this run.
-   *  In that case, skip session-stored overrides so the heartbeat selection wins. */
+  /** Preserve the heartbeat preference across default-model reloads. */
   hasResolvedHeartbeatModelOverride?: boolean;
 }): Promise<ModelSelectionState> {
   const { agentCfg, sessionEntry, sessionStore, sessionKey, parentSessionKey, storePath } = params;
@@ -391,11 +390,9 @@ export async function createModelSelectionState(params: {
     sessionKey,
     parentSessionKey,
   });
-  // Skip stored session model override only when an explicit heartbeat.model
-  // was resolved. Heartbeat runs without heartbeat.model should still inherit
-  // the regular session/parent model override behavior.
-  const skipStoredOverride = params.hasResolvedHeartbeatModelOverride === true;
-  if (storedOverride?.model && !skipStoredOverride) {
+  // Heartbeats and main-session cron wakes share the session transcript. Honor its
+  // model before resolving context limits so a smaller heartbeat window cannot force compaction.
+  if (storedOverride?.model) {
     const ref = normalizeModelRef(storedOverride.provider || defaultProvider, storedOverride.model);
     if (allowAny || allowedModelKeys.has(modelKey(ref.provider, ref.model))) {
       provider = ref.provider;
