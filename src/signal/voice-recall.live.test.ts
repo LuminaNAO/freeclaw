@@ -11,7 +11,7 @@ import {
 } from "../agents/test-helpers/pi-embedded-runner-e2e-fixtures.js";
 import { createVoiceSession } from "../call-notes/voice.js";
 import type { OpenClawConfig } from "../config/config.js";
-import { speechPortal } from "./speech-portal.js";
+import { speechPortal } from "../media/speech-portal.js";
 import { voiceOps } from "./voice-ops.js";
 
 function required(name: string) {

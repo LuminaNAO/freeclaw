@@ -5,7 +5,7 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { createVoiceSession } from "../call-notes/voice.js";
 import { wavHeader } from "../call-notes/wav.js";
-import { speechPortal } from "./speech-portal.js";
+import { speechPortal } from "../media/speech-portal.js";
 import { voiceOps } from "./voice-ops.js";
 
 const pcm = Buffer.alloc(48000, 1);

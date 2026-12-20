@@ -55,7 +55,7 @@ function ttsUsage(): ReplyPayload {
       `• /tts audio <text> — Generate audio from text\n\n` +
       `**Providers:**\n` +
       `• qwen3 — Local Qwen3 TTS (GPU, requires script path)\n` +
-      `• kokoro — Local Kokoro TTS (CPU-friendly, requires script path)\n\n` +
+      `• kokoro — Kokoro TTS (local script or speech portal)\n\n` +
       `**Text Limit (default: 1500, max: 4096):**\n` +
       `When text exceeds the limit:\n` +
       `• Summary ON: AI summarizes, then generates audio\n` +

@@ -461,6 +461,7 @@ export async function dispatchReplyFromConfig(params: {
           onToolResult: (payload: ReplyPayload) => {
             const run = async () => {
               const ttsPayload = await maybeApplyTtsToPayload({
+                signal: params.replyOptions?.abortSignal,
                 payload,
                 cfg,
                 channel: ttsChannel,
@@ -497,6 +498,7 @@ export async function dispatchReplyFromConfig(params: {
                 blockCount++;
               }
               const ttsPayload = await maybeApplyTtsToPayload({
+                signal: context?.abortSignal ?? params.replyOptions?.abortSignal,
                 payload,
                 cfg,
                 channel: ttsChannel,
@@ -527,6 +529,7 @@ export async function dispatchReplyFromConfig(params: {
           continue;
         }
         const ttsReply = await maybeApplyTtsToPayload({
+          signal: params.replyOptions?.abortSignal,
           payload: reply,
           cfg,
           channel: ttsChannel,
@@ -573,6 +576,7 @@ export async function dispatchReplyFromConfig(params: {
       ) {
         try {
           const ttsSyntheticReply = await maybeApplyTtsToPayload({
+            signal: params.replyOptions?.abortSignal,
             payload: { text: accumulatedBlockText },
             cfg,
             channel: ttsChannel,

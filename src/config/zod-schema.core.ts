@@ -439,6 +439,11 @@ export const TtsConfigSchema = z
       .optional(),
     kokoro: z
       .object({
+        speechPortal: z
+          .string()
+          .trim()
+          .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/)
+          .optional(),
         enabled: z.boolean().optional(),
         scriptPath: z.string().optional(),
         python: z.string().optional(),

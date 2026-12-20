@@ -25,7 +25,7 @@ export const ttsHandlers: GatewayRequestHandlers = {
       const prefsPath = resolveTtsPrefsPath(config);
       const provider = getTtsProvider(config, prefsPath);
       const autoMode = resolveTtsAutoMode({ config, prefsPath });
-      const fallbackProviders = resolveTtsProviderOrder(provider)
+      const fallbackProviders = resolveTtsProviderOrder(provider, config)
         .slice(1)
         .filter((id) => isTtsProviderConfigured(config, id));
       respond(true, {

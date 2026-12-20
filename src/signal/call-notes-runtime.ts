@@ -14,6 +14,7 @@ import type { OpenClawConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { SignalCallNotesConfig } from "../config/types.signal.js";
 import { transcribeAudioFile } from "../media-understanding/transcribe-audio.js";
+import { speechPortal } from "../media/speech-portal.js";
 import type { RuntimeEnv } from "../runtime.js";
 import {
   createSignalGroupCallSource,
@@ -34,7 +35,6 @@ import { resolveSignalInboundRoute } from "./inbound-route.js";
 import type { SignalCallNotesHooks } from "./monitor/event-handler.types.js";
 import { sendMessageSignal } from "./send.js";
 import type { SignalCallEventsSubscription } from "./socket-client.js";
-import { speechPortal } from "./speech-portal.js";
 import { directVoice } from "./voice-direct.js";
 
 export const DEFAULT_CALL_NOTES_MAX_MINUTES = 60;

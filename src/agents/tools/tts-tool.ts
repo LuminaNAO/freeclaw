@@ -27,12 +27,13 @@ export function createTtsTool(opts?: {
       ? "Convert text to speech. Audio is delivered automatically from the tool result — call `no_reply` after a successful call to avoid duplicate messages."
       : `Convert text to speech. Audio is delivered automatically from the tool result — reply with ${SILENT_REPLY_TOKEN} after a successful call to avoid duplicate messages.`,
     parameters: TtsToolSchema,
-    execute: async (_toolCallId, args) => {
+    execute: async (_toolCallId, args, signal) => {
       const params = args as Record<string, unknown>;
       const text = readStringParam(params, "text", { required: true });
       const channel = readStringParam(params, "channel");
       const cfg = opts?.config ?? loadConfig();
       const result = await textToSpeech({
+        signal,
         text,
         cfg,
         channel: channel ?? opts?.agentChannel,

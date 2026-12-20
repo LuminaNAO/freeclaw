@@ -3,10 +3,10 @@ import { resolveUsableCustomProviderApiKey } from "../agents/model-auth.js";
 import type { CallNotesTranscription } from "../call-notes/types.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
-import { readResponseWithLimit } from "../media/read-response-with-limit.js";
+import { readResponseWithLimit } from "./read-response-with-limit.js";
 
 // Accept ancillary chunks, but never partial/streaming WAVs or ambiguous formats.
-function playback(wav: Buffer) {
+function validatedPcm(wav: Buffer) {
   const invalid = new Error("invalid speech audio");
   if (
     wav.toString("latin1", 0, 4) !== "RIFF" ||
@@ -49,6 +49,10 @@ function playback(wav: Buffer) {
   if (!pcm || pcm.length > 2880000) {
     throw invalid;
   }
+  return pcm;
+}
+
+function playback(pcm: Buffer) {
   const output = Buffer.alloc(pcm.length * 2);
   for (let i = 0; i < pcm.length; i += 2) {
     const sample = pcm.readInt16LE(i);
@@ -59,11 +63,14 @@ function playback(wav: Buffer) {
   return output;
 }
 
-export function speechPortal(cfg: OpenClawConfig, provider: string, log: (line: string) => void) {
+type KokoroSettings = { voice: string; lang: string; speed: number };
+
+export function speechPortal(cfg: OpenClawConfig, provider: string, log?: (line: string) => void) {
   async function post(
     endpoint: "speech" | "transcriptions",
     body: FormData | string,
     signal?: AbortSignal,
+    timeoutMs = signal ? 30000 : 120000,
   ) {
     const start = performance.now();
     try {
@@ -108,7 +115,7 @@ export function speechPortal(cfg: OpenClawConfig, provider: string, log: (line: 
           return response;
         },
         signal,
-        timeoutMs: signal ? 30000 : 120000,
+        timeoutMs,
       });
       try {
         if (
@@ -128,10 +135,33 @@ export function speechPortal(cfg: OpenClawConfig, provider: string, log: (line: 
     } catch {
       throw new Error("speech request failed");
     } finally {
-      log(`voice why=portal-${endpoint} ms=${Math.round(performance.now() - start)}`);
+      log?.(`voice why=portal-${endpoint} ms=${Math.round(performance.now() - start)}`);
     }
   }
+  async function requestSpeech(
+    input: string,
+    signal: AbortSignal,
+    { voice, lang, speed }: KokoroSettings,
+    timeoutMs?: number,
+  ) {
+    const wav = await post(
+      "speech",
+      JSON.stringify({ model: "kokoro", input, voice, lang, speed, response_format: "wav" }),
+      signal,
+      timeoutMs,
+    );
+    signal.throwIfAborted();
+    return { wav, pcm: validatedPcm(wav) };
+  }
   return {
+    async synthesizeWav(
+      input: string,
+      signal: AbortSignal,
+      settings: KokoroSettings,
+      timeoutMs: number,
+    ) {
+      return (await requestSpeech(input, signal, settings, timeoutMs)).wav;
+    },
     async transcribe(file: string, signal?: AbortSignal): Promise<CallNotesTranscription> {
       try {
         signal?.throwIfAborted();
@@ -150,18 +180,8 @@ export function speechPortal(cfg: OpenClawConfig, provider: string, log: (line: 
       }
       return { text: undefined, outcome: "failed", reason: "speech transcription failed" };
     },
-    async synthesize(
-      input: string,
-      signal: AbortSignal,
-      { voice, lang, speed }: { voice: string; lang: string; speed: number },
-    ) {
-      const wav = await post(
-        "speech",
-        JSON.stringify({ model: "kokoro", input, voice, lang, speed, response_format: "wav" }),
-        signal,
-      );
-      signal.throwIfAborted();
-      return playback(wav);
+    async synthesize(input: string, signal: AbortSignal, settings: KokoroSettings) {
+      return playback((await requestSpeech(input, signal, settings)).pcm);
     },
   };
 }

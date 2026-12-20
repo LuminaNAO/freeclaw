@@ -20,10 +20,10 @@ import {
   resolveStorePath,
 } from "../config/sessions.js";
 import type { SignalCallNotesConfig } from "../config/types.signal.js";
+import type { speechPortal } from "../media/speech-portal.js";
 import { kokoroTTS } from "../tts/tts-core.js";
 import { resolveTtsConfig } from "../tts/tts.js";
 import { resolveSignalInboundRoute } from "./inbound-route.js";
-import type { speechPortal } from "./speech-portal.js";
 import { warmSpeech } from "./voice-warm.js";
 
 // Use only the already scoped input. Keep the beginning and latest facts of long histories.

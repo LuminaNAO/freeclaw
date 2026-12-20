@@ -1,5 +1,5 @@
 ---
-summary: "Text-to-speech (TTS) for outbound replies with local Qwen3 or Kokoro"
+summary: "Text-to-speech (TTS) for outbound replies with Qwen3 or Kokoro"
 read_when:
   - Enabling text-to-speech for replies
   - Configuring TTS providers or limits
@@ -9,8 +9,8 @@ title: "Text-to-Speech"
 
 # Text-to-speech (TTS)
 
-OpenClaw can turn outbound replies into audio with one of two **local** TTS providers.
-Both run on the gateway host. No API key is needed and no text leaves the machine.
+OpenClaw can synthesize outbound replies locally with Qwen3 or Kokoro, without an API key.
+An optional Kokoro speech portal sends synthesis text to a trusted hosted provider.
 It works anywhere OpenClaw can send audio; Telegram, WhatsApp, Feishu and Signal get a voice-note bubble.
 The audio carries its transcript (the text that was actually spoken, after any summary) as the
 message text, unless the agent's own reply text is sent with it.
@@ -22,7 +22,7 @@ message text, unless the agent's own reply text is sent with it.
 | `qwen3`  | Qwen3-TTS 1.7B VoiceDesign                                           | CUDA GPU (CPU is very slow) | Hosts with an NVIDIA GPU       |
 | `kokoro` | [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0) | CPU, real-time on a laptop  | CPU-only hosts, integrated GPU |
 
-Both providers work the same way: OpenClaw runs a Python script that you install,
+In local mode, both providers work the same way: OpenClaw runs a Python script that you install,
 the script writes a WAV file, and OpenClaw converts it with `ffmpeg` to Opus (voice-note channels)
 or MP3 (everything else). `ffmpeg` must be on the gateway's `PATH`.
 
@@ -36,7 +36,7 @@ still validate, but OpenClaw ignores those providers and uses the local ones ins
   It runs in real time on a laptop-class CPU.
 - **NVIDIA GPU with CUDA**: use `qwen3`. It is larger and slower to start, but you can
   describe the voice in plain language (`instruct`).
-- You can enable both. The selected provider is tried first and the other one is
+- In local mode you can enable both. The selected provider is tried first and the other one is
   used as a fallback (see [Fallback](#fallback)).
 
 ## Is it enabled by default?
@@ -49,6 +49,42 @@ No. Auto-TTS is **off** by default, and both providers are disabled
 
 TTS config lives under `messages.tts` in `openclaw.json`.
 Full schema is in [Gateway configuration](/gateway/configuration).
+
+### Hosted Kokoro for ordinary replies (FCCC)
+
+Use this only with consent to send reply text to the service. Reuse the trusted
+`models.providers["cloudburst-speech"]` entry with its approved HTTPS base URL
+and existing secret reference, resolvable in the target gateway's agent context.
+Use the exact provider key if it differs. Do not put a URL, backend placement or
+credential under `messages.tts`. Keep `ffmpeg` on PATH; no Python, script or
+local model is needed. This does not enable or reconfigure Signal calls.
+
+Merge into `messages` on an isolated test instance, retaining existing consent
+settings. This example leaves automatic audio off:
+
+```json
+{
+  "tts": {
+    "auto": "off",
+    "provider": "kokoro",
+    "kokoro": {
+      "enabled": true,
+      "speechPortal": "cloudburst-speech",
+      "voice": "af_heart",
+      "lang": "a",
+      "speed": 1,
+      "timeoutMs": 60000
+    }
+  }
+}
+```
+
+Operator verification:
+
+1. Save the previous settings and preferences. Run `openclaw config validate` with the new build, then use the normal operator process to apply the test config. Check `/tts status` and `/tts provider`; a saved preference can override the config. Select `/tts provider kokoro` if necessary. Configured status alone does not verify authentication.
+2. In an approved test chat, send `/tts audio This is a hosted speech check.` Confirm audible playback and one authenticated `POST /v1/audio/speech` returning HTTP 200 `audio/wav` (24 kHz mono 16-bit PCM, at most 60 seconds). Check only status and counts, never headers or bodies.
+3. With consent, use `/tts on` in the isolated instance and request a short ordinary reply. Verify the transcript and playable Opus voice note on Signal or Telegram, MP3 on Discord. Restore the previous auto mode immediately.
+4. In an isolated fixture only, repeat with a nonexistent provider (zero requests) and a mock 401 (one request). Expect no audio, no retry and no alternate synthesis. Ordinary replies retain their text. Restore the saved settings and preferences, remove `speechPortal` before reverting to an older schema, and validate again.
 
 ### Kokoro (CPU)
 
@@ -191,11 +227,11 @@ General:
 - `enabled`: legacy toggle (doctor migrates this to `auto`).
 - `mode`: `"final"` (default) or `"all"` (includes tool/block replies).
 - `provider`: `"qwen3"` or `"kokoro"`. If unset (or set to a legacy cloud provider), `qwen3` is
-  the primary and `kokoro` the fallback.
+  the primary and local `kokoro` the fallback.
 - `summaryModel`: optional cheap model for auto-summary; defaults to `agents.defaults.model.primary`.
   - Accepts `provider/model` or a configured model alias.
   - Summaries use your chat model provider, so if that is a cloud model the reply text goes there
-    for summarizing (the audio is still generated locally). Turn summaries off with `/tts summary off`.
+    for summarizing. Turn summaries off with `/tts summary off`.
 - `modelOverrides`: allow the model to emit TTS directives (on by default).
   - `allowProvider` defaults to `false` (provider switching is opt-in).
 - `maxTextLength`: hard cap for TTS input (chars). `/tts audio` fails if exceeded.
@@ -205,6 +241,7 @@ General:
 `kokoro`:
 
 - `enabled`: default `false`.
+- `speechPortal`: optional existing provider key. Overrides local script and Python settings.
 - `scriptPath`: path to the Kokoro script. Falls back to `KOKORO_TTS_SCRIPT`.
 - `python`: interpreter used to run the script. Falls back to `KOKORO_TTS_PYTHON`, then `PYTHON`,
   then `python3`. Point it at the venv's `bin/python`.
@@ -230,7 +267,8 @@ Paths in `scriptPath` and `python` are used as given; `~` is not expanded.
 
 ## Fallback
 
-The selected provider runs first, then the other local provider. A provider that is
+With `speechPortal` set, only the selected provider runs. Cloudburst owns failover.
+Without it, the selected provider runs first, then the other local provider. A provider that is
 disabled or has no `scriptPath` is skipped, and the reason shows up in the error if
 both fail, for example:
 

@@ -153,6 +153,7 @@ export type ResolvedTtsConfig = {
     timeoutMs?: number;
   };
   kokoro: {
+    speechPortal?: string;
     enabled: boolean;
     scriptPath?: string;
     python: string;
@@ -364,6 +365,7 @@ export function resolveTtsConfig(cfg: OpenClawConfig): ResolvedTtsConfig {
       timeoutMs: raw.qwen3?.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     },
     kokoro: {
+      speechPortal: raw.kokoro?.speechPortal,
       enabled: raw.kokoro?.enabled ?? false,
       scriptPath:
         raw.kokoro?.scriptPath?.trim() || process.env.KOKORO_TTS_SCRIPT?.trim() || undefined,
@@ -621,10 +623,16 @@ export function resolveTtsApiKey(
 }
 
 /**
- * Primary provider first, then the remaining local providers as fallbacks.
+ * A hosted selection never falls back, nor should a local failure send text off-device.
  * Unsupported (legacy cloud) providers never appear in the order.
  */
-export function resolveTtsProviderOrder(primary: TtsProvider): TtsProvider[] {
+export function resolveTtsProviderOrder(
+  primary: TtsProvider,
+  config?: ResolvedTtsConfig,
+): TtsProvider[] {
+  if (config?.kokoro.speechPortal !== undefined) {
+    return [isSupportedTtsProvider(primary) ? primary : "qwen3"];
+  }
   if (!isSupportedTtsProvider(primary)) {
     return [...TTS_PROVIDERS];
   }
@@ -636,7 +644,7 @@ export function isTtsProviderConfigured(config: ResolvedTtsConfig, provider: Tts
     return config.qwen3.enabled && Boolean(config.qwen3.scriptPath);
   }
   if (provider === "kokoro") {
-    return config.kokoro.enabled && Boolean(config.kokoro.scriptPath);
+    return config.kokoro.enabled && Boolean(config.kokoro.speechPortal ?? config.kokoro.scriptPath);
   }
   return false;
 }
@@ -695,13 +703,16 @@ async function convertWavToDefaultAudio(params: {
   );
 }
 
-function resolveLocalProviderSkipReason(
+function resolveProviderSkipReason(
   config: ResolvedTtsConfig,
   provider: "qwen3" | "kokoro",
 ): string | undefined {
   const providerConfig = config[provider];
   if (!providerConfig.enabled) {
     return "disabled";
+  }
+  if (provider === "kokoro" && config.kokoro.speechPortal !== undefined) {
+    return undefined;
   }
   if (!providerConfig.scriptPath) {
     return "scriptPath not configured";
@@ -710,13 +721,15 @@ function resolveLocalProviderSkipReason(
 }
 
 /**
- * Run a local TTS script to a temporary WAV, then convert it to opus (voice-compatible
+ * Synthesize speech to a temporary WAV, then convert it to opus (voice-compatible
  * channels) or mp3. The temp dir is scheduled for cleanup on success and removed on failure.
  */
-async function synthesizeWithLocalScript(params: {
+async function synthesizeReplyAudio(params: {
   provider: "qwen3" | "kokoro";
   text: string;
   config: ResolvedTtsConfig;
+  cfg: OpenClawConfig;
+  signal?: AbortSignal;
   voiceCompatible: boolean;
 }): Promise<{ audioPath: string; outputFormat: string }> {
   const { provider, text, config } = params;
@@ -730,6 +743,12 @@ async function synthesizeWithLocalScript(params: {
   try {
     if (provider === "qwen3") {
       await qwen3TTS({ text, outputPath: wavPath, config: config.qwen3, timeoutMs });
+    } else if (config.kokoro.speechPortal !== undefined) {
+      const { speechPortal } = await import("../media/speech-portal.js");
+      const portal = speechPortal(params.cfg, config.kokoro.speechPortal);
+      const signal = params.signal ?? new AbortController().signal;
+      const wav = await portal.synthesizeWav(text, signal, config.kokoro, timeoutMs);
+      writeFileSync(wavPath, wav);
     } else {
       await kokoroTTS({ text, outputPath: wavPath, config: config.kokoro, timeoutMs });
     }
@@ -750,6 +769,13 @@ async function synthesizeWithLocalScript(params: {
       outputFormat = "mp3";
     }
 
+    if (
+      provider === "kokoro" &&
+      config.kokoro.speechPortal !== undefined &&
+      params.signal?.aborted
+    ) {
+      throw new Error("speech request cancelled");
+    }
     scheduleCleanup(tempDir);
     return { audioPath, outputFormat };
   } catch (err) {
@@ -802,7 +828,7 @@ function resolveTtsRequestSetup(params: {
   const provider = params.providerOverride ?? userProvider;
   return {
     config,
-    providers: resolveTtsProviderOrder(provider),
+    providers: resolveTtsProviderOrder(provider, config),
   };
 }
 
@@ -812,6 +838,7 @@ export async function textToSpeech(params: {
   prefsPath?: string;
   channel?: string;
   overrides?: TtsDirectiveOverrides;
+  signal?: AbortSignal;
 }): Promise<TtsResult> {
   const setup = resolveTtsRequestSetup({
     text: params.text,
@@ -902,14 +929,15 @@ export async function textToSpeech(params: {
         };
       }
 
-      // Local script providers (qwen3, kokoro): fully on-device, no API key needed.
       if (provider === "qwen3" || provider === "kokoro") {
-        const skipReason = resolveLocalProviderSkipReason(config, provider);
+        const skipReason = resolveProviderSkipReason(config, provider);
         if (skipReason) {
           errors.push(`${provider}: ${skipReason}`);
           continue;
         }
-        const local = await synthesizeWithLocalScript({
+        const audio = await synthesizeReplyAudio({
+          cfg: params.cfg,
+          signal: params.signal,
           provider,
           text: params.text,
           config,
@@ -917,10 +945,10 @@ export async function textToSpeech(params: {
         });
         return {
           success: true,
-          audioPath: local.audioPath,
+          audioPath: audio.audioPath,
           latencyMs: Date.now() - providerStart,
           provider,
-          outputFormat: local.outputFormat,
+          outputFormat: audio.outputFormat,
           voiceCompatible: output.voiceCompatible,
         };
       }
@@ -1093,6 +1121,7 @@ export async function maybeApplyTtsToPayload(params: {
   channel?: string;
   kind?: "tool" | "block" | "final";
   inboundAudio?: boolean;
+  signal?: AbortSignal;
   ttsAuto?: string;
   /**
    * The payload text was already delivered on its own (e.g. as streamed blocks), so the audio
@@ -1202,6 +1231,7 @@ export async function maybeApplyTtsToPayload(params: {
     prefsPath,
     channel: params.channel,
     overrides: directives.overrides,
+    signal: params.signal,
   });
 
   if (result.success && result.audioPath) {

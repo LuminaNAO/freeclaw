@@ -99,9 +99,11 @@ export type TtsConfig = {
     /** API request timeout (ms). */
     timeoutMs?: number;
   };
-  /** Kokoro-82M local configuration (CPU-friendly, fully on-device, no API key). */
+  /** Kokoro-82M synthesis, local unless a speech portal is selected. */
   kokoro?: {
-    /** Enable Kokoro local inference. */
+    /** Existing models.providers key for authenticated hosted speech. */
+    speechPortal?: string;
+    /** Enable Kokoro synthesis. */
     enabled?: boolean;
     /** Local Python entrypoint for Kokoro generation (env fallback: KOKORO_TTS_SCRIPT). */
     scriptPath?: string;
@@ -113,7 +115,7 @@ export type TtsConfig = {
     lang?: string;
     /** Speech speed (0.5-2.0, default 1.0). */
     speed?: number;
-    /** Script timeout (ms, default 60000). */
+    /** Script or portal timeout (ms, default 60000). */
     timeoutMs?: number;
   };
   /** Optional path for local TTS user preferences JSON. */
