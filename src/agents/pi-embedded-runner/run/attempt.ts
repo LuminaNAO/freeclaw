@@ -1827,6 +1827,7 @@ export async function runEmbeddedAttempt(
             defaultThinkLevel: params.thinkLevel,
             reasoningLevel: params.reasoningLevel ?? "off",
             extraSystemPrompt: extraSystemPromptWithGroupMemory,
+            liveVoice: params.liveVoice,
             ownerNumbers: params.ownerNumbers,
             ownerDisplay: ownerDisplay.ownerDisplay,
             ownerDisplaySecret: ownerDisplay.ownerDisplaySecret,
@@ -2360,10 +2361,17 @@ export async function runEmbeddedAttempt(
         const validated = transcriptPolicy.validateAnthropicTurns
           ? validateAnthropicTurns(validatedGemini)
           : validatedGemini;
-        const truncated = limitHistoryTurns(
-          validated,
+        // The activation pair is background, not a live DM/group turn. Keep it
+        // once in its original role, and still limit the actual conversation.
+        const seed =
+          params.liveVoice && validated[0]?.role === "user" && validated[1]?.role === "assistant"
+            ? validated.slice(0, 2)
+            : [];
+        const recent = limitHistoryTurns(
+          seed.length ? validated.slice(2) : validated,
           getDmHistoryLimitFromSessionKey(params.sessionKey, params.config),
         );
+        const truncated = seed.length ? [...seed, ...recent] : recent;
         // Re-run tool_use/tool_result pairing repair after truncation, since
         // limitHistoryTurns can orphan tool_result blocks by removing the
         // assistant message that contained the matching tool_use.

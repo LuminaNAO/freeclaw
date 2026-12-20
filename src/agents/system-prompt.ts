@@ -248,6 +248,7 @@ export function buildAgentSystemPrompt(params: {
   defaultThinkLevel?: ThinkLevel;
   reasoningLevel?: ReasoningLevel;
   extraSystemPrompt?: string;
+  liveVoice?: boolean;
   ownerNumbers?: string[];
   ownerDisplay?: OwnerIdDisplay;
   ownerDisplaySecret?: string;
@@ -647,9 +648,12 @@ export function buildAgentSystemPrompt(params: {
   ];
 
   if (extraSystemPrompt) {
-    // Use "Subagent Context" header for minimal mode (subagents), otherwise "Group Chat Context"
-    const contextHeader =
-      promptMode === "minimal" ? "## Subagent Context" : "## Group Chat Context";
+    // Call prompts supply their own scope; a direct call is not a group chat.
+    const contextHeader = params.liveVoice
+      ? "## Live Call Context"
+      : promptMode === "minimal"
+        ? "## Subagent Context"
+        : "## Group Chat Context";
     lines.push(contextHeader, extraSystemPrompt, "");
   }
   if (params.reactionGuidance) {

@@ -444,7 +444,7 @@ change agent defaults, routing or swarm roles. Provider failure must not stop re
 Pipecat reads only the remote monitor. STT runs even before activation. Configured providers
 may receive audio or text. Once active **all authorised speech**, not just named questions,
 goes to the agent. Keep turns under 20 seconds. Unknown or overlapping group speakers cannot
-activate or use tools. Off stops the agent, not recording. Disable `interactive.enabled` to
+activate or use tools. Off stops the agent, not recording. An active-to-off transition speaks one interruptible “Goodbye”. Disable `interactive.enabled` to
 restore ordinary notes and their usual session handoff.
 
 Chat context is a private restart-safe index of inbound turns and successful reply text observed
@@ -454,7 +454,7 @@ session logs, hidden tools, other chats or pre-monitor backfill. Session reset c
 Call history is untrusted context, not a sequence of prompts. Tool checks use the current
 speaker; explicit sends use the ordinary message tool, without elevated execution or automatic retry.
 Two isolated tool-free Flash runs summarize visible chat (if available) and prior call speech before
-readiness. Only current speech enters each later prompt. Provider replay includes the seeded summaries.
+readiness. Only current speech enters each later prompt. Provider replay includes the seeded summaries and bounded excerpts as untrusted background.
 Pending explicit requests from attributable live speech can be handed off separately from attachments;
 recovered text and already dispatched requests are not retried. Restrictive session exec
 overrides can cause a denial rather than inherited access. Voice is not an approval channel.
@@ -463,8 +463,7 @@ overrides can cause a denial rather than inherited access. Voice is not an appro
 
 1. With this build armed, seed different harmless markers in two chats and accounts. Restart
    the TestClaw monitor as operator. Without another DM, call directly, then repeat in a
-   group. Check initial silence. Say a call marker, then “interactive mode on” or “hey TestClaw
-   interactive mode” alone. Expect “Interactive mode enabled, building context” then “I’m listening” once.
+   group. Check initial silence. Say “The test word is violet. Okay, interactive mode on” in one breath. Expect “Interactive mode enabled, building context” then “I’m listening” once.
    Ask during loading and repeat on. Verify one answer per question, both local markers and no
    foreign marker. Historical requests must not execute. Ask for three sentences. Listen for
    smooth clauses, no repeated greeting; compare `why=playback-gap ms=` with audible breaks.
@@ -485,7 +484,10 @@ overrides can cause a denial rather than inherited access. Voice is not an appro
 4. Try an unknown slash command, trust 1 direct and group calls, then trust 2 and 3 pairing.
    Check private operator alert only at zero. Pause mid-thought, ask for quiet, resume, request a
    fixture DM and written report. Verify actual delivery once, no report readout or automatic echo.
-   Say “Okay, interactive mode off”, then reactivate. Check five noisy pauses and a quiet final
+   Ask “Summarize our written direct messages before this call.” Check two distinct written facts
+   aloud, no group label or call-only marker. Say “Okay, interactive mode off”. Listen for one
+   “Goodbye”, then repeat off (silence). Speak a new note. Reactivate, turn off and interrupt
+   the farewell. Verify only the emitted prefix and continued notes. Check five noisy pauses and a quiet final
    phrase against the recording. Verify a pending request beside a long transcript executes once.
 
 ## The Signal call kit (install)

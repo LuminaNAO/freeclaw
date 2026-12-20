@@ -44,10 +44,22 @@ function words(text: string) {
 }
 export function modeCommand(text: string, name: string) {
   const agent = words(name);
-  if (/["“”‘’`']/u.test(text)) {
+  if (/["“”‘’`'«»「」]/u.test(text.replace(/(?<=\p{L})['’](?=\p{L})/gu, ""))) {
     return undefined;
   }
-  let line = words(text).replace(/^ok(?:ay)? /u, "");
+  // Only split at a sentence boundary, never at a comma or arbitrary suffix.
+  const sentences = text.trim().split(/(?<=[.!?。！？])\s+/u);
+  const last = sentences.pop() ?? "";
+  const lead = words(sentences.at(-1) ?? "");
+  if (
+    /\b(?:don t|do not|not|never|no|avoid|say|says|saying|said|repeat|quote|quoted|example|command|phrase|means|discuss|discussing|mention|mentioned|interactive mode)\b/u.test(
+      lead,
+    ) ||
+    /[?？]$/u.test(last)
+  ) {
+    return undefined;
+  }
+  let line = words(last).replace(/^ok(?:ay)? /u, "");
   if (agent) {
     const prefix = line.startsWith("hey ") ? "hey " : "";
     const parts = line.slice(prefix.length).split(" ");
@@ -466,13 +478,30 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
 
       const mode = modeCommand(text, ops.name);
       if (mode === "off") {
-        if (active && !replySignal.aborted) {
+        const goodbye = active && !replySignal.aborted;
+        if (goodbye) {
           interrupt();
         }
         ops.human?.(from, to, speaker, text);
         transcript.push(JSON.stringify({ from, to, speaker, text }));
         ops.log("voice why=mode-off");
         off();
+        if (goodbye) {
+          // Do not hold up ASR or notes while the passive session speaks.
+          const farewell = controller.signal;
+          void speak("Goodbye", speaker, farewell, generation)
+            .then(() => {
+              if (!farewell.aborted) {
+                port.drain?.();
+                ops.log("voice why=goodbye-complete");
+              }
+            })
+            .catch(() => {
+              if (!farewell.aborted) {
+                ops.log("voice why=goodbye-failed");
+              }
+            });
+        }
         return;
       }
       const normalized = words(text);

@@ -1004,6 +1004,7 @@ export async function runEmbeddedPiAgent(
                   images: params.images,
                   disableTools: params.disableTools,
                   voiceSummary: params.voiceSummary,
+                  liveVoice: params.liveVoice,
                   disableMessageTool: params.disableMessageTool,
                   provider,
                   modelId,

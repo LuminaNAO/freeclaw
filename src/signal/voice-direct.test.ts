@@ -109,13 +109,12 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON)(
         "Interactive mode enabled, building context",
         "I’m listening",
         "Five.",
+        "Goodbye",
       ]);
       expect(answer).toHaveBeenCalledTimes(1);
       expect(stop).toHaveBeenCalledWith(1);
       expect(stop).toHaveBeenCalledWith(2);
-      expect(frame.mock.calls.every(([generation]) => generation === 1 || generation === 2)).toBe(
-        true,
-      );
+      expect(frame.mock.calls.every(([generation]) => [1, 2, 4].includes(generation))).toBe(true);
       expect(frame.mock.calls.some(([generation]) => generation === 2)).toBe(true);
       expect(frame.mock.calls.length).toBeGreaterThan(0);
       expect(frame.mock.calls.length * 1920).toBeLessThan(speech.length);

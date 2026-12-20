@@ -62,7 +62,7 @@ it.each([0, 1])("sole remote on/question/off: 32ms uncovered tail with byte %i",
       expect(transcribe.mock.calls[1][0]).toHaveLength(928 * 32);
     }
     expect(answer).toHaveBeenCalledTimes(1 - byte);
-    expect(send.mock.calls.filter(([msg]) => msg.type === "voiceAudio")).toHaveLength(3 - byte);
+    expect(send.mock.calls.filter(([msg]) => msg.type === "voiceAudio")).toHaveLength(4 - byte);
     expect(JSON.stringify(log.mock.calls)).not.toMatch(/remote|Sam|three/);
     expect(fail).not.toHaveBeenCalled();
   } finally {

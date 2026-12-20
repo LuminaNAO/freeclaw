@@ -17,7 +17,9 @@ function fixture(settleMs = 0, warmup?: Promise<Buffer>) {
   const speaker = vi.fn((): string | undefined => "alice");
   const transcribe = vi.fn(async (pcm: Buffer) => pcm.toString());
   const prepare = vi.fn<NonNullable<VoiceOps["prepare"]>>(async () => {});
-  const request = vi.fn();
+  const request = vi.fn(),
+    played = vi.fn(),
+    human = vi.fn();
   const catchUp = vi.fn();
   const answer = vi.fn<VoiceOps["answer"]>(async (_, say) => say("Answer."));
   const synthesize = vi.fn<VoiceOps["synthesize"]>(async () => Buffer.alloc(1920, 1));
@@ -30,6 +32,8 @@ function fixture(settleMs = 0, warmup?: Promise<Buffer>) {
       name: "Sam",
       conversationKind: "group",
       request,
+      played,
+      human,
       log,
       fail,
       allowed: async (id) => id === "alice",
@@ -47,6 +51,8 @@ function fixture(settleMs = 0, warmup?: Promise<Buffer>) {
   };
   return {
     session,
+    played,
+    human,
     request,
     say,
     speaker,
@@ -61,7 +67,7 @@ function fixture(settleMs = 0, warmup?: Promise<Buffer>) {
     synthesize,
   };
 }
-it("standalone commands only", () => {
+it("requires a distinct command sentence", () => {
   expect(modeCommand("Hey Test Claw, interactive mode!", "TestClaw")).toBe("on");
   expect(modeCommand("TestClaw interactive mode off", "Test Claw")).toBe("off");
   expect(modeCommand("say Test Claw interactive mode on", "TestClaw")).toBeUndefined();
@@ -69,6 +75,7 @@ it("standalone commands only", () => {
     "interactive mode on",
     "Hey, Sam, interactive mode!",
     "Sam interactive mode on.",
+    "It’s violet. Okay, interactive mode on.",
   ]) {
     expect(modeCommand(line, "Sam")).toBe("on");
   }
@@ -77,6 +84,12 @@ it("standalone commands only", () => {
   }
   for (const line of [
     "say interactive mode on",
+    "The word is violet, okay interactive mode on.",
+    "Never say. Interactive mode on.",
+    "Don’t. Interactive mode off.",
+    "The command is. Okay, interactive mode off.",
+    "She said. “Interactive mode on.”",
+    "Interactive mode on?",
     "hey Jane interactive mode",
     "interactive mode on then sing",
   ]) {
@@ -170,7 +183,7 @@ it("drops late context after off", async () => {
   await t.say("interactive mode off");
   load.resolve();
   await delay(50);
-  expect(t.frame).toHaveBeenCalledTimes(1);
+  expect(t.frame).toHaveBeenCalledTimes(2);
   expect(t.answer).not.toHaveBeenCalled();
   t.session.close();
 });
@@ -181,7 +194,7 @@ it("honors off during warmup and aborts outstanding preparation on hangup", asyn
   await t.say("interactive mode off");
   warm.resolve(Buffer.alloc(1920));
   await t.say("what is two plus three?");
-  expect(t.frame).not.toHaveBeenCalled();
+  expect(t.frame).toHaveBeenCalledTimes(1);
   t.session.close();
   const pending = deferred<Buffer>();
   const other = fixture(0, pending.promise);
@@ -473,6 +486,7 @@ it("off during activation cancels cleanly with no late listening line or failure
   await delay(80);
   expect(t.synthesize.mock.calls.map(([text]) => text)).toEqual([
     "Interactive mode enabled, building context",
+    "Goodbye",
   ]);
   expect(logs(t).some((m) => /context-failed|why=ready/u.test(m))).toBe(false);
   await t.say("Sam, anything?");
@@ -489,5 +503,37 @@ it("the spoken failure line cannot re-trigger activation through echo", async ()
   await t.say(failureLine);
   expect(t.prepare).toHaveBeenCalledTimes(1);
   expect(t.log).toHaveBeenCalledWith("voice why=transcription-filtered");
+  t.session.close();
+});
+
+it("keeps the combined marker and speaks once after disposal, then continues notes", async () => {
+  const t = fixture();
+  await t.say("The test word is violet. Okay, interactive mode on.");
+  expect(t.catchUp.mock.calls[0][1][0]).toContain("violet");
+  const life = t.catchUp.mock.calls[0][0];
+  t.synthesize.mockImplementationOnce(async () => Buffer.alloc(1920, life.aborted ? 2 : 1));
+  await t.say("All done. Okay, interactive mode off.");
+  await t.say("interactive mode off");
+  await t.say("Notes continue.");
+  t.session.close();
+  expect(t.played.mock.calls.slice(2)).toEqual([
+    [expect.any(Number), Buffer.alloc(1920, 2), "Goodbye"],
+  ]);
+  expect(t.human.mock.calls.at(-1)?.[3]).toBe("Notes continue.");
+  expect(t.answer).not.toHaveBeenCalled();
+});
+it("barge-in records only emitted goodbye audio without a complete text", async () => {
+  const t = fixture();
+  await t.say("interactive mode on");
+  t.frame.mockClear();
+  t.synthesize.mockResolvedValueOnce(Buffer.alloc(96000, 2));
+  await t.say("interactive mode off");
+  await t.say("Next note");
+  const partial = t.played.mock.calls.at(-1)!;
+  expect(partial[2]).toBeUndefined();
+  expect(partial[1].length).toBeGreaterThan(0);
+  expect(partial[1].length).toBeLessThan(96000);
+  expect(partial[1].length).toBe(t.frame.mock.calls.length * 1920);
+  expect(t.human.mock.calls.at(-1)?.[3]).toBe("Next note");
   t.session.close();
 });

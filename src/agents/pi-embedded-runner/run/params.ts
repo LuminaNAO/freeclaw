@@ -91,6 +91,8 @@ export type RunEmbeddedPiAgentParams = {
   disableTools?: boolean;
   /** Tool-free Signal activation data pass, not a conversational reply. */
   voiceSummary?: boolean;
+  /** Isolated voice session with an initial user/assistant activation pair. */
+  liveVoice?: boolean;
   provider?: string;
   model?: string;
   authProfileId?: string;

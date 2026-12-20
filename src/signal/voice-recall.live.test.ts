@@ -46,7 +46,7 @@ function audio(text: string) {
 }
 
 it.each([false, true])(
-  "recalls first direct answer with written chat: %s",
+  "speaks call facts, recalls written facts after a tool turn and says goodbye, chat: %s",
   async (withChat) => {
     const providers = {
       "cloudburst-deepseek-flash": {
@@ -74,10 +74,12 @@ it.each([false, true])(
     const ws = await createEmbeddedPiRunnerTestWorkspace("direct-recall-");
     const cfg: OpenClawConfig = {
       models: { providers },
-      tools: { deny: ["*"] },
+      tools: { allow: ["read"], fs: { workspaceOnly: true } },
+      channels: { signal: { dmHistoryLimit: 1 } },
       session: { store: `${ws.tempRoot}/sessions.json` },
       agents: { list: [{ id: "main", workspace: ws.workspaceDir, agentDir: ws.agentDir }] },
     };
+    fs.writeFileSync(`${ws.workspaceDir}/sample.txt`, "The sample animal is a dolphin.");
     const peer = "11111111-1111-4111-8111-111111111111";
     const store = `${ws.tempRoot}/sessions.json`;
     const key = `agent:main:signal:direct:uuid:${peer}`;
@@ -86,13 +88,10 @@ it.each([false, true])(
         store,
         JSON.stringify({ [key]: { sessionId: "original", updatedAt: Date.now() } }),
       );
-      visibleSignalTurns("fixture").append(
-        store,
-        key,
-        `uuid:${peer}`,
-        "sender",
-        "The chat fruit is mango.",
-      );
+      const index = visibleSignalTurns("fixture");
+      index.append(store, key, `uuid:${peer}`, "sender", "Let us plan the picnic for Friday.");
+      index.append(store, key, `uuid:${peer}`, "assistant", "What fruit should we bring?");
+      index.append(store, key, `uuid:${peer}`, "sender", "Please bring mango for our picnic.");
       fs.writeFileSync(
         store,
         JSON.stringify({
@@ -110,6 +109,7 @@ it.each([false, true])(
     };
     const played: string[] = [];
     const heard: string[] = [];
+    const frames: Buffer[] = [];
     const ops = voiceOps({
       cfg,
       root: ws.tempRoot,
@@ -126,7 +126,7 @@ it.each([false, true])(
       },
     });
     const session = createVoiceSession(
-      { speaker: () => peer, settleMs: 0, frame: () => {}, stop: () => {} },
+      { speaker: () => peer, settleMs: 0, frame: (_id, pcm) => frames.push(pcm), stop: () => {} },
       {
         ...ops,
         human: (_from, _to, _speaker, text) => heard.push(text),
@@ -139,6 +139,8 @@ it.each([false, true])(
     );
     let at = 0;
     async function say(text: string) {
+      frames.length = 0;
+      stages.delete("voice why=playback-complete");
       const pcm = audio(text);
       session.interrupt();
       session.turn(pcm, at, at + pcm.length / 32);
@@ -159,30 +161,47 @@ it.each([false, true])(
         await delay(50);
       }
     }
+    // Verify what was actually emitted at the transport, not just the model or TTS input.
+    async function listen() {
+      const pcm = Buffer.concat(frames);
+      expect(pcm.some(Boolean)).toBe(true);
+      return ops.transcribe(pcm, new AbortController().signal, 48000);
+    }
     try {
-      await say("The secret color for this call is blue.");
-      expect(heard[0]).toMatch(/\bblue\b/i);
-      expect(played).toHaveLength(0);
-      await say("Interactive mode on.");
+      await say("The test word is violet. Okay, interactive mode on.");
+      expect(heard).toHaveLength(1);
+      expect(heard[0]).toMatch(/\bviolet\b/i);
+      expect(stages.has("voice why=mode-on")).toBe(true);
       await wait("ready");
       expect(played).toEqual([
         "Interactive mode enabled, building context",
         withChat ? "I’m listening" : "Chat history is unavailable. I’m listening",
       ]);
-      await say(
-        withChat
-          ? "What fruit did I mention in our written chat? Say only the fruit."
-          : "What was the secret color I said before activation? Say only the color.",
-      );
-      expect(heard[2]).not.toMatch(/\bblue\b/i);
+      await say("What test word did I say before activation? Say only the word.");
       await wait("playback-complete");
-      expect(played.slice(2).join(" ").trim()).toMatch(withChat ? /^mango[.!]?$/i : /^blue[.!]?$/i);
-      await say("Interactive mode off.");
-      expect(stages.has("voice why=mode-off")).toBe(true);
+      expect(await listen()).toMatch(/\bviolet\b/i);
+      if (withChat) {
+        await say("Read the file sample dot text in your workspace. Say only the animal in it.");
+        await wait("playback-complete");
+        expect(await listen()).toMatch(/\bdolphin\b/i);
+        await say(
+          "Summarize our written direct messages before this call. Include the day and fruit.",
+        );
+        await wait("playback-complete");
+        expect(heard.join(" ")).not.toMatch(/mango|friday|dolphin/i);
+        const summary = await listen();
+        expect(summary).toMatch(/\bmango(es|s)?\b/i);
+        expect(summary).toMatch(/\bfriday\b/i);
+        expect(summary).not.toMatch(/group|unavailable|no access/i);
+      }
+      await say("Okay, interactive mode off.");
+      await wait("goodbye-complete");
+      expect(played.at(-1)).toBe("Goodbye");
+      expect(await listen()).toMatch(/\bgood[ -]?bye\b/i);
     } finally {
       session.close();
       await cleanupEmbeddedPiRunnerTestWorkspace(ws);
     }
   },
-  270000,
+  540000,
 );

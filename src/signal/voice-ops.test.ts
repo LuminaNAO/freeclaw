@@ -35,8 +35,8 @@ it.each(["direct", "group"] as const)(
       req.on("end", () => {
         hits.push(body);
         res.writeHead(200, { "content-type": "text/event-stream" });
-        const tool = hits.length === 4 || hits.length === 6 || hits.length === 8;
-        if (hits.length === 8) {
+        const tool = [4, 6, 8, 10].includes(hits.length);
+        if (hits.length === 10) {
           revoked = true;
         }
         for (const [delta, finish_reason] of tool
@@ -50,11 +50,23 @@ it.each(["direct", "group"] as const)(
                       id: `call_${hits.length}`,
                       type: "function",
                       function: {
-                        name: "read",
-                        arguments: JSON.stringify({
-                          path:
-                            hits.length === 6 ? `${ws.tempRoot}/existing.jsonl` : "sessions.jsonl",
-                        }),
+                        name: hits.length === 6 ? "message" : "read",
+                        arguments: JSON.stringify(
+                          hits.length === 6
+                            ? {
+                                action: "send",
+                                channel: "signal",
+                                accountId: "wrong-account",
+                                target: "uuid:speaker-2",
+                                message: "fixture only",
+                              }
+                            : {
+                                path:
+                                  hits.length === 8
+                                    ? `${ws.tempRoot}/existing.jsonl`
+                                    : "sessions.jsonl",
+                              },
+                        ),
                       },
                     },
                   ],
@@ -105,7 +117,23 @@ it.each(["direct", "group"] as const)(
       await fs.writeFile(`${ws.tempRoot}/existing.jsonl`, "private-unsent");
       const before = visibleSignalTurns("test");
       const target = kind === "group" ? "group:Z3JvdXA=" : "signal:uuid:SPEAKER-2";
-      before.append(store, key, target, "peer", "visible-context");
+      before.append(store, key, target, "peer", "visible-context".repeat(110));
+      before.append(store, key, target, "assistant", "Which station for our picnic?");
+      before.append(
+        store,
+        key,
+        target,
+        "peer",
+        `Meet at ${kind === "direct" ? "Oak" : "Elm"} Station.`,
+      );
+      before.append(store, key, target, "assistant", "I will bring peaches.");
+      before.append(
+        store,
+        key,
+        kind === "direct" ? "group:Z3JvdXA=" : "uuid:speaker-2",
+        "peer",
+        "foreign-scope",
+      );
       before.append(store, key, "signal:another", "peer", "foreign-peer");
       visibleSignalTurns("other").append(store, key, target, "peer", "other-account");
       const ops = voiceOps({
@@ -134,6 +162,7 @@ it.each(["direct", "group"] as const)(
         },
         cfg: {
           session: { store },
+          channels: { signal: { dmHistoryLimit: 1, historyLimit: 1 } },
           tools: { allow: ["read", "message"], deny: ["write"] },
           agents: {
             list: [{ id: "main", agentDir: ws.agentDir, workspace: ws.workspaceDir }],
@@ -163,10 +192,11 @@ it.each(["direct", "group"] as const)(
       await expect(
         ops.transcribe(Buffer.from([12, 34]), new AbortController().signal),
       ).resolves.toBe("question");
-      const frame = vi.fn(),
+      const stops = vi.fn(),
+        frame = vi.fn(),
         synthesize = vi.fn(async (_text: string) => Buffer.alloc(1920, 1));
       const session = createVoiceSession(
-        { speaker: () => "speaker-2", frame, stop: vi.fn(), settleMs: 0 },
+        { speaker: () => "speaker-2", frame, stop: stops, settleMs: 0 },
         {
           ...ops,
           transcribe: async (pcm) => pcm.toString(),
@@ -195,7 +225,7 @@ it.each(["direct", "group"] as const)(
         ]);
         expect(hits[0]).toContain("visible-context");
         expect(hits[1]).toContain("call so far");
-        expect(hits[2]).not.toContain("visible-context");
+        expect(hits[2]).toContain("peaches");
         expect(hits[2]).toContain("chat summary");
         expect(hits[2]).toContain("call summary");
         expect(hits[2]).not.toMatch(/private-summary|private-unsent|foreign-peer|other-account/);
@@ -213,17 +243,63 @@ it.each(["direct", "group"] as const)(
         expect(hits[4]).toContain("fixture-content");
         expect(hits[4]).toContain(question);
         await vi.waitFor(() => expect(log).toHaveBeenCalledWith("voice why=playback-complete"));
-        say("what was in chat?");
+        say("Send me a fixture DM.");
         await vi.waitFor(() => expect(hits.length).toBe(7));
-        expect(hits[6]).toContain("Session lookup unavailable");
+        expect(hits[6]).toContain("No scoped send request");
+        await vi.waitFor(() =>
+          expect(synthesize).toHaveBeenCalledWith("I couldn’t verify delivery.", expect.anything()),
+        );
         await vi.waitFor(() =>
           expect(
             log.mock.calls.filter(([line]) => line === "voice why=playback-complete"),
           ).toHaveLength(2),
         );
+        say("Summarize our written conversation before this call.");
+        await vi.waitFor(() => expect(hits.length).toBe(9));
+        expect(hits[8]).toContain("Session lookup unavailable");
+        for (const body of hits.slice(2, 9)) {
+          const messages = JSON.parse(body).messages;
+          const users = JSON.stringify(messages.filter((m: { role: string }) => m.role === "user"));
+          expect(users.match(/callSoFar/g)).toHaveLength(1);
+          expect(users.match(/peaches/g)).toHaveLength(1);
+          expect(users).toContain(kind === "direct" ? "Oak Station" : "Elm Station");
+          expect(body).not.toMatch(/foreign-scope|foreign-peer|other-account|private-unsent/);
+          expect(body).toContain(kind === "direct" ? "written Signal DM" : "written Signal group");
+          if (kind === "direct") {
+            expect(body).not.toContain("## Group Chat Context");
+          }
+        }
+        expect(hits[5]).not.toContain("fixture-content");
+        expect(hits[7]).not.toContain("wrong-account");
+        expect(hits[7]).toContain("Send me a fixture DM.");
+        expect(hits[7]).not.toContain("read sample");
+        expect(hits[7]).toContain("Summarize our written conversation");
+        await vi.waitFor(() =>
+          expect(
+            log.mock.calls.filter(([line]) => line === "voice why=playback-complete"),
+          ).toHaveLength(3),
+        );
+        stops.mockClear();
         say("read after revocation");
-        await vi.waitFor(() => expect(hits.length).toBe(9), { timeout: 5000 });
-        expect(hits[8]).toContain("revoked");
+        await vi.waitFor(() => expect(hits.length).toBe(11), { timeout: 5000 });
+        expect(hits[10]).toContain("revoked");
+        await vi.waitFor(() => expect(stops).toHaveBeenCalledTimes(2));
+        revoked = false;
+        say("interactive mode off");
+        await vi.waitFor(() => expect(log).toHaveBeenCalledWith("voice why=goodbye-complete"));
+        await fs.writeFile(
+          store,
+          JSON.stringify({ [key]: { sessionId: "explicit-reset", updatedAt: 2 } }),
+        );
+        log.mockClear();
+        say("interactive mode on");
+        await vi.waitFor(() => expect(log).toHaveBeenCalledWith("voice why=ready"));
+        expect(log).toHaveBeenCalledWith("voice why=summary-skipped stage=chat fault=no-input");
+        say("What was written?");
+        await vi.waitFor(() => expect(log).toHaveBeenCalledWith("voice why=playback-complete"));
+        expect(hits).toHaveLength(13);
+        expect(hits[12]).not.toMatch(/peaches|Oak Station|Elm Station|chat summary/);
+        expect(hits[12]).toContain("unavailable");
         expect(send).not.toHaveBeenCalled();
         expect(fail).not.toHaveBeenCalled();
       } finally {
@@ -443,7 +519,7 @@ describe("embedded summary runner", () => {
           );
           const content = messages.find((m: { role: string }) => m.role === "user").content;
           const seed = JSON.parse(typeof content === "string" ? content : content[0].text);
-          expect(seed.visibleChat).toBe(visible.length ? "chat-amber" : "unavailable");
+          expect(seed.visibleChat).toContain(visible.length ? "chat-amber" : "unavailable");
           expect(seed.callSoFar).toContain(marker);
           expect(
             JSON.stringify(messages.filter((m: { role: string }) => m.role === "user")).match(
