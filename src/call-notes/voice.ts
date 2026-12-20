@@ -304,27 +304,72 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       a.busy = false;
     }
   }
+  type Stage = "announce" | "prepare" | "catch-up" | "ready-speech";
+  class StageFault extends Error {
+    constructor(
+      readonly stage: Stage,
+      readonly fault: "speech" | "timeout" | "error",
+    ) {
+      super(`${stage} ${fault}`);
+    }
+  }
+  function fault(stage: Stage, err: unknown) {
+    if (err instanceof StageFault) {
+      return err;
+    }
+    const name = err instanceof Error ? err.name : "";
+    return new StageFault(stage, name === "TimeoutError" ? "timeout" : "error");
+  }
+  const failureLine = "I couldn’t prepare the context. Say interactive mode on to try again.";
+  /** Stages, timings and fault categories only; never content. */
   async function activate(a: Activation, speaker: string, initial: AbortSignal, id: number) {
     const signal = a.life.signal;
+    const started = Date.now();
+    let stage: Stage = "announce";
+    const elapsed = () => Math.max(0, Date.now() - started);
+    const passed = (done: Stage) =>
+      ops.log(`voice why=context-stage stage=${done} ms=${elapsed()}`);
     try {
-      const announcement = speak(ack, speaker, initial, id).catch(() => {
-        if (!initial.aborted) {
-          throw new Error("speech");
-        }
-      });
+      const announcement = speak(ack, speaker, initial, id).then(
+        () => passed("announce"),
+        () => {
+          if (!initial.aborted) {
+            throw new StageFault("announce", "speech");
+          }
+        },
+      );
       ops.log("voice why=context-start");
-      const [, loaded] = await Promise.all([announcement, ops.prepare?.(signal)]);
+      stage = "prepare";
+      const preparing = Promise.resolve()
+        .then(() => ops.prepare?.(signal))
+        .then(
+          (value) => {
+            passed("prepare");
+            return value;
+          },
+          (err: unknown) => {
+            throw fault("prepare", err);
+          },
+        );
+      const [, loaded] = await Promise.all([announcement, preparing]);
       signal.throwIfAborted();
       await commands;
       signal.throwIfAborted();
       // The first live sequence is fixed before ASR fragments can be joined.
+      stage = "catch-up";
       if (ops.catchUp) {
-        await ops.catchUp(signal, transcript.slice(0, a.boundary));
+        try {
+          await ops.catchUp(signal, transcript.slice(0, a.boundary));
+        } catch (err) {
+          throw fault("catch-up", err);
+        }
+        passed("catch-up");
       }
       ops.log(loaded === false ? "voice why=context-unavailable" : "voice why=context-loaded");
       signal.throwIfAborted();
       await commands;
       signal.throwIfAborted();
+      stage = "ready-speech";
       if (!a.quiet) {
         const ready = controller.signal;
         try {
@@ -337,19 +382,41 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
           port.drain?.();
         } catch {
           if (!ready.aborted) {
-            throw new Error("speech");
+            throw new StageFault("ready-speech", "speech");
           }
         }
         signal.throwIfAborted();
       }
+      if (a !== active) {
+        return;
+      }
       ops.log("voice why=ready");
       a.ready = true;
       void pump(a);
-    } catch {
-      if (a === active) {
-        off();
-        interrupt();
-        ops.log("voice why=context-failed");
+    } catch (err) {
+      // Off, hangup or a newer activation already owns the outcome: stay silent.
+      if (a !== active || closed) {
+        return;
+      }
+      const failure = fault(stage, err);
+      off();
+      interrupt();
+      ops.log(
+        `voice why=context-failed stage=${failure.stage} ms=${elapsed()} fault=${failure.fault}`,
+      );
+      // Speech itself failed for announce/ready-speech, so do not try to speak again.
+      if (failure.fault === "speech" || a.quiet) {
+        return;
+      }
+      const tell = controller.signal;
+      try {
+        await speak(failureLine, speaker, tell, generation);
+        port.drain?.();
+        ops.log("voice why=context-failed-told");
+      } catch {
+        if (!tell.aborted) {
+          ops.log("voice why=context-failed-untold");
+        }
       }
     }
   }
