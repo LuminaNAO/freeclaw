@@ -427,7 +427,10 @@ export async function applySessionsPatchToStore(params: {
       if ("error" in resolved) {
         return invalid(resolved.error);
       }
+      // Swarm contracts pin an explicit model even when it matches today’s default.
+      // Only a null patch resets that pin; omitting model leaves it untouched.
       const isDefault =
+        !parsedAgent?.rest.startsWith("swarm:") &&
         resolved.ref.provider === resolvedDefault.provider &&
         resolved.ref.model === resolvedDefault.model;
       applyModelOverrideToSessionEntry({

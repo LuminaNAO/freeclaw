@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import type { SessionEntry } from "../config/sessions.js";
+import { resolveSessionModelRef } from "./session-utils.js";
 import { applySessionsPatchToStore } from "./sessions-patch.js";
 
 const SUBAGENT_MODEL = "synthetic/hf:moonshotai/Kimi-K2.5";
@@ -105,6 +106,45 @@ function createAllowlistedAnthropicModelCfg(): OpenClawConfig {
 }
 
 describe("gateway sessions patch", () => {
+  test("keeps an explicit swarm pin across default changes until reset", async () => {
+    const key = "agent:main:swarm:task:build";
+    const inherited = "agent:main:swarm:task:audit";
+    const store: Record<string, SessionEntry> = {};
+    const model = "anthropic/claude-sonnet-4-6";
+    const cfg = { agents: { defaults: { model: { primary: model } } } };
+    const next = { agents: { defaults: { model: { primary: "openai/gpt-5.2" } } } };
+    const loadGatewayModelCatalog = async () => [
+      { provider: "anthropic", id: "claude-sonnet-4-6", name: "sonnet" },
+    ];
+    const patch = async (config: OpenClawConfig, fields: ApplySessionsPatchArgs["patch"]) =>
+      expectPatchOk(
+        await runPatch({
+          cfg: config,
+          store,
+          storeKey: fields.key,
+          patch: fields,
+          loadGatewayModelCatalog,
+        }),
+      );
+    await patch(cfg, { key, model });
+    await patch(cfg, { key: inherited, thinkingLevel: "off" });
+    await patch(next, { key, thinkingLevel: "off" });
+    const changed = { provider: "openai", model: "gpt-5.2" };
+    expect(resolveSessionModelRef(next, store[inherited], "main")).toEqual(changed);
+    expect(resolveSessionModelRef(next, store[key], "main")).toEqual({
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+    });
+    expect(store[key]).toMatchObject({
+      providerOverride: "anthropic",
+      modelOverride: "claude-sonnet-4-6",
+    });
+    await patch(next, { key, model: null });
+    expect(store[key].providerOverride).toBeUndefined();
+    expect(store[key].modelOverride).toBeUndefined();
+    expect(resolveSessionModelRef(next, store[key], "main")).toEqual(changed);
+  });
+
   test("persists thinkingLevel=off (does not clear)", async () => {
     const entry = expectPatchOk(
       await runPatch({
