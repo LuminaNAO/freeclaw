@@ -396,3 +396,7 @@ Persist explicit worker pins even when equal to the current default. Prove later
 ## tui-lost-prompt-and-abort
 
 Preserve pending TUI prompts during active runs and make abort actually interrupt targeted runs without dropping queued input or claiming false success. Use one shared operations core and thin adapters. Reproduce before changing code, test regressions and preserve unrelated behavior.
+
+## buildswitch-killmode-control-group
+
+Make buildswitch generated service units use KillMode=control-group like the working override, and test clean child shutdown semantics. Shared ops core, thin adapters and regression coverage.
