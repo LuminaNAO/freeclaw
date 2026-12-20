@@ -15,6 +15,8 @@ import { fireAndForgetHook } from "../hooks/fire-and-forget.js";
 import type { BackoffPolicy } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { waitForTransportReady } from "../infra/transport-ready.js";
+import { generatedVoice } from "../media/generated-voice.js";
+import { ReplyAttachmentRejected, type ReplyMediaScope } from "../media/reply-attachment.js";
 import { saveMediaBuffer } from "../media/store.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { createNonExitingRuntime, type RuntimeEnv } from "../runtime.js";
@@ -385,6 +387,7 @@ function emitSignalMessageSent(params: {
 }
 
 export async function deliverReplies(params: {
+  mediaScope?: ReplyMediaScope;
   replies: ReplyPayload[];
   target: string;
   baseUrl: string;
@@ -461,15 +464,39 @@ export async function deliverReplies(params: {
       for (const url of mediaList) {
         const caption = first ? captionText : "";
         first = false;
-        await sendAndReport(target, caption, {
-          baseUrl,
-          account,
-          mediaUrl: url,
-          maxBytes,
-          accountId,
-          // voice ARCH §2.3: `[[audio_as_voice]]` audio goes out as a Signal voice note.
-          ...(payload.audioAsVoice ? { voiceNote: true } : {}),
-        });
+        try {
+          await sendAndReport(target, caption, {
+            replyMediaScope: params.mediaScope
+              ? {
+                  ...params.mediaScope,
+                  generatedVoicePath:
+                    generatedVoice in payload && typeof payload[generatedVoice] === "string"
+                      ? payload[generatedVoice]
+                      : undefined,
+                }
+              : undefined,
+            baseUrl,
+            account,
+            mediaUrl: url,
+            maxBytes,
+            accountId,
+            // voice ARCH §2.3: `[[audio_as_voice]]` audio goes out as a Signal voice note.
+            ...(payload.audioAsVoice ? { voiceNote: true } : {}),
+          });
+        } catch (err) {
+          if (!(err instanceof ReplyAttachmentRejected) || !text.trim()) {
+            throw err;
+          }
+          if (caption.trim()) {
+            await sendAndReport(target, caption, {
+              baseUrl,
+              account,
+              maxBytes,
+              accountId,
+              linkPreview: false,
+            });
+          }
+        }
       }
       for (const chunk of followUpChunks) {
         await sendAndReport(target, chunk, {

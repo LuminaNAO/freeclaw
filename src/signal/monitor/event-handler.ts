@@ -430,7 +430,22 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       deliver: async (payload, info) => {
         // The run's reply messages (block-streamed or final); tool summaries are not the reply.
         const runId = info?.kind !== "tool" ? desktopRunId : undefined;
+        const peer = canonicalizeTrustInput(entry.senderPeerId);
+        const ownerDirect =
+          !entry.isGroup &&
+          peer?.kind === "uuid" &&
+          signalTo === peer.value &&
+          (deps.cfg.commands?.ownerAllowFrom ?? []).some((raw) => {
+            const owner = canonicalizeTrustInput(String(raw));
+            return owner?.kind === "uuid" && owner.value === peer.value;
+          });
         await deps.deliverReplies({
+          mediaScope: {
+            cfg: deps.cfg,
+            agentId: route.agentId,
+            sessionKey: route.sessionKey,
+            ownerDirect,
+          },
           replies: [payload],
           ...(visible &&
           (info?.kind === "block" || info?.kind === "final") &&

@@ -27,6 +27,7 @@ import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { stripMarkdown } from "../line/markdown-to-line.js";
 import { isVoiceCompatibleAudio } from "../media/audio.js";
 import { runFfmpeg } from "../media/ffmpeg-exec.js";
+import { generatedVoice } from "../media/generated-voice.js";
 import { CONFIG_DIR, resolveUserPath } from "../utils.js";
 import {
   DEFAULT_OPENAI_BASE_URL,
@@ -1225,7 +1226,8 @@ export async function maybeApplyTtsToPayload(params: {
       : agentText
         ? {}
         : { text: textForAudio, textIsTranscript: true };
-    const finalPayload: ReplyPayload = {
+    const finalPayload: ReplyPayload & { [generatedVoice]?: string } = {
+      ...(channelId === "signal" ? { [generatedVoice]: result.audioPath } : {}),
       ...nextPayload,
       ...caption,
       mediaUrl: result.audioPath,

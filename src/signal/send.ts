@@ -2,6 +2,7 @@ import { loadConfig, type OpenClawConfig } from "../config/config.js";
 import { resolveMarkdownTableMode } from "../config/markdown-tables.js";
 import { kindFromMime } from "../media/mime.js";
 import { resolveOutboundAttachmentFromUrl } from "../media/outbound-attachment.js";
+import { prepareReplyAttachment, type ReplyMediaScope } from "../media/reply-attachment.js";
 import { resolveSignalAccount } from "./accounts.js";
 import { signalRpcRequest } from "./client.js";
 import { markdownToSignalText, type SignalTextStyleRange } from "./format.js";
@@ -19,6 +20,7 @@ export type SignalSendOpts = {
   account?: string;
   accountId?: string;
   mediaUrl?: string;
+  replyMediaScope?: ReplyMediaScope;
   mediaLocalRoots?: readonly string[];
   maxBytes?: number;
   timeoutMs?: number;
@@ -175,7 +177,11 @@ export async function sendMessageSignal(
 
   let attachments: string[] | undefined;
   let voiceNote = false;
-  if (opts.mediaUrl?.trim()) {
+  if (opts.replyMediaScope && opts.mediaUrl !== undefined) {
+    const media = await prepareReplyAttachment(opts.replyMediaScope, opts.mediaUrl, maxBytes);
+    attachments = [formatSignalDataUriAttachment(media)];
+    voiceNote = opts.voiceNote === true && kindFromMime(media.contentType) === "audio";
+  } else if (opts.mediaUrl?.trim()) {
     const resolved = await resolveOutboundAttachmentFromUrl(opts.mediaUrl.trim(), maxBytes, {
       localRoots: opts.mediaLocalRoots,
     });

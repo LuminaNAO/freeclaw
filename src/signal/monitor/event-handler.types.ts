@@ -133,6 +133,7 @@ export type SignalEventHandlerDeps = {
     maxBytes: number;
   }) => Promise<{ path: string; contentType?: string } | null>;
   deliverReplies: (params: {
+    mediaScope?: import("../../media/reply-attachment.js").ReplyMediaScope;
     replies: ReplyPayload[];
     target: string;
     baseUrl: string;
