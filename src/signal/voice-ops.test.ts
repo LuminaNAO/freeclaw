@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import http from "node:http";
-import { it, expect, vi } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   createEmbeddedPiRunnerTestWorkspace,
   cleanupEmbeddedPiRunnerTestWorkspace,
@@ -236,3 +236,198 @@ it.each(["direct", "group"] as const)(
   },
   60000,
 );
+
+type Reply = Array<Record<string, unknown>> | { status: number } | "hang";
+async function summaryRig(replies: Reply[], visible: readonly string[]) {
+  const ws = await createEmbeddedPiRunnerTestWorkspace("voice-summary-");
+  const bodies: string[] = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (b) => {
+      body += b;
+    });
+    req.on("end", () => {
+      bodies.push(body);
+      const reply = replies.shift() ?? { status: 500 };
+      if (reply === "hang") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        return;
+      }
+      if (!Array.isArray(reply)) {
+        res.writeHead(reply.status, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({ error: { message: "fixture upstream down", type: "server_error" } }),
+        );
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      for (const [delta, finish_reason] of [...reply.map((d) => [d, null]), [{}, "stop"]]) {
+        res.write(
+          `data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
+        );
+      }
+      res.end("data: [DONE]\n\n");
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  const log = vi.fn();
+  const ops = voiceOps({
+    root: ws.tempRoot,
+    accountId: "test",
+    settings: { name: "TestClaw" },
+    conversation: { kind: "group", groupId: "Z3JvdXA=" },
+    log,
+    fail: vi.fn(),
+    allowed: async () => true,
+    visible: () => visible,
+    transcribe: async () => ({ text: "" }),
+    cfg: {
+      session: { store: `${ws.tempRoot}/sessions.json` },
+      agents: { list: [{ id: "main", agentDir: ws.agentDir, workspace: ws.workspaceDir }] },
+      messages: { tts: { kokoro: { enabled: true, scriptPath: "/unused" } } },
+      models: {
+        providers: {
+          "cloudburst-deepseek-flash": {
+            api: "openai-completions",
+            apiKey: "fixture",
+            baseUrl: `http://127.0.0.1:${port}/v1`,
+            models: [
+              {
+                id: "deepseek-flash",
+                name: "deepseek-flash",
+                input: ["text"],
+                // As deployed: a reasoning model that streams reasoning_content before its answer.
+                reasoning: true,
+                contextWindow: 32000,
+                maxTokens: 256,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  const leftovers = async () =>
+    (await fs.readdir(ws.tempRoot)).filter((name) => name.startsWith(".voice"));
+  return {
+    ops,
+    log,
+    bodies,
+    leftovers,
+    close: async () => {
+      server.close();
+      await cleanupEmbeddedPiRunnerTestWorkspace(ws);
+    },
+  };
+}
+const logged = (log: ReturnType<typeof vi.fn>) => log.mock.calls.map(([line]) => String(line));
+
+describe("embedded summary runner", () => {
+  it("does not run the model for missing chat input and reports it as missing", async () => {
+    const rig = await summaryRig([[{ role: "assistant", content: "call summary" }]], []);
+    try {
+      const signal = new AbortController().signal;
+      await expect(rig.ops.prepare!(signal)).resolves.toBe(false);
+      expect(rig.bodies).toHaveLength(0);
+      await rig.ops.catchUp!(signal, ['{"speaker":"a","text":"interactive mode on"}']);
+      expect(rig.bodies).toHaveLength(1);
+      expect(logged(rig.log)).toContain("voice why=summary-skipped stage=chat fault=no-input");
+    } finally {
+      await rig.close();
+    }
+  });
+
+  it("does not run the model for an empty call so far", async () => {
+    const rig = await summaryRig([], []);
+    try {
+      const signal = new AbortController().signal;
+      await rig.ops.prepare!(signal);
+      await rig.ops.catchUp!(signal, []);
+      expect(rig.bodies).toHaveLength(0);
+    } finally {
+      await rig.close();
+    }
+  });
+
+  it.each([
+    [
+      "reasoning then answer",
+      [{ role: "assistant", reasoning_content: "hmm" }, { content: "SUM" }],
+    ],
+    ["think tags", [{ role: "assistant", content: "<think>hmm</think>SUM" }]],
+    // The summary run gets the group system prompt with its silent-reply rules; reply delivery
+    // drops any answer carrying the token, which emptied the payloads and failed activation.
+    ["silence token appended", [{ role: "assistant", content: "SUM NO_REPLY" }]],
+    ["silence token leading", [{ role: "assistant", content: "NO_REPLY\nSUM" }]],
+  ])("keeps the summary when the answer arrives as %s", async (_name, reply) => {
+    const rig = await summaryRig([reply, [{ role: "assistant", content: "CALL" }]], ["line"]);
+    try {
+      const signal = new AbortController().signal;
+      await expect(rig.ops.prepare!(signal)).resolves.toBe(true);
+      await rig.ops.catchUp!(signal, ["said"]);
+      expect(rig.bodies[1]).toBeDefined();
+      const lines = logged(rig.log);
+      expect(lines.filter((l) => l.startsWith("voice why=summary-done"))).toHaveLength(2);
+      expect(lines.join("\n")).not.toMatch(/SUM|CALL|hmm|line|said/);
+    } finally {
+      await rig.close();
+    }
+  });
+
+  it.each([
+    ["reasoning only", [{ role: "assistant", reasoning_content: "SECRET THOUGHT" }]],
+    ["empty answer", [{ role: "assistant", content: "" }]],
+    ["only the silence token", [{ role: "assistant", content: "NO_REPLY" }]],
+    ["unclosed think", [{ role: "assistant", content: "<think>SECRET THOUGHT" }]],
+  ])("fails truthfully as summary empty on %s and cleans up", async (_name, reply) => {
+    const rig = await summaryRig([reply], ["line"]);
+    try {
+      const signal = new AbortController().signal;
+      await expect(rig.ops.prepare!(signal)).rejects.toThrow("summary empty: chat (empty)");
+      expect(await rig.leftovers()).toEqual([]);
+      await expect(rig.ops.catchUp!(signal, ["said"])).rejects.toThrow("disposed");
+      const lines = logged(rig.log);
+      expect(
+        lines.some((l) => /^voice why=summary-failed stage=chat fault=empty ms=\d+$/.test(l)),
+      ).toBe(true);
+      expect(lines.join("\n")).not.toContain("SECRET");
+    } finally {
+      await rig.close();
+    }
+  });
+
+  it("throws on a provider error in catch-up and removes the session", async () => {
+    const rig = await summaryRig([[{ role: "assistant", content: "SUM" }]], ["line"]);
+    try {
+      const signal = new AbortController().signal;
+      await expect(rig.ops.prepare!(signal)).resolves.toBe(true);
+      await expect(rig.ops.catchUp!(signal, ["said"])).rejects.toThrow();
+      expect(await rig.leftovers()).toEqual([]);
+      expect(
+        logged(rig.log).some((l) =>
+          l.startsWith("voice why=summary-failed stage=call fault=provider"),
+        ),
+      ).toBe(true);
+      expect(logged(rig.log).join("\n")).not.toContain("fixture upstream down");
+    } finally {
+      await rig.close();
+    }
+  }, 60000);
+
+  it("throws on abort and allows an immediate fresh retry", async () => {
+    const rig = await summaryRig(["hang", [{ role: "assistant", content: "SUM" }]], ["line"]);
+    try {
+      const first = new AbortController();
+      const pending = rig.ops.prepare!(first.signal);
+      await vi.waitFor(() => expect(rig.bodies).toHaveLength(1));
+      first.abort();
+      await expect(pending).rejects.toThrow();
+      await vi.waitFor(async () => expect(await rig.leftovers()).toEqual([]));
+      await expect(rig.ops.prepare!(new AbortController().signal)).resolves.toBe(true);
+    } finally {
+      await rig.close();
+    }
+  }, 30000);
+});
