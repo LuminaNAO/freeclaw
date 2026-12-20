@@ -7,10 +7,18 @@ import { loadSessionStore, resolveSessionStoreEntry } from "../config/sessions.j
 // to the private store. Hash the full scope, not just the folded routing key.
 export function visibleSignalTurns(accountId: string, account?: string, uuid?: string) {
   function current(storePath: string, key: string) {
-    return resolveSessionStoreEntry({
+    const entry = resolveSessionStoreEntry({
       store: loadSessionStore(storePath, { skipCache: true }),
       sessionKey: key,
-    }).existing?.sessionId;
+    }).existing;
+    if (!entry?.sessionId) {
+      return undefined;
+    }
+    const epoch = entry.signalVisibleEpoch;
+    return {
+      sessionId: entry.sessionId,
+      id: epoch?.sessionId === entry.sessionId ? epoch.id : entry.sessionId,
+    };
   }
   function file(storePath: string, key: string, target: string) {
     const chat = normalizeSignalMessagingTarget(target);
@@ -51,10 +59,11 @@ export function visibleSignalTurns(accountId: string, account?: string, uuid?: s
     text: string,
     expected?: string,
   ) {
-    const id = current(storePath, key);
-    if (!id || (expected && id !== expected) || !text.trim()) {
+    const session = current(storePath, key);
+    if (!session || (expected && session.sessionId !== expected) || !text.trim()) {
       return undefined;
     }
+    const { id } = session;
     const path = file(storePath, key, target);
     const lines = load(path, id);
     lines.push(JSON.stringify({ speaker: speaker.slice(0, 256), text: text.slice(0, 4000) }));
@@ -68,12 +77,12 @@ export function visibleSignalTurns(accountId: string, account?: string, uuid?: s
     } finally {
       fs.rmSync(temp, { force: true });
     }
-    return id;
+    return session.sessionId;
   }
   function read(key: string, target: string, storePath: string) {
     try {
-      const id = current(storePath, key);
-      return id ? load(file(storePath, key, target), id) : [];
+      const session = current(storePath, key);
+      return session ? load(file(storePath, key, target), session.id) : [];
     } catch {
       return [];
     }

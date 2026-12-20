@@ -559,6 +559,36 @@ describe("initSessionState reset policy", () => {
     vi.useRealTimers();
   });
 
+  it("keeps visible Signal DM history through automatic rotation but not explicit reset", async () => {
+    const { visibleSignalTurns } = await import("../../signal/voice-context.js");
+    const root = await makeCaseDir("signal-dm-epoch-");
+    const store = path.join(root, "sessions.json");
+    const peer = "uuid:aaaaaaaa-1111-4111-8111-bbbbbbbbbbbb";
+    const key = `agent:main:signal:direct:${peer}`;
+    const cfg = { session: { store } };
+    const turn = (Body: string) =>
+      initSessionState({
+        ctx: { Body, SessionKey: key, Provider: "signal", ChatType: "direct", From: peer },
+        cfg,
+        commandAuthorized: true,
+      });
+    vi.setSystemTime(new Date(2026, 0, 18, 2));
+    await writeSessionStoreFast(store, { [key]: { sessionId: "before", updatedAt: Date.now() } });
+    const index = () => visibleSignalTurns("test");
+    const marker = JSON.stringify({ speaker: "sender", text: "violet" });
+    index().append(store, key, peer, "sender", "violet");
+    for (const day of [18, 19]) {
+      vi.setSystemTime(new Date(2026, 0, day, 10));
+      const rotated = await turn("call follow-up");
+      expect(rotated.sessionId).not.toBe("before");
+      expect(index().read(key, peer, store)).toEqual([marker]);
+      expect(index().append(store, key, peer, "sender", "late", "before")).toBeUndefined();
+    }
+    const reset = await turn("/new");
+    expect(reset.resetTriggered).toBe(true);
+    expect(index().read(key, peer, store)).toEqual([]);
+  });
+
   it("defaults to daily reset at 4am local time", async () => {
     vi.setSystemTime(new Date(2026, 0, 18, 5, 0, 0));
     const root = await makeCaseDir("openclaw-reset-daily-");

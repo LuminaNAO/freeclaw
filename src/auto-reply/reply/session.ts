@@ -290,6 +290,19 @@ export async function initSessionState(params: {
   sessionEntry = {
     ...baseEntry,
     sessionId,
+    // A daily/idle rollover is not a new DM. Explicit resets revoke its prior visible cache.
+    signalVisibleEpoch:
+      !resetTriggered &&
+      entry?.sessionId &&
+      /^agent:[^:]+:signal:direct:uuid:[a-f0-9-]+$/i.test(sessionKey)
+        ? {
+            sessionId,
+            id:
+              entry.signalVisibleEpoch?.sessionId === entry.sessionId
+                ? entry.signalVisibleEpoch.id
+                : entry.sessionId,
+          }
+        : undefined,
     updatedAt: Date.now(),
     systemSent,
     abortedLastRun,
