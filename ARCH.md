@@ -388,3 +388,7 @@ ACI call diagnostics retain their non-identifying drop reason.
 ## heartbeat-model-forces-compaction
 
 Prevent heartbeat and main-session scheduled wakes overriding explicit session models or compacting against a smaller incorrect window. Preserve ordinary heartbeat preferences. Use one shared operations core with thin adapters. Reproduce before editing; test regressions.
+
+## swarm-model-pin-equals-default
+
+Persist explicit worker pins even when equal to the current default. Prove later default changes cannot move pinned sessions; preserve reset and inherit semantics. Use one shared operations core with thin adapters. Reproduce before editing; test regressions.
