@@ -204,30 +204,30 @@ function quietTailCall(rate = 48000) {
 }
 
 it.each([
-  ["silero says silence", () => ({ detect: async () => false, close: () => {} }), "ok"],
-  ["silero says silence", () => ({ detect: async () => false, close: () => {} }), "throw"],
-  ["silero says silence", () => ({ detect: async () => false, close: () => {} }), "failed"],
-  ["no detector", undefined, "empty"],
-  ["no detector", undefined, "failed"],
-  ["no detector", undefined, "throw"],
+  ["silero says silence", "ok", () => ({ detect: async () => false, close: () => {} })],
+  ["silero says silence", "throw", () => ({ detect: async () => false, close: () => {} })],
+  ["silero says silence", "failed", () => ({ detect: async () => false, close: () => {} })],
+  ["no detector", "empty", undefined],
+  ["no detector", "failed", undefined],
+  ["no detector", "throw", undefined],
   [
     "detector cannot start",
+    "failed",
     () => {
       throw new Error("python missing");
     },
-    "failed",
   ],
   [
     "detector dies",
+    "throw",
     () => ({
       detect: async () => {
         throw new Error("speech detection unavailable");
       },
       close: () => {},
     }),
-    "throw",
   ],
-] as const)("quiet tail after mode off is never a gap (%s, asr %s)", async (_, detector, asr) => {
+] as const)("quiet tail after mode off is never a gap (%s, asr %s)", async (_, asr, detector) => {
   const { dir, file, notes } = quietTailCall();
   try {
     const transcribe = vi.fn(async () => {
@@ -246,6 +246,78 @@ it.each([
       expect(result.partial).toBe(false);
     }
     expect(fs.readdirSync(dir)).toEqual(["audio.wav"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// §6.7 honest gap: uncovered real speech that recovery cannot transcribe is still labelled,
+// and a broken VAD degrades once to the loudness judgement instead of dropping speech.
+it.each([
+  ["silero hears speech", () => ({ detect: async () => true, close: () => {} })],
+  ["no detector", undefined],
+  [
+    "detector cannot start",
+    () => {
+      throw new Error("python missing");
+    },
+  ],
+  [
+    "detector dies",
+    () => ({
+      detect: async () => {
+        throw new Error("speech detection unavailable");
+      },
+      close: () => {},
+    }),
+  ],
+] as const)("uncovered loud speech still becomes a gap when ASR fails (%s)", async (_, det) => {
+  const { dir, file } = quietTailCall();
+  try {
+    const made = vi.fn(det ?? (() => ({ detect: async () => false, close: () => {} })));
+    const notes = voiceNotes(0, () => "Caller", det ? made : undefined);
+    // Live ASR missed 40-80 s of loud speech; the quiet tail is still not a gap.
+    for (let s = 0; s < 40000; s += 4000) {
+      notes.human(s, s + 4000, "peer", `said ${s / 1000}`);
+    }
+    const transcribe = vi.fn(async (segment: string) => {
+      const pcm = fs.readFileSync(segment).subarray(44);
+      if (pcm.readInt16LE(200) === 0 || Math.abs(pcm.readInt16LE(200)) < 100) {
+        return { text: undefined, outcome: "empty" as const };
+      }
+      throw new Error("recogniser down");
+    });
+    const result = await notes.finish(file, [], true, transcribe);
+    const gaps = result.turns.filter((t) => t.text === "[transcript gap]");
+    expect(gaps.map((t) => t.startMs)).toEqual([40000, 60000]);
+    expect(result.partial).toBe(true);
+    if (det) {
+      expect(made).toHaveBeenCalledTimes(1);
+    }
+    expect(fs.readdirSync(dir)).toEqual(["audio.wav"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("recovers loud speech through the loudness fallback when the VAD cannot start", async () => {
+  const { dir, file } = quietTailCall();
+  try {
+    const notes = voiceNotes(
+      0,
+      () => "Caller",
+      () => {
+        throw new Error("python missing");
+      },
+    );
+    notes.human(0, 70000, "peer", "earlier");
+    const transcribe = vi.fn(async () => ({ text: "late words", outcome: "transcribed" as const }));
+    const result = await notes.finish(file, [], true, transcribe);
+    expect(result.turns.map((t) => [t.startMs, t.text])).toEqual([
+      [0, "earlier"],
+      [70000, "late words"],
+    ]);
+    expect(result.partial).toBe(false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
