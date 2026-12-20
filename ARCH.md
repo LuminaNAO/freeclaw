@@ -420,3 +420,9 @@ Extend messages.tts.kokoro with an optional speechPortal provider reference, not
 ## Signal visible context across automatic rotation
 
 Keep a chat continuity identifier bound to the current transcript on automatic direct Signal session rotation. Never carry it across explicit resets, replacement, missing entries or a changed peer/account/store. Both the monitor writer and call reader use this identifier for the private visible-turn index, while late writes still check the actual session ID. No transcript scraping. Verify written marker recall after restart and daily rollover, with explicit reset and unknown callers as negative controls.
+
+## Interactive call control and written conversation recall
+
+One voice core for both transports. Recognize a distinct final command sentence after ordinary speech in one ASR segment, including Okay, interactive mode on. Retain preceding facts. Never interpret quoted, negated or discussed commands as control. On authorized active-to-off first cancel and dispose, then play Goodbye once through the normal interruptible spoken path. Keep recording, mark only actual playback. No goodbye on passive off, hangup or internal cancellation.
+
+At activation, seed the actual originating direct or group chat summary and call summary once. Distinguish the written DM from the call explicitly. Verify that scoped written facts survive first answer, intervening tool turns and later summary requests without replaying history per turn. Use only observed chat traffic, not private session records. Preserve existing trust, permissions, reset and cancellation semantics. Never log content. Test synthetic multi-message chat recall and the combined activation phrase with live-provider operator fixtures.
