@@ -400,3 +400,7 @@ Preserve pending TUI prompts during active runs and make abort actually interrup
 ## buildswitch-killmode-control-group
 
 Make buildswitch generated service units use KillMode=control-group like the working override, and test clean child shutdown semantics. Shared ops core, thin adapters and regression coverage.
+
+## ollama-local-key-marker
+
+Scope Ollama auth markers to the correct provider. Preserve explicit non-Ollama credentials and file SecretRefs. No credential changes or logging, no synthetic auth for unrelated providers. Use one shared operations core with thin adapters. Reproduce before editing; test regressions.
