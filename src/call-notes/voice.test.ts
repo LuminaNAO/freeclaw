@@ -589,21 +589,26 @@ it("does not turn off on playback echo or untrusted embedded commands", async ()
   expect(t.log).not.toHaveBeenCalledWith("voice why=mode-off");
   t.session.close();
 });
-it.each(["Hangup the Call!", "Hang up the call."])(
-  "disconnects only on an authorized spoken command: %s",
-  async (text) => {
-    const t = fixture();
-    t.speaker.mockReturnValueOnce("denied");
-    await t.say(text);
-    await t.say("Do not hang up the call");
-    await t.say('"Hang up the call"');
-    expect(t.hangup).not.toHaveBeenCalled();
-    await t.say(text);
-    await t.say(text);
-    expect(t.hangup).toHaveBeenCalledTimes(1);
-    expect(t.answer).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  "Hangup the Call!",
+  "Hang up the call.",
+  "All right, that’s good. Um, hang up the call.",
+  "Good stuff, mate. Hang up the call.",
+  "Okay, please hang up the call.",
+])("disconnects only on an authorized spoken command: %s", async (text) => {
+  const t = fixture();
+  t.speaker.mockReturnValueOnce("denied");
+  await t.say(text);
+  await t.say("Do not hang up the call");
+  await t.say("He said, hang up the call.");
+  await t.say("I don’t want you to hang up the call.");
+  await t.say('"Hang up the call"');
+  expect(t.hangup).not.toHaveBeenCalled();
+  await t.say(text);
+  await t.say(text);
+  expect(t.hangup).toHaveBeenCalledTimes(1);
+  expect(t.answer).not.toHaveBeenCalled();
+});
 it("hangup during interactive mode closes the session without a model turn", async () => {
   const t = fixture();
   await t.say("interactive mode on");

@@ -470,8 +470,15 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       const normalized = words(text);
       if (
         ops.hangup &&
-        /^(?:please )?hang ?up the call(?: please)?$/u.test(normalized) &&
-        !/["“”‘’`'«»「」?？]/u.test(text)
+        /^(?:(?:ok|okay|all right|alright|um|uh|please|now|thanks|thank you) )*hang ?up the call(?: please)?$/u.test(
+          words(
+            text
+              .trim()
+              .split(/(?<=[.!?。！？])\s+/u)
+              .at(-1) ?? "",
+          ),
+        ) &&
+        !/["“”‘’`'«»「」?？]/u.test(text.replace(/(?<=\p{L})['’](?=\p{L})/gu, ""))
       ) {
         if (
           closed ||

@@ -430,3 +430,5 @@ At activation, seed the actual originating direct or group chat summary and call
 ## Spoken hangup
 
 An authorized live speaker can say “Hang up the call” or “Hangup the call” as a direct command even while taking passive notes. The shared call core disconnects only the agent’s current call and finalizes notes once. Never execute from a quote, echo, denied or ambiguous speaker, stale turn or post-call review. Interactive mode off remains a separate control that keeps recording.
+
+A final spoken hangup imperative may follow a sentence or conversational filler in the same recognition segment. Keep the original turn for notes. Do not act on reported, negated or quoted speech.
