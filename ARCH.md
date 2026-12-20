@@ -384,3 +384,7 @@ content-free evaluation and denial recording (§5). Neither check permits inboun
 processing by itself. Phone-only envelopes cannot establish a graph identity; the
 legacy phone route is for migration/outbound use, not inbound admission. Missing
 ACI call diagnostics retain their non-identifying drop reason.
+
+## heartbeat-model-forces-compaction
+
+Prevent heartbeat and main-session scheduled wakes overriding explicit session models or compacting against a smaller incorrect window. Preserve ordinary heartbeat preferences. Use one shared operations core with thin adapters. Reproduce before editing; test regressions.
