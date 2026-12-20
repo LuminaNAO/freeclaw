@@ -1523,7 +1523,7 @@ export async function runEmbeddedAttempt(
           sessionLabel,
           warn: (message) => log.warn(message),
         }),
-        contextMode: params.bootstrapContextMode,
+        contextMode: params.voiceSummary ? "lightweight" : params.bootstrapContextMode,
         runKind: params.bootstrapContextRunKind,
       });
     const bootstrapMaxChars = resolveBootstrapMaxChars(params.config);
@@ -1818,42 +1818,47 @@ export async function runEmbeddedAttempt(
       ? resolveHeartbeatPrompt(params.config?.agents?.defaults?.heartbeat?.prompt)
       : undefined;
 
-    const appendPrompt = buildEmbeddedSystemPrompt({
-      workspaceDir: effectiveWorkspace,
-      defaultThinkLevel: params.thinkLevel,
-      reasoningLevel: params.reasoningLevel ?? "off",
-      extraSystemPrompt: extraSystemPromptWithGroupMemory,
-      ownerNumbers: params.ownerNumbers,
-      ownerDisplay: ownerDisplay.ownerDisplay,
-      ownerDisplaySecret: ownerDisplay.ownerDisplaySecret,
-      reasoningTagHint,
-      heartbeatPrompt: noReplyToolOffered
-        ? applyNoReplyToolWording(heartbeatPromptText)
-        : heartbeatPromptText,
-      skillsPrompt,
-      docsPath: docsPath ?? undefined,
-      ttsHint,
-      workspaceNotes,
-      reactionGuidance,
-      promptMode,
-      runtimeInfo,
-      messageToolHints,
-      sandboxInfo,
-      tools,
-      modelAliasLines: buildModelAliasLines(params.config),
-      userTimezone,
-      userTime,
-      userTimeFormat,
-      contextFiles,
-      bootstrapTruncationWarningLines: bootstrapPromptWarning.lines,
-      memoryCitationsMode: params.config?.memory?.citations,
-      // no-reply-tool §5/§6: teach the tool only when it is really in this run's tool list.
-      silentReplyPromptMode:
-        surfaceSilentReplyMode === "none" ? "none" : noReplyToolOffered ? "tool" : "generic",
-      blockStreaming: params.blockStreaming ?? resolveDefaultPromptBlockStreaming(params.config),
-      // Focus section state (focus-mode ARCH §7.5): read fresh every turn.
-      focus: resolveFocusPromptState(params.sessionKey),
-    });
+    // Data extraction must not inherit workspace instructions or chat silence policy.
+    const appendPrompt =
+      params.voiceSummary && params.disableTools && params.extraSystemPrompt
+        ? params.extraSystemPrompt
+        : buildEmbeddedSystemPrompt({
+            workspaceDir: effectiveWorkspace,
+            defaultThinkLevel: params.thinkLevel,
+            reasoningLevel: params.reasoningLevel ?? "off",
+            extraSystemPrompt: extraSystemPromptWithGroupMemory,
+            ownerNumbers: params.ownerNumbers,
+            ownerDisplay: ownerDisplay.ownerDisplay,
+            ownerDisplaySecret: ownerDisplay.ownerDisplaySecret,
+            reasoningTagHint,
+            heartbeatPrompt: noReplyToolOffered
+              ? applyNoReplyToolWording(heartbeatPromptText)
+              : heartbeatPromptText,
+            skillsPrompt,
+            docsPath: docsPath ?? undefined,
+            ttsHint,
+            workspaceNotes,
+            reactionGuidance,
+            promptMode,
+            runtimeInfo,
+            messageToolHints,
+            sandboxInfo,
+            tools,
+            modelAliasLines: buildModelAliasLines(params.config),
+            userTimezone,
+            userTime,
+            userTimeFormat,
+            contextFiles,
+            bootstrapTruncationWarningLines: bootstrapPromptWarning.lines,
+            memoryCitationsMode: params.config?.memory?.citations,
+            // no-reply-tool §5/§6: teach the tool only when it is really in this run's tool list.
+            silentReplyPromptMode:
+              surfaceSilentReplyMode === "none" ? "none" : noReplyToolOffered ? "tool" : "generic",
+            blockStreaming:
+              params.blockStreaming ?? resolveDefaultPromptBlockStreaming(params.config),
+            // Focus section state (focus-mode ARCH §7.5): read fresh every turn.
+            focus: resolveFocusPromptState(params.sessionKey),
+          });
     const systemPromptReport = buildSystemPromptReport({
       source: "run",
       generatedAt: Date.now(),

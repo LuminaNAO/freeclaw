@@ -29,3 +29,37 @@ it("isolates monitor accounts, exact group targets and session resets without re
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("matches the DM monitor UUID scope across restart, not another peer, account, store or reset", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "visible-dm-"));
+  try {
+    const store = path.join(root, "sessions.json");
+    const uuid = "aaaa1111-1111-4111-8111-111111111111";
+    const key = `agent:main:signal:direct:uuid:${uuid}`;
+    const write = (sessionId: string) =>
+      fs.writeFileSync(store, JSON.stringify({ [key]: { sessionId, updatedAt: 100 } }));
+    write("current");
+    const scope = () => visibleSignalTurns("test", "+15550100000", "account-aci");
+    scope().append(store, key, `uuid:${uuid}`, "Alice", "dm-blue");
+    const target = `uuid:${uuid}`;
+    expect(scope().read(key, target, store)).toEqual([
+      JSON.stringify({ speaker: "Alice", text: "dm-blue" }),
+    ]);
+    expect(scope().read(key, `signal:${uuid}`, store)).toEqual(scope().read(key, target, store));
+    expect(scope().read(key, "uuid:another", store)).toEqual([]);
+    expect(scope().read(key, "+15550100000", store)).toEqual([]);
+    for (const other of [
+      visibleSignalTurns("other", "+15550100000", "account-aci"),
+      visibleSignalTurns("test", "+15550100001", "account-aci"),
+      visibleSignalTurns("test", "+15550100000", "other-aci"),
+    ]) {
+      expect(other.read(key, target, store)).toEqual([]);
+    }
+    fs.copyFileSync(store, store + ".other");
+    expect(scope().read(key, target, store + ".other")).toEqual([]);
+    write("fresh");
+    expect(scope().read(key, target, store)).toEqual([]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

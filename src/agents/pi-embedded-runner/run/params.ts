@@ -89,6 +89,8 @@ export type RunEmbeddedPiAgentParams = {
   clientTools?: ClientToolDefinition[];
   /** Disable built-in tools for this run (LLM-only mode). */
   disableTools?: boolean;
+  /** Tool-free Signal activation data pass, not a conversational reply. */
+  voiceSummary?: boolean;
   provider?: string;
   model?: string;
   authProfileId?: string;

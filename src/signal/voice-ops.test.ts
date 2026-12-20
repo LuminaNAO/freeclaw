@@ -238,7 +238,7 @@ it.each(["direct", "group"] as const)(
 );
 
 type Reply = Array<Record<string, unknown>> | { status: number } | "hang";
-async function summaryRig(replies: Reply[], visible: readonly string[]) {
+async function summaryRig(replies: Reply[], visible: readonly string[], direct = false) {
   const ws = await createEmbeddedPiRunnerTestWorkspace("voice-summary-");
   const bodies: string[] = [];
   const server = http.createServer((req, res) => {
@@ -276,7 +276,9 @@ async function summaryRig(replies: Reply[], visible: readonly string[]) {
     root: ws.tempRoot,
     accountId: "test",
     settings: { name: "TestClaw" },
-    conversation: { kind: "group", groupId: "Z3JvdXA=" },
+    conversation: direct
+      ? { kind: "direct", peer: { id: "alice" } }
+      : { kind: "group", groupId: "Z3JvdXA=" },
     log,
     fail: vi.fn(),
     allowed: async () => true,
@@ -357,11 +359,10 @@ describe("embedded summary runner", () => {
       [{ role: "assistant", reasoning_content: "hmm" }, { content: "SUM" }],
     ],
     ["think tags", [{ role: "assistant", content: "<think>hmm</think>SUM" }]],
-    // The summary run gets the group system prompt with its silent-reply rules; reply delivery
-    // drops any answer carrying the token, which emptied the payloads and failed activation.
+    // Suppressed answers still have scoped source data.
     ["silence token appended", [{ role: "assistant", content: "SUM NO_REPLY" }]],
     ["silence token leading", [{ role: "assistant", content: "NO_REPLY\nSUM" }]],
-  ])("keeps the summary when the answer arrives as %s", async (_name, reply) => {
+  ])("completes summary preparation for %s", async (_name, reply) => {
     const rig = await summaryRig([reply, [{ role: "assistant", content: "CALL" }]], ["line"]);
     try {
       const signal = new AbortController().signal;
@@ -381,22 +382,96 @@ describe("embedded summary runner", () => {
     ["empty answer", [{ role: "assistant", content: "" }]],
     ["only the silence token", [{ role: "assistant", content: "NO_REPLY" }]],
     ["unclosed think", [{ role: "assistant", content: "<think>SECRET THOUGHT" }]],
-  ])("fails truthfully as summary empty on %s and cleans up", async (_name, reply) => {
-    const rig = await summaryRig([reply], ["line"]);
+  ])("extracts authorized data on %s without leaking reasoning", async (_name, reply) => {
+    const rig = await summaryRig(
+      [reply, reply, [{ role: "assistant", content: "Blue." }]],
+      ["chat-amber"],
+    );
     try {
       const signal = new AbortController().signal;
-      await expect(rig.ops.prepare!(signal)).rejects.toThrow("summary empty: chat (empty)");
-      expect(await rig.leftovers()).toEqual([]);
-      await expect(rig.ops.catchUp!(signal, ["said"])).rejects.toThrow("disposed");
-      const lines = logged(rig.log);
-      expect(
-        lines.some((l) => /^voice why=summary-failed stage=chat fault=empty ms=\d+$/.test(l)),
-      ).toBe(true);
-      expect(lines.join("\n")).not.toContain("SECRET");
+      await expect(rig.ops.prepare!(signal)).resolves.toBe(true);
+      await rig.ops.catchUp!(signal, ['{"speaker":"alice","text":"marker blue"}']);
+      await rig.ops.answer(
+        { activation: signal, signal, speaker: "alice", text: "Which marker?" },
+        vi.fn(),
+      );
+      expect(rig.bodies[2]).toContain("chat-amber");
+      expect(rig.bodies[2]).toContain("marker blue");
+      expect(rig.bodies[2]).not.toContain("SECRET");
+      expect(logged(rig.log).join(" ")).not.toMatch(/SECRET|amber|blue/);
     } finally {
       await rig.close();
     }
   });
+
+  it.each(["direct", "group"])(
+    "%s first request retains preactivation speech across reactivation",
+    async (kind) => {
+      const direct = kind === "direct";
+      const replies: Reply[] = [];
+      const visible: string[] = [];
+      const rig = await summaryRig(replies, visible, direct);
+      try {
+        for (const marker of ["blue", "violet"]) {
+          const life = new AbortController();
+          const signal = life.signal;
+          if (visible.length) {
+            replies.push([{ role: "assistant", content: "chat-amber" }]);
+          }
+          replies.push([
+            { role: "assistant", content: direct ? "NO_REPLY" : "Interactive mode requested." },
+          ]);
+          const start = rig.bodies.length;
+          expect(await rig.ops.prepare!(signal)).toBe(Boolean(visible.length));
+          await rig.ops.catchUp!(signal, [
+            JSON.stringify({ speaker: "alice", text: `The marker is ${marker}.` }),
+            JSON.stringify({ speaker: "alice", text: "interactive mode on" }),
+          ]);
+          const question = {
+            activation: signal,
+            signal,
+            speaker: "alice",
+            text: "What marker did I say before activation?",
+          };
+          const spoken: string[] = [];
+          replies.push([{ role: "assistant", content: `${marker}.` }]);
+          await rig.ops.answer(question, (t) => spoken.push(t));
+          const first = rig.bodies.at(-1)!;
+          const messages = JSON.parse(first).messages;
+          expect(messages.at(-1).content[0].text).toBe(
+            JSON.stringify({ speaker: "alice", text: question.text }),
+          );
+          const content = messages.find((m: { role: string }) => m.role === "user").content;
+          const seed = JSON.parse(typeof content === "string" ? content : content[0].text);
+          expect(seed.visibleChat).toBe(visible.length ? "chat-amber" : "unavailable");
+          expect(seed.callSoFar).toContain(marker);
+          expect(
+            JSON.stringify(messages.filter((m: { role: string }) => m.role === "user")).match(
+              /callSoFar/g,
+            ),
+          ).toHaveLength(1);
+          expect(spoken.join("").trim()).toBe(`${marker}.`);
+          for (const body of rig.bodies.slice(start, -1)) {
+            expect(body).not.toMatch(/Silent Replies|NO_REPLY|## Project Context/i);
+          }
+          replies.push([{ role: "assistant", content: "Okay." }]);
+          await rig.ops.answer({ ...question, text: "Thank you." }, () => {});
+          const followup = JSON.parse(rig.bodies.at(-1)!).messages.filter(
+            (m: { role: string }) => m.role === "user",
+          );
+          expect(JSON.stringify(followup).match(/callSoFar/g)).toHaveLength(1);
+          expect(followup.at(-1).content[0].text).toBe(
+            JSON.stringify({ speaker: "alice", text: "Thank you." }),
+          );
+          life.abort();
+          visible.push("chat-amber");
+        }
+      } finally {
+        await rig.close();
+      }
+    },
+    60000,
+  );
 
   it("throws on a provider error in catch-up and removes the session", async () => {
     const rig = await summaryRig([[{ role: "assistant", content: "SUM" }]], ["line"]);
