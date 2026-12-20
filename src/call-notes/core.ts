@@ -72,6 +72,7 @@ export type CallNotesCoreDeps = {
   startRecorder: StartCallRecorder;
   recoveryDetector?: Parameters<typeof voiceNotes>[2];
   startVoice?: (params: {
+    hangup: () => void;
     notes: ReturnType<typeof voiceNotes>;
     callId: string;
     conversation: CallConversation;
@@ -291,6 +292,12 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
             deps.recoveryDetector,
           );
           call.stopVoice = deps.startVoice({
+            hangup: () => {
+              if (stopped || active !== call || call.finishing) {
+                return;
+              }
+              void finishCall(call, "spoken hangup");
+            },
             notes: call.notes,
             callId: call.callId,
             conversation: call.conversation,
@@ -340,6 +347,9 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
         if (call.maxTimer) {
           clearTimeout(call.maxTimer);
           call.maxTimer = undefined;
+        }
+        if (why === "spoken hangup") {
+          call.hungUpByUs = await hangup(call);
         }
         const drain = call.stopVoice?.();
         const endedAt = now();

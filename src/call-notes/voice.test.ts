@@ -26,9 +26,11 @@ function fixture(settleMs = 0, warmup?: Promise<Buffer>) {
   if (warmup) {
     synthesize.mockReturnValueOnce(warmup);
   }
+  const hangup = vi.fn();
   const session = createVoiceSession(
     { speaker, frame, stop, settleMs },
     {
+      hangup,
       name: "Sam",
       conversationKind: "group",
       request,
@@ -51,6 +53,7 @@ function fixture(settleMs = 0, warmup?: Promise<Buffer>) {
   };
   return {
     session,
+    hangup,
     played,
     human,
     request,
@@ -585,4 +588,27 @@ it("does not turn off on playback echo or untrusted embedded commands", async ()
   await t.say("now interactive mode off please");
   expect(t.log).not.toHaveBeenCalledWith("voice why=mode-off");
   t.session.close();
+});
+it.each(["Hangup the Call!", "Hang up the call."])(
+  "disconnects only on an authorized spoken command: %s",
+  async (text) => {
+    const t = fixture();
+    t.speaker.mockReturnValueOnce("denied");
+    await t.say(text);
+    await t.say("Do not hang up the call");
+    await t.say('"Hang up the call"');
+    expect(t.hangup).not.toHaveBeenCalled();
+    await t.say(text);
+    await t.say(text);
+    expect(t.hangup).toHaveBeenCalledTimes(1);
+    expect(t.answer).not.toHaveBeenCalled();
+  },
+);
+it("hangup during interactive mode closes the session without a model turn", async () => {
+  const t = fixture();
+  await t.say("interactive mode on");
+  await t.say("Hang up the call!");
+  expect(t.hangup).toHaveBeenCalledOnce();
+  expect(t.prepare.mock.calls[0][0].aborted).toBe(true);
+  expect(t.answer).not.toHaveBeenCalled();
 });

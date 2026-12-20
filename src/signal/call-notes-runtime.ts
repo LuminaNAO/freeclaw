@@ -347,7 +347,7 @@ export function startSignalCallNotes(params: {
     startVoice:
       !configured || !settings
         ? undefined
-        : ({ callId, conversation, outputDevice, inputDevice, notes }) => {
+        : ({ callId, conversation, outputDevice, inputDevice, notes, hangup }) => {
             let stopped = false;
             let close: (() => Promise<void>) | undefined;
             const stop = () => {
@@ -409,6 +409,7 @@ export function startSignalCallNotes(params: {
                   port,
                   ops: {
                     ...ops,
+                    hangup,
                     request: notes.request,
                     claim: notes.claim,
                     human: notes.human,

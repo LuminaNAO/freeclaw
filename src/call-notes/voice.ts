@@ -26,6 +26,7 @@ export type VoiceOps = {
   prepare?: (signal: AbortSignal) => Promise<boolean | void>;
   catchUp?: (signal: AbortSignal, history: readonly string[]) => Promise<void> | void;
   request?: (seq: number, speaker: string, text: string) => void;
+  hangup?: () => void;
   claim?: (seq: number) => void;
   human?: (from: number, to: number, speaker: string, text: string) => void;
   played?: (at: number, pcm: Buffer, completeText?: string) => void;
@@ -466,8 +467,29 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       }
       signal.throwIfAborted();
 
-      const mode = modeCommand(text, ops.name);
       const normalized = words(text);
+      if (
+        ops.hangup &&
+        /^(?:please )?hang ?up the call(?: please)?$/u.test(normalized) &&
+        !/["“”‘’`'«»「」?？]/u.test(text)
+      ) {
+        if (
+          closed ||
+          recent.some(
+            (r) =>
+              r.until > Date.now() &&
+              r.text.replace(/hang up/g, "hangup").includes("hangup the call"),
+          )
+        ) {
+          return;
+        }
+        ops.human?.(from, to, speaker, text);
+        ops.log("voice why=hangup-command");
+        close();
+        ops.hangup();
+        return;
+      }
+      const mode = modeCommand(text, ops.name);
       // A short reply like “yes” inside a longer command is not a control echo.
       // Keep the existing explicit stop override when the agent explains how to stop.
       const explicitStop =

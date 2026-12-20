@@ -902,3 +902,33 @@ it.each([0, 40, 100])(
     }
   },
 );
+it.each([direct(), group()])(
+  "spoken disconnect ends only the current call and posts notes once: $kind",
+  async (conversation) => {
+    let end!: () => void;
+    const t = setup({
+      startVoice: ({ hangup }) => {
+        end = hangup;
+        return () => {};
+      },
+    });
+    const src = fakeSource(conversation.kind);
+    const sink = t.core.attach(src.source);
+    sink(offered("42", conversation));
+    sink({ type: "connected", callId: "42" });
+    await t.core.idle();
+    t.advance(65000);
+    const first = end;
+    first();
+    first();
+    await t.core.idle();
+    expect(src.kinds()).toEqual(["accept", "hangup"]);
+    expect(t.files).toHaveLength(1);
+    expect(t.recorder.running()).toBe(0);
+    sink(offered("43", conversation));
+    await t.core.idle();
+    first();
+    expect(t.core.activeCallId()).toBe("43");
+    await t.core.stop();
+  },
+);
