@@ -320,7 +320,10 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     const name = err instanceof Error ? err.name : "";
     return new StageFault(stage, name === "TimeoutError" ? "timeout" : "error");
   }
-  const failureLine = "I couldn’t prepare the context. Say interactive mode on to try again.";
+  // Never contains the on command: playback echo must not re-trigger activation,
+  // and the echo guard must not swallow a real immediate retry.
+  const failureLine =
+    "I couldn’t prepare the context, so interactive mode is off. You can try again now.";
   /** Stages, timings and fault categories only; never content. */
   async function activate(a: Activation, speaker: string, initial: AbortSignal, id: number) {
     const signal = a.life.signal;

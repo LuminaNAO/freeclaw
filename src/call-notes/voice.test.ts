@@ -337,3 +337,157 @@ it("keeps named corrections during quiet for review without answering", async ()
   expect(t.answer).not.toHaveBeenCalled();
   t.session.close();
 });
+const failureLine =
+  "I couldn’t prepare the context, so interactive mode is off. You can try again now.";
+const logs = (t: { log: { mock: { calls: unknown[][] } } }) =>
+  t.log.mock.calls.map(([m]) => String(m));
+it("first activation acknowledges, seeds context once, says listening once, then sends speech only", async () => {
+  const t = fixture();
+  await t.say("earlier remark");
+  await t.say("interactive mode on");
+  await vi.waitFor(() => expect(t.log).toHaveBeenCalledWith("voice why=ready"));
+  expect(t.synthesize.mock.calls.map(([text]) => text)).toEqual([
+    "Interactive mode enabled, building context",
+    "I’m listening",
+  ]);
+  expect(t.prepare).toHaveBeenCalledTimes(1);
+  expect(t.catchUp).toHaveBeenCalledTimes(1);
+  expect(t.catchUp.mock.calls[0][1].join()).toContain("earlier remark");
+  const order = logs(t).filter((m) => /why=(mode-on|context-start|context-loaded|ready)$/u.test(m));
+  expect(order).toEqual([
+    "voice why=mode-on",
+    "voice why=context-start",
+    "voice why=context-loaded",
+    "voice why=ready",
+  ]);
+  expect(logs(t)).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/^voice why=context-stage stage=prepare ms=\d+$/u),
+      expect.stringMatching(/^voice why=context-stage stage=catch-up ms=\d+$/u),
+    ]),
+  );
+  await t.say("first question");
+  await t.say("second question");
+  await vi.waitFor(() => expect(t.answer).toHaveBeenCalledTimes(2));
+  expect(t.answer.mock.calls.map(([q]) => q.text)).toEqual(["first question", "second question"]);
+  for (const [q] of t.answer.mock.calls) {
+    expect(Object.keys(q).toSorted()).toEqual(["activation", "signal", "speaker", "text"]);
+  }
+  expect(t.prepare).toHaveBeenCalledTimes(1);
+  expect(t.catchUp).toHaveBeenCalledTimes(1);
+  expect(t.synthesize.mock.calls.filter(([text]) => text.includes("listening"))).toHaveLength(1);
+  expect(logs(t).filter((m) => m === "voice why=ready")).toHaveLength(1);
+  t.session.close();
+});
+it("prepare failure logs the stage, says so truthfully, stays off and keeps notes running", async () => {
+  const t = fixture();
+  t.prepare.mockRejectedValueOnce(new Error("summary provider exploded with secret text"));
+  await t.say("interactive mode on");
+  await vi.waitFor(() => expect(t.log).toHaveBeenCalledWith("voice why=context-failed-told"));
+  const failed = logs(t).filter((m) => m.includes("context-failed stage="));
+  expect(failed).toHaveLength(1);
+  expect(failed[0]).toMatch(/^voice why=context-failed stage=prepare ms=\d+ fault=error$/u);
+  expect(logs(t).join("\n")).not.toContain("secret");
+  expect(t.synthesize.mock.calls.map(([text]) => text)).toEqual([
+    "Interactive mode enabled, building context",
+    failureLine,
+  ]);
+  expect(t.log).not.toHaveBeenCalledWith("voice why=ready");
+  expect(t.catchUp).not.toHaveBeenCalled();
+  await t.say("Sam, is anyone there?");
+  expect(t.answer).not.toHaveBeenCalled();
+  expect(t.request).toHaveBeenCalledWith(expect.any(Number), "alice", "Sam, is anyone there?");
+  expect(t.transcribe).toHaveBeenCalledTimes(2);
+  expect(t.fail).not.toHaveBeenCalled();
+  t.session.close();
+});
+it("catch-up failure is reported with its stage and never reaches ready", async () => {
+  const t = fixture();
+  t.catchUp.mockRejectedValueOnce(Object.assign(new Error("slow"), { name: "TimeoutError" }));
+  await t.say("interactive mode on");
+  await vi.waitFor(() =>
+    expect(logs(t)).toContainEqual(
+      expect.stringMatching(/^voice why=context-failed stage=catch-up ms=\d+ fault=timeout$/u),
+    ),
+  );
+  await vi.waitFor(() => expect(t.synthesize.mock.calls.at(-1)?.[0]).toBe(failureLine));
+  expect(t.log).not.toHaveBeenCalledWith("voice why=ready");
+  t.session.close();
+});
+it("allows an immediate retry after a failed activation", async () => {
+  const t = fixture();
+  t.prepare.mockRejectedValueOnce(new Error("provider"));
+  await t.say("interactive mode on");
+  await vi.waitFor(() => expect(t.log).toHaveBeenCalledWith("voice why=context-failed-told"));
+  await t.say("interactive mode on");
+  await vi.waitFor(() => expect(t.log).toHaveBeenCalledWith("voice why=ready"));
+  expect(t.prepare).toHaveBeenCalledTimes(2);
+  expect(t.prepare.mock.calls[0][0]).not.toBe(t.prepare.mock.calls[1][0]);
+  expect(t.prepare.mock.calls[0][0].aborted).toBe(true);
+  expect(t.prepare.mock.calls[1][0].aborted).toBe(false);
+  expect(logs(t).filter((m) => m === "voice why=mode-on")).toHaveLength(2);
+  await t.say("what now?");
+  await vi.waitFor(() => expect(t.answer).toHaveBeenCalledTimes(1));
+  expect(t.answer.mock.calls[0][0].text).toBe("what now?");
+  t.session.close();
+});
+it("a failure line that cannot be spoken is logged once and does not block retry", async () => {
+  const t = fixture();
+  t.prepare.mockRejectedValueOnce(new Error("provider"));
+  t.synthesize.mockImplementation(async (text) => {
+    if (text === failureLine) {
+      throw new Error("tts down");
+    }
+    return Buffer.alloc(1920, 1);
+  });
+  await t.say("interactive mode on");
+  await vi.waitFor(() => expect(t.log).toHaveBeenCalledWith("voice why=context-failed-untold"));
+  expect(t.synthesize.mock.calls.filter(([text]) => text === failureLine)).toHaveLength(1);
+  expect(t.fail).not.toHaveBeenCalled();
+  await t.say("interactive mode on");
+  await vi.waitFor(() => expect(t.log).toHaveBeenCalledWith("voice why=ready"));
+  t.session.close();
+});
+it("missing chat history is not a failure and still reaches ready", async () => {
+  const t = fixture();
+  t.prepare.mockResolvedValueOnce(false);
+  await t.say("interactive mode on");
+  await vi.waitFor(() => expect(t.log).toHaveBeenCalledWith("voice why=ready"));
+  expect(t.synthesize.mock.calls[1][0]).toBe("Chat history is unavailable. I’m listening");
+  expect(t.log).toHaveBeenCalledWith("voice why=context-unavailable");
+  expect(logs(t).some((m) => m.includes("context-failed"))).toBe(false);
+  expect(t.catchUp).toHaveBeenCalledTimes(1);
+  await t.say("hello");
+  await vi.waitFor(() => expect(t.answer).toHaveBeenCalledTimes(1));
+  t.session.close();
+});
+it("off during activation cancels cleanly with no late listening line or failure line", async () => {
+  const t = fixture(),
+    load = deferred<void>();
+  t.catchUp.mockReturnValueOnce(load.promise);
+  await t.say("interactive mode on");
+  expect(t.catchUp).toHaveBeenCalledTimes(1);
+  await t.say("interactive mode off");
+  expect(t.catchUp.mock.calls[0][0].aborted).toBe(true);
+  load.reject(new Error("aborted"));
+  await delay(80);
+  expect(t.synthesize.mock.calls.map(([text]) => text)).toEqual([
+    "Interactive mode enabled, building context",
+  ]);
+  expect(logs(t).some((m) => /context-failed|why=ready/u.test(m))).toBe(false);
+  await t.say("Sam, anything?");
+  expect(t.answer).not.toHaveBeenCalled();
+  expect(t.request).toHaveBeenCalledWith(expect.any(Number), "alice", "Sam, anything?");
+  t.session.close();
+});
+it("the spoken failure line cannot re-trigger activation through echo", async () => {
+  const t = fixture();
+  t.prepare.mockRejectedValueOnce(new Error("provider"));
+  await t.say("interactive mode on");
+  await vi.waitFor(() => expect(t.log).toHaveBeenCalledWith("voice why=context-failed-told"));
+  expect(modeCommand(failureLine, "Sam")).toBeUndefined();
+  await t.say(failureLine);
+  expect(t.prepare).toHaveBeenCalledTimes(1);
+  expect(t.log).toHaveBeenCalledWith("voice why=transcription-filtered");
+  t.session.close();
+});
