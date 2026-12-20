@@ -10,7 +10,12 @@ describe("model auth markers", () => {
   it("recognizes explicit non-secret markers", () => {
     expect(isNonSecretApiKeyMarker(NON_ENV_SECRETREF_MARKER)).toBe(true);
     expect(isNonSecretApiKeyMarker("qwen-oauth")).toBe(true);
-    expect(isNonSecretApiKeyMarker("ollama-local")).toBe(true);
+  });
+
+  it("requires the Ollama provider to classify its local marker as non-secret", () => {
+    expect(isNonSecretApiKeyMarker("ollama-local", { provider: " Ollama " })).toBe(true);
+    expect(isNonSecretApiKeyMarker("ollama-local", { provider: "custom-ollama" })).toBe(false);
+    expect(isNonSecretApiKeyMarker("ollama-local")).toBe(false);
   });
 
   it("recognizes known env marker names but not arbitrary all-caps keys", () => {

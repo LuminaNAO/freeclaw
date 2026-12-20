@@ -72,7 +72,11 @@ export function resolveAuthProfileEligibility(params: {
 function hasExplicitConfigApiKey(cfg: OpenClawConfig | undefined, provider: string): boolean {
   const entry = findNormalizedProviderValue(cfg?.models?.providers, provider);
   const apiKey: unknown = entry?.apiKey;
-  return typeof apiKey === "string" && apiKey.trim().length > 0 && !isNonSecretApiKeyMarker(apiKey);
+  return (
+    typeof apiKey === "string" &&
+    apiKey.trim().length > 0 &&
+    !isNonSecretApiKeyMarker(apiKey, { provider: provider })
+  );
 }
 
 export function resolveAuthProfileOrder(params: {

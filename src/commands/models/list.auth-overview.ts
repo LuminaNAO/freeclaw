@@ -17,20 +17,21 @@ import { shortenHomePath } from "../../utils.js";
 import { maskApiKey } from "./list.format.js";
 import type { ProviderAuthOverview } from "./list.types.js";
 
-function formatMarkerOrSecret(value: string): string {
-  return isNonSecretApiKeyMarker(value, { includeEnvVarName: false })
+function formatMarkerOrSecret(provider: string, value: string): string {
+  return isNonSecretApiKeyMarker(value, { provider, includeEnvVarName: false })
     ? `marker(${value.trim()})`
     : maskApiKey(value);
 }
 
 function formatProfileSecretLabel(params: {
+  provider: string;
   value: string | undefined;
   ref: { source: string; id: string } | undefined;
   kind: "api-key" | "token";
 }): string {
   const value = typeof params.value === "string" ? params.value.trim() : "";
   if (value) {
-    const display = formatMarkerOrSecret(value);
+    const display = formatMarkerOrSecret(params.provider, value);
     return params.kind === "token" ? `token:${display}` : display;
   }
   if (params.ref) {
@@ -70,6 +71,7 @@ export function resolveProviderAuthOverview(params: {
     if (profile.type === "api_key") {
       return withUnusableSuffix(
         `${profileId}=${formatProfileSecretLabel({
+          provider,
           value: profile.key,
           ref: profile.keyRef,
           kind: "api-key",
@@ -80,6 +82,7 @@ export function resolveProviderAuthOverview(params: {
     if (profile.type === "token") {
       return withUnusableSuffix(
         `${profileId}=${formatProfileSecretLabel({
+          provider,
           value: profile.token,
           ref: profile.tokenRef,
           kind: "token",
@@ -121,7 +124,10 @@ export function resolveProviderAuthOverview(params: {
       };
     }
     if (usableCustomKey) {
-      return { kind: "models.json", detail: formatMarkerOrSecret(usableCustomKey.apiKey) };
+      return {
+        kind: "models.json",
+        detail: formatMarkerOrSecret(provider, usableCustomKey.apiKey),
+      };
     }
     return { kind: "missing", detail: "missing" };
   })();
@@ -150,7 +156,7 @@ export function resolveProviderAuthOverview(params: {
     ...(customKey
       ? {
           modelsJson: {
-            value: formatMarkerOrSecret(customKey),
+            value: formatMarkerOrSecret(provider, customKey),
             source: `models.json: ${shortenHomePath(params.modelsPath)}`,
           },
         }

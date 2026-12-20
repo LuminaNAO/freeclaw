@@ -183,7 +183,7 @@ function shouldPreserveExistingApiKey(params: {
   const { providerKey, existing, nextEntry, secretRefManagedProviders, explicitApiKeyProviders } =
     params;
   const nextApiKey = typeof nextEntry.apiKey === "string" ? nextEntry.apiKey : "";
-  if (nextApiKey && isNonSecretApiKeyMarker(nextApiKey)) {
+  if (nextApiKey && isNonSecretApiKeyMarker(nextApiKey, { provider: providerKey })) {
     return false;
   }
   // An apiKey set in config models.providers always wins over the value left in models.json,
@@ -195,7 +195,7 @@ function shouldPreserveExistingApiKey(params: {
     !secretRefManagedProviders.has(providerKey) &&
     typeof existing.apiKey === "string" &&
     existing.apiKey.length > 0 &&
-    !isNonSecretApiKeyMarker(existing.apiKey, { includeEnvVarName: false })
+    !isNonSecretApiKeyMarker(existing.apiKey, { provider: providerKey, includeEnvVarName: false })
   );
 }
 

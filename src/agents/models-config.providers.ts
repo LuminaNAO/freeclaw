@@ -17,7 +17,6 @@ import {
   buildKilocodeProviderWithDiscovery,
   buildVeniceProvider,
   buildVercelAiGatewayProvider,
-  resolveOllamaApiBase,
 } from "./models-config.providers.discovery.js";
 import {
   buildBytePlusCodingProvider,
@@ -25,7 +24,6 @@ import {
   buildDoubaoCodingProvider,
   buildDoubaoProvider,
   buildKimiCodingProvider,
-  buildKilocodeProvider,
   buildMinimaxPortalProvider,
   buildMinimaxProvider,
   buildModelStudioProvider,
@@ -38,9 +36,6 @@ import {
   buildSyntheticProvider,
   buildTogetherProvider,
   buildXiaomiProvider,
-  QIANFAN_BASE_URL,
-  QIANFAN_DEFAULT_MODEL_ID,
-  XIAOMI_DEFAULT_MODEL_ID,
 } from "./models-config.providers.static.js";
 export {
   buildKimiCodingProvider,
@@ -141,9 +136,9 @@ type ProfileApiKeyResolution = {
   discoveryApiKey?: string;
 };
 
-function toDiscoveryApiKey(value: string | undefined): string | undefined {
+function toDiscoveryApiKey(provider: string, value: string | undefined): string | undefined {
   const trimmed = value?.trim();
-  if (!trimmed || isNonSecretApiKeyMarker(trimmed)) {
+  if (!trimmed || isNonSecretApiKeyMarker(trimmed, { provider })) {
     return undefined;
   }
   return trimmed;
@@ -164,7 +159,7 @@ function resolveApiKeyFromCredential(
         return {
           apiKey: envVar,
           source: "env-ref",
-          discoveryApiKey: toDiscoveryApiKey(env[envVar]),
+          discoveryApiKey: toDiscoveryApiKey(cred.provider, env[envVar]),
         };
       }
       return {
@@ -176,7 +171,7 @@ function resolveApiKeyFromCredential(
       return {
         apiKey: cred.key,
         source: "plaintext",
-        discoveryApiKey: toDiscoveryApiKey(cred.key),
+        discoveryApiKey: toDiscoveryApiKey(cred.provider, cred.key),
       };
     }
     return undefined;
@@ -189,7 +184,7 @@ function resolveApiKeyFromCredential(
         return {
           apiKey: envVar,
           source: "env-ref",
-          discoveryApiKey: toDiscoveryApiKey(env[envVar]),
+          discoveryApiKey: toDiscoveryApiKey(cred.provider, env[envVar]),
         };
       }
       return {
@@ -201,7 +196,7 @@ function resolveApiKeyFromCredential(
       return {
         apiKey: cred.token,
         source: "plaintext",
-        discoveryApiKey: toDiscoveryApiKey(cred.token),
+        discoveryApiKey: toDiscoveryApiKey(cred.provider, cred.token),
       };
     }
   }
@@ -489,7 +484,7 @@ export function normalizeProviders(params: {
           apiKey: normalizedConfiguredApiKey,
         };
       }
-      if (isNonSecretApiKeyMarker(normalizedConfiguredApiKey)) {
+      if (isNonSecretApiKeyMarker(normalizedConfiguredApiKey, { provider: normalizedKey })) {
         params.secretRefManagedProviders?.add(normalizedKey);
       }
       if (
@@ -845,7 +840,7 @@ export async function resolveImplicitProviders(
     if (envVar) {
       return {
         apiKey: envVar,
-        discoveryApiKey: toDiscoveryApiKey(env[envVar]),
+        discoveryApiKey: toDiscoveryApiKey(provider, env[envVar]),
       };
     }
     const fromProfiles = resolveApiKeyFromProfiles({ provider, store: authStore, env });

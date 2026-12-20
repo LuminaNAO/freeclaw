@@ -245,6 +245,52 @@ describe("getApiKeyForModel", () => {
     );
   });
 
+  it("keeps an explicit marker-shaped credential on a different provider", async () => {
+    const resolved = await resolveApiKeyForProvider({
+      provider: "proxy",
+      store: { version: 1, profiles: {} },
+      cfg: {
+        models: {
+          providers: {
+            proxy: {
+              baseUrl: "https://proxy.invalid",
+              api: "ollama",
+              apiKey: "ollama-local",
+              models: [],
+            },
+          },
+        },
+      },
+    });
+    expect(resolved).toMatchObject({ apiKey: "ollama-local", source: "models.json" });
+  });
+
+  it.each(["ollama", "proxy"])(
+    "does not synthesize auth over a file reference for %s",
+    async (provider) => {
+      await withEnvAsync({ OLLAMA_API_KEY: undefined }, async () => {
+        await expect(
+          resolveApiKeyForProvider({
+            provider,
+            store: { version: 1, profiles: {} },
+            cfg: {
+              models: {
+                providers: {
+                  [provider]: {
+                    baseUrl: "http://localhost:11434",
+                    api: "ollama",
+                    models: [],
+                    apiKey: { source: "file", provider: "vault", id: "/apiKey" },
+                  },
+                },
+              },
+            },
+          }),
+        ).rejects.toThrow(`No API key found for provider "${provider}"`);
+      });
+    },
+  );
+
   it("resolves synthetic local auth key for configured ollama provider without apiKey", async () => {
     await withEnvAsync({ OLLAMA_API_KEY: undefined }, async () => {
       const resolved = await resolveApiKeyForProvider({

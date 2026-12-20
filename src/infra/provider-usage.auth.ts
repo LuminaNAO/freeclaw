@@ -129,13 +129,13 @@ function resolveProviderApiKeyFromConfigAndStore(params: {
   }
   if (cred.type === "api_key") {
     const key = normalizeSecretInput(cred.key);
-    if (key && !isNonSecretApiKeyMarker(key)) {
+    if (key && !isNonSecretApiKeyMarker(key, { provider: cred.provider })) {
       return key;
     }
     return undefined;
   }
   const token = normalizeSecretInput(cred.token);
-  if (token && !isNonSecretApiKeyMarker(token)) {
+  if (token && !isNonSecretApiKeyMarker(token, { provider: cred.provider })) {
     return token;
   }
   return undefined;

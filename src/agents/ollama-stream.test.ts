@@ -347,7 +347,7 @@ async function createOllamaTestStream(params: {
     {
       id: "qwen3:32b",
       api: "ollama",
-      provider: "custom-ollama",
+      provider: "ollama",
       contextWindow: 131072,
     } as unknown as Parameters<typeof streamFn>[0],
     {
@@ -604,7 +604,7 @@ describe("createConfiguredOllamaStreamFn", () => {
         const [url, requestInit] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
         expect(url).toBe("http://provider-host:11434/api/chat");
         expect(requestInit.headers).toMatchObject({
-          Authorization: "Bearer proxy-token",
+          Authorization: "Bearer ollama-local",
         });
       },
     );

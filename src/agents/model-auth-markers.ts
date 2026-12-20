@@ -62,7 +62,7 @@ export function isSecretRefHeaderValueMarker(value: string): boolean {
 
 export function isNonSecretApiKeyMarker(
   value: string,
-  opts?: { includeEnvVarName?: boolean },
+  opts?: { provider?: string; includeEnvVarName?: boolean },
 ): boolean {
   const trimmed = value.trim();
   if (!trimmed) {
@@ -71,7 +71,7 @@ export function isNonSecretApiKeyMarker(
   const isKnownMarker =
     trimmed === MINIMAX_OAUTH_MARKER ||
     trimmed === QWEN_OAUTH_MARKER ||
-    trimmed === OLLAMA_LOCAL_AUTH_MARKER ||
+    (trimmed === OLLAMA_LOCAL_AUTH_MARKER && opts?.provider?.trim().toLowerCase() === "ollama") ||
     trimmed === CUSTOM_LOCAL_AUTH_MARKER ||
     trimmed === NON_ENV_SECRETREF_MARKER ||
     isAwsSdkAuthMarker(trimmed);

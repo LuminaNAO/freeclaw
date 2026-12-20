@@ -473,7 +473,8 @@ export function createOllamaStreamFn(
         };
         if (
           options?.apiKey &&
-          (!headers.Authorization || !isNonSecretApiKeyMarker(options.apiKey))
+          (!headers.Authorization ||
+            !isNonSecretApiKeyMarker(options.apiKey, { provider: model.provider }))
         ) {
           headers.Authorization = `Bearer ${options.apiKey}`;
         }

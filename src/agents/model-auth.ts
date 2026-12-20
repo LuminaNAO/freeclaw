@@ -80,7 +80,7 @@ export function resolveUsableCustomProviderApiKey(params: {
   if (!customKey) {
     return null;
   }
-  if (!isNonSecretApiKeyMarker(customKey)) {
+  if (!isNonSecretApiKeyMarker(customKey, { provider: params.provider })) {
     return { apiKey: customKey, source: "models.json" };
   }
   if (!isKnownEnvApiKeyMarker(customKey)) {
@@ -160,7 +160,7 @@ function resolveSyntheticLocalProviderAuth(params: {
   provider: string;
 }): ResolvedProviderAuth | null {
   const providerConfig = resolveProviderConfig(params.cfg, params.provider);
-  if (!providerConfig) {
+  if (!providerConfig || coerceSecretRef(providerConfig.apiKey)) {
     return null;
   }
 

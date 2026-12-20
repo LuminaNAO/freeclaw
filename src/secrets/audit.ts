@@ -402,7 +402,10 @@ function collectModelsJsonSecrets(params: {
         message: "models.json contains an unresolved SecretRef object; regenerate models.json.",
         provider: providerId,
       });
-    } else if (isNonEmptyString(apiKey) && !isNonSecretApiKeyMarker(apiKey)) {
+    } else if (
+      isNonEmptyString(apiKey) &&
+      !isNonSecretApiKeyMarker(apiKey, { provider: providerId })
+    ) {
       addFinding(params.collector, {
         code: "PLAINTEXT_FOUND",
         severity: "warn",
