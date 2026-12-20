@@ -223,10 +223,13 @@ export class GatewayChatClient {
   }
 
   async abortChat(opts: { sessionKey: string; runId: string }) {
-    return await this.client.request<{ ok: boolean; aborted: boolean }>("chat.abort", {
-      sessionKey: opts.sessionKey,
-      runId: opts.runId,
-    });
+    return await this.client.request<{ ok: boolean; aborted: boolean; runIds?: string[] }>(
+      "chat.abort",
+      {
+        sessionKey: opts.sessionKey,
+        runId: opts.runId,
+      },
+    );
   }
 
   async loadHistory(opts: { sessionKey: string; limit?: number }) {

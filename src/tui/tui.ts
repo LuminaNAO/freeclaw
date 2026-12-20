@@ -29,6 +29,7 @@ import { createOverlayHandlers } from "./tui-overlays.js";
 import { createSessionActions } from "./tui-session-actions.js";
 import type {
   AgentSummary,
+  ChatEvent,
   SessionInfo,
   SessionScope,
   TuiOptions,
@@ -336,7 +337,7 @@ export async function runTui(opts: TuiOptions) {
   let currentSessionKey = "";
   let initialSessionApplied = false;
   let currentSessionId: string | null = null;
-  let activeChatRunId: string | null = null;
+  const activeRuns = new Map<string, string>();
   let historyLoaded = false;
   let isConnected = false;
   let wasDisconnected = false;
@@ -402,10 +403,14 @@ export async function runTui(opts: TuiOptions) {
       currentSessionId = value;
     },
     get activeChatRunId() {
-      return activeChatRunId;
+      return activeRuns.get(currentSessionKey) ?? null;
     },
     set activeChatRunId(value) {
-      activeChatRunId = value;
+      if (value) {
+        activeRuns.set(currentSessionKey, value);
+      } else {
+        activeRuns.delete(currentSessionKey);
+      }
     },
     get historyLoaded() {
       return historyLoaded;
@@ -796,14 +801,8 @@ export async function runTui(opts: TuiOptions) {
     setActivityStatus,
     clearLocalRunIds,
   });
-  const {
-    refreshAgents,
-    refreshSessionInfo,
-    applySessionInfoFromPatch,
-    loadHistory,
-    setSession,
-    abortActive,
-  } = sessionActions;
+  const { refreshAgents, refreshSessionInfo, applySessionInfoFromPatch, loadHistory, setSession } =
+    sessionActions;
 
   const { handleChatEvent, handleAgentEvent } = createEventHandlers({
     chatLog,
@@ -812,6 +811,9 @@ export async function runTui(opts: TuiOptions) {
     setActivityStatus,
     refreshSessionInfo,
     loadHistory,
+    onRunEnd: () => {
+      void drain();
+    },
     isLocalRunId,
     forgetLocalRunId,
     clearLocalRunIds,
@@ -827,28 +829,37 @@ export async function runTui(opts: TuiOptions) {
     process.exit(0);
   };
 
-  const { handleCommand, sendMessage, openModelSelector, openAgentSelector, openSessionSelector } =
-    createCommandHandlers({
-      client,
-      chatLog,
-      tui,
-      opts,
-      state,
-      deliverDefault,
-      openOverlay,
-      closeOverlay,
-      refreshSessionInfo,
-      applySessionInfoFromPatch,
-      loadHistory,
-      setSession,
-      refreshAgents,
-      abortActive,
-      setActivityStatus,
-      formatSessionKey,
-      noteLocalRunId,
-      forgetLocalRunId,
-      requestExit,
-    });
+  const {
+    handleCommand,
+    sendMessage,
+    abortActive,
+    drain,
+    openModelSelector,
+    openAgentSelector,
+    openSessionSelector,
+  } = createCommandHandlers({
+    client,
+    chatLog,
+    tui,
+    opts,
+    state,
+    deliverDefault,
+    openOverlay,
+    closeOverlay,
+    refreshSessionInfo,
+    applySessionInfoFromPatch,
+    loadHistory,
+    setSession: async (key) => {
+      await setSession(key);
+      void drain();
+    },
+    refreshAgents,
+    setActivityStatus,
+    formatSessionKey,
+    noteLocalRunId,
+    forgetLocalRunId,
+    requestExit,
+  });
 
   const { runLocalShellLine } = createLocalShellRunner({
     chatLog,
@@ -920,6 +931,15 @@ export async function runTui(opts: TuiOptions) {
 
   client.onEvent = (evt) => {
     if (evt.event === "chat") {
+      const chat = evt.payload as ChatEvent | undefined;
+      if (
+        chat &&
+        chat.sessionKey !== currentSessionKey &&
+        activeRuns.get(chat.sessionKey) === chat.runId &&
+        ["final", "aborted", "error"].includes(chat.state)
+      ) {
+        activeRuns.delete(chat.sessionKey);
+      }
       handleChatEvent(evt.payload);
     }
     if (evt.event === "agent") {
@@ -937,6 +957,7 @@ export async function runTui(opts: TuiOptions) {
       await refreshAgents();
       updateHeader();
       await loadHistory();
+      void drain();
       setConnectionStatus(reconnected ? "gateway reconnected" : "gateway connected", 4000);
       tui.requestRender();
       if (!autoMessageSent && autoMessage) {

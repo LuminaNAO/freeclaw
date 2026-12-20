@@ -28,6 +28,7 @@ import {
 } from "./components/selectors.js";
 import type { GatewayChatClient } from "./gateway-chat.js";
 import { sanitizeRenderableText } from "./tui-formatters.js";
+import { createRunOperations } from "./tui-run-operations.js";
 import { formatStatusSummary } from "./tui-status-summary.js";
 import type {
   AgentSummary,
@@ -49,7 +50,6 @@ type CommandHandlerContext = {
   loadHistory: () => Promise<void>;
   setSession: (key: string) => Promise<void>;
   refreshAgents: () => Promise<void>;
-  abortActive: () => Promise<void>;
   setActivityStatus: (text: string) => void;
   formatSessionKey: (key: string) => string;
   applySessionInfoFromPatch: (result: SessionsPatchResult) => void;
@@ -63,24 +63,20 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     client,
     chatLog,
     tui,
-    opts,
     state,
-    deliverDefault,
     openOverlay,
     closeOverlay,
     refreshSessionInfo,
     loadHistory,
     setSession,
     refreshAgents,
-    abortActive,
     setActivityStatus,
     formatSessionKey,
     applySessionInfoFromPatch,
-    noteLocalRunId,
-    forgetLocalRunId,
     requestExit,
   } = context;
 
+  const { sendMessage, abortActive, drain } = createRunOperations(context);
   const setAgent = async (id: string) => {
     state.currentAgentId = normalizeAgentId(id);
     await setSession("");
@@ -547,44 +543,10 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     tui.requestRender();
   };
 
-  const sendMessage = async (text: string) => {
-    if (!state.isConnected) {
-      chatLog.addSystem("not connected to gateway — message not sent");
-      setActivityStatus("disconnected");
-      tui.requestRender();
-      return;
-    }
-    try {
-      chatLog.addUser(text);
-      tui.requestRender();
-      const runId = randomUUID();
-      noteLocalRunId(runId);
-      state.activeChatRunId = runId;
-      setActivityStatus("sending");
-      tui.requestRender();
-      await client.sendChat({
-        sessionKey: state.currentSessionKey,
-        message: text,
-        thinking: opts.thinking,
-        deliver: deliverDefault,
-        timeoutMs: opts.timeoutMs,
-        runId,
-      });
-      setActivityStatus("waiting");
-      tui.requestRender();
-    } catch (err) {
-      if (state.activeChatRunId) {
-        forgetLocalRunId?.(state.activeChatRunId);
-      }
-      state.activeChatRunId = null;
-      chatLog.addSystem(`send failed: ${String(err)}`);
-      setActivityStatus("error");
-      tui.requestRender();
-    }
-  };
-
   return {
     handleCommand,
+    abortActive,
+    drain,
     sendMessage,
     openModelSelector,
     openAgentSelector,

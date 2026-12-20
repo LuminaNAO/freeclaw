@@ -41,7 +41,6 @@ function createHarness(params?: {
     loadHistory,
     setSession,
     refreshAgents: vi.fn(),
-    abortActive: vi.fn(),
     setActivityStatus,
     formatSessionKey: vi.fn(),
     applySessionInfoFromPatch: vi.fn(),

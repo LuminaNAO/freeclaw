@@ -52,7 +52,6 @@ export function createSessionActions(context: SessionActionContext) {
     updateHeader,
     updateFooter,
     updateAutocompleteProvider,
-    setActivityStatus,
     clearLocalRunIds,
   } = context;
   let refreshSessionInfoPromise: Promise<void> = Promise.resolve();
@@ -280,11 +279,18 @@ export function createSessionActions(context: SessionActionContext) {
   };
 
   const loadHistory = async () => {
+    const { currentSessionKey, activeChatRunId } = state;
     try {
       const history = await client.loadHistory({
         sessionKey: state.currentSessionKey,
         limit: opts.historyLimit ?? 200,
       });
+      if (
+        currentSessionKey !== state.currentSessionKey ||
+        (state.activeChatRunId && state.activeChatRunId !== activeChatRunId)
+      ) {
+        return;
+      }
       const record = history as {
         messages?: unknown[];
         sessionId?: string;
@@ -360,7 +366,7 @@ export function createSessionActions(context: SessionActionContext) {
     const nextKey = resolveSessionKey(rawKey);
     updateAgentFromSessionKey(nextKey);
     state.currentSessionKey = nextKey;
-    state.activeChatRunId = null;
+
     state.currentSessionId = null;
     // Session keys can move backwards in updatedAt ordering; drop previous session freshness
     // so refresh data for the newly selected session isn't rejected as stale.
@@ -372,25 +378,6 @@ export function createSessionActions(context: SessionActionContext) {
     await loadHistory();
   };
 
-  const abortActive = async () => {
-    if (!state.activeChatRunId) {
-      chatLog.addSystem("no active run");
-      tui.requestRender();
-      return;
-    }
-    try {
-      await client.abortChat({
-        sessionKey: state.currentSessionKey,
-        runId: state.activeChatRunId,
-      });
-      setActivityStatus("aborted");
-    } catch (err) {
-      chatLog.addSystem(`abort failed: ${String(err)}`);
-      setActivityStatus("abort failed");
-    }
-    tui.requestRender();
-  };
-
   return {
     applyAgentsResult,
     refreshAgents,
@@ -398,6 +385,5 @@ export function createSessionActions(context: SessionActionContext) {
     applySessionInfoFromPatch,
     loadHistory,
     setSession,
-    abortActive,
   };
 }

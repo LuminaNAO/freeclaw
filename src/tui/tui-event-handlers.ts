@@ -26,6 +26,7 @@ type EventHandlerContext = {
   state: TuiStateAccess;
   setActivityStatus: (text: string) => void;
   refreshSessionInfo?: () => Promise<void>;
+  onRunEnd?: () => void;
   loadHistory?: () => Promise<void>;
   isLocalRunId?: (runId: string) => boolean;
   forgetLocalRunId?: (runId: string) => void;
@@ -104,26 +105,13 @@ export function createEventHandlers(context: EventHandlerContext) {
   const finalizeRun = (params: {
     runId: string;
     wasActiveRun: boolean;
-    status: "idle" | "error";
+    status: "idle" | "aborted" | "error";
   }) => {
     noteFinalizedRun(params.runId);
     clearActiveRunIfMatch(params.runId);
     if (params.wasActiveRun) {
       setActivityStatus(params.status);
-    }
-    void refreshSessionInfo?.();
-  };
-
-  const terminateRun = (params: {
-    runId: string;
-    wasActiveRun: boolean;
-    status: "aborted" | "error";
-  }) => {
-    streamAssembler.drop(params.runId);
-    sessionRuns.delete(params.runId);
-    clearActiveRunIfMatch(params.runId);
-    if (params.wasActiveRun) {
-      setActivityStatus(params.status);
+      context.onRunEnd?.();
     }
     void refreshSessionInfo?.();
   };
@@ -133,7 +121,7 @@ export function createEventHandlers(context: EventHandlerContext) {
     if (!activeRunId || activeRunId === runId) {
       return false;
     }
-    return sessionRuns.has(activeRunId);
+    return sessionRuns.has(activeRunId) || Boolean(isLocalRunId?.(activeRunId));
   };
 
   const maybeRefreshHistoryForRun = (
@@ -186,12 +174,7 @@ export function createEventHandlers(context: EventHandlerContext) {
       return;
     }
     if (finalizedRuns.has(evt.runId)) {
-      if (evt.state === "delta") {
-        return;
-      }
-      if (evt.state === "final") {
-        return;
-      }
+      return;
     }
     noteSessionRun(evt.runId);
     if (!state.activeChatRunId) {
@@ -256,13 +239,13 @@ export function createEventHandlers(context: EventHandlerContext) {
     if (evt.state === "aborted") {
       const wasActiveRun = state.activeChatRunId === evt.runId;
       chatLog.addSystem("run aborted");
-      terminateRun({ runId: evt.runId, wasActiveRun, status: "aborted" });
+      finalizeRun({ runId: evt.runId, wasActiveRun, status: "aborted" });
       maybeRefreshHistoryForRun(evt.runId);
     }
     if (evt.state === "error") {
       const wasActiveRun = state.activeChatRunId === evt.runId;
       chatLog.addSystem(`run error: ${evt.errorMessage ?? "unknown"}`);
-      terminateRun({ runId: evt.runId, wasActiveRun, status: "error" });
+      finalizeRun({ runId: evt.runId, wasActiveRun, status: "error" });
       maybeRefreshHistoryForRun(evt.runId);
     }
     tui.requestRender();
