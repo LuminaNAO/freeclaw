@@ -157,3 +157,96 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON).each([true, false])(
   },
   40000,
 );
+
+// TestClaw 86631418: live speech covered to ~80 s, "interactive mode off", then a quiet
+// mic-noise tail until hangup. The tail is not speech and must never become a gap.
+function quietTailCall(rate = 48000) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tail-"));
+  const file = path.join(dir, "audio.wav");
+  const bytesPerMs = (rate * 2) / 1000;
+  const speech = Buffer.alloc(80000 * bytesPerMs);
+  for (let i = 0; i < speech.length; i += 2) {
+    speech.writeInt16LE(Math.round(6000 * Math.sin(i / 7)), i);
+  }
+  // 40 s of low mic noise, amplitude +-24 (RMS ~14, below quiet speech in practice).
+  const tail = Buffer.alloc(40000 * bytesPerMs);
+  let seed = 7;
+  for (let i = 0; i < tail.length; i += 2) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    tail.writeInt16LE((seed >>> 26) - 32, i);
+  }
+  const data = Buffer.concat([speech, tail]);
+  fs.writeFileSync(
+    file,
+    Buffer.concat([
+      wavHeader(
+        {
+          sampleRate: rate,
+          channels: 1,
+          bitsPerSample: 16,
+          dataBytes: data.length,
+          dataOffset: 44,
+        },
+        data.length,
+      ),
+      data,
+    ]),
+  );
+  const notes = (detector?: Parameters<typeof voiceNotes>[2]) => {
+    const n = voiceNotes(0, () => "Caller", detector);
+    for (let s = 0; s < 76000; s += 4000) {
+      n.human(s, s + 4000, "peer", `said ${s / 1000}`);
+    }
+    n.human(76000, 80000, "peer", "interactive mode off");
+    return n;
+  };
+  return { dir, file, notes };
+}
+
+it.each([
+  ["silero says silence", () => ({ detect: async () => false, close: () => {} }), "ok"],
+  ["silero says silence", () => ({ detect: async () => false, close: () => {} }), "throw"],
+  ["silero says silence", () => ({ detect: async () => false, close: () => {} }), "failed"],
+  ["no detector", undefined, "empty"],
+  ["no detector", undefined, "failed"],
+  ["no detector", undefined, "throw"],
+  [
+    "detector cannot start",
+    () => {
+      throw new Error("python missing");
+    },
+    "failed",
+  ],
+  [
+    "detector dies",
+    () => ({
+      detect: async () => {
+        throw new Error("speech detection unavailable");
+      },
+      close: () => {},
+    }),
+    "throw",
+  ],
+] as const)("quiet tail after mode off is never a gap (%s, asr %s)", async (_, detector, asr) => {
+  const { dir, file, notes } = quietTailCall();
+  try {
+    const transcribe = vi.fn(async () => {
+      if (asr === "throw") {
+        throw new Error("no speech");
+      }
+      return asr === "ok"
+        ? { text: "invented", outcome: "transcribed" as const }
+        : { text: undefined, outcome: asr };
+    });
+    for (const direct of [true, false]) {
+      const result = await notes(detector).finish(file, [], direct, transcribe);
+      expect(result.text).not.toContain("[transcript gap]");
+      expect(result.text).not.toContain("invented");
+      expect(result.turns.at(-1)?.text).toBe("interactive mode off");
+      expect(result.partial).toBe(false);
+    }
+    expect(fs.readdirSync(dir)).toEqual(["audio.wav"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

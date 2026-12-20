@@ -9,13 +9,19 @@ import {
 import type { CallNotesTranscription } from "./types.js";
 import { readWavInfo, readWavRms, wavDurationMs, writeWavSegment } from "./wav.js";
 
+// Without a working VAD a span is only treated as plausible speech when at least
+// SPEECH_WINDOWS 20 ms windows reach SPEECH_RMS (about -50 dBFS). Mic hiss and the
+// quiet tail after "interactive mode off" stay far below that, so they are neither
+// sent to the recogniser nor labelled as a gap.
+const SPEECH_RMS = 100;
+const SPEECH_WINDOWS = 5;
+
 // All times are relative to the independent recorder, never ASR completion time.
 export function voiceNotes(
   epoch: number,
   name: (speaker: string) => string,
   detector?: () => { detect: (pcm: Buffer) => Promise<boolean>; close: () => void },
 ) {
-  let vad: ReturnType<NonNullable<typeof detector>> | undefined;
   const covered: { start: number; end: number }[] = [];
   const turns: CallTranscriptTurn[] = [];
   // Only verified live speech can create a request. Claim before dispatch:
@@ -88,6 +94,34 @@ export function voiceNotes(
       partial = true;
       turns.push({ startMs, speaker: "Notes", text: "[transcript gap]" });
     };
+    // The VAD is the authority on silence while it works. If it cannot start, the
+    // recording format is unsupported, or it fails mid-way, degrade once to the RMS
+    // judgement for the rest of the call instead of stamping a gap per segment.
+    let vad: ReturnType<NonNullable<typeof detector>> | undefined;
+    let vadDown = !detector;
+    const heard = async (segment: string, loud: boolean) => {
+      if (!vadDown && !vad) {
+        try {
+          const info = readWavInfo(segment);
+          if (info.sampleRate !== 48000 || info.channels !== 1 || info.bitsPerSample !== 16) {
+            throw new Error("unsupported recording");
+          }
+          vad = detector!();
+        } catch {
+          vadDown = true;
+        }
+      }
+      if (vad) {
+        try {
+          return await vad.detect(fs.readFileSync(segment).subarray(44));
+        } catch {
+          vad.close();
+          vad = undefined;
+          vadDown = true;
+        }
+      }
+      return loud;
+    };
     const scratch = fs.mkdtempSync(path.join(path.dirname(file), ".recover-"));
     try {
       const wav = readWavInfo(file),
@@ -120,20 +154,22 @@ export function voiceNotes(
           for (const { startMs, endMs } of ranges) {
             const segment = path.join(scratch, "part.wav");
             try {
-              if (!loudness(startMs, endMs).some((p) => p.rms > 0)) {
+              const levels = loudness(startMs, endMs);
+              if (!levels.some((p) => p.rms > 0)) {
                 continue;
               }
+              const loud = levels.filter((p) => p.rms >= SPEECH_RMS).length >= SPEECH_WINDOWS;
               writeWavSegment(file, wav, segment, startMs, endMs);
-              if (detector) {
-                if (wav.sampleRate !== 48000 || wav.channels !== 1 || wav.bitsPerSample !== 16) {
-                  throw new Error("unsupported recording");
-                }
-                vad ??= detector();
-                if (!(await vad.detect(fs.readFileSync(segment).subarray(44)))) {
-                  continue;
-                }
+              // Silence (VAD says no, or too quiet when no VAD is available) is never a gap.
+              if (!(await heard(segment, loud))) {
+                continue;
               }
-              const result = await transcribe(segment);
+              let result: CallNotesTranscription;
+              try {
+                result = await transcribe(segment);
+              } catch {
+                result = { text: undefined, outcome: "failed" };
+              }
               const text = result.text?.trim();
               if (text) {
                 turns.push({
@@ -142,9 +178,11 @@ export function voiceNotes(
                   text,
                 });
               } else if (result.outcome !== "empty") {
+                // Plausible speech that recovery could not transcribe: label it honestly.
                 gap(startMs);
               }
             } catch {
+              // The recording itself could not be read or cut here, so speech cannot be ruled out.
               gap(startMs);
             } finally {
               fs.rmSync(segment, { force: true });
