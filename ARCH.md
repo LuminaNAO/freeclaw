@@ -392,3 +392,7 @@ Prevent heartbeat and main-session scheduled wakes overriding explicit session m
 ## swarm-model-pin-equals-default
 
 Persist explicit worker pins even when equal to the current default. Prove later default changes cannot move pinned sessions; preserve reset and inherit semantics. Use one shared operations core with thin adapters. Reproduce before editing; test regressions.
+
+## tui-lost-prompt-and-abort
+
+Preserve pending TUI prompts during active runs and make abort actually interrupt targeted runs without dropping queued input or claiming false success. Use one shared operations core and thin adapters. Reproduce before changing code, test regressions and preserve unrelated behavior.
