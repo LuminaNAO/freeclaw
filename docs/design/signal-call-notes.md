@@ -370,3 +370,7 @@ No automatic migration. Back up TestClaw's config. Keep its existing socket acco
 ### Activation failure recovery (§6.7)
 
 Exercise the real embedded summary path before readiness, including empty context, no visible output and provider errors. Preserve valid context, distinguish missing input from failure, return an audible truthful outcome and allow immediate retry. Verify both call adapters and reject invented gap speech. Log only stages, timings and fault categories.
+
+### First activation and recall acceptance
+
+Use the common direct/group core. Summarization is a data operation, not a chat reply. Empty or suppressed model output must not lose valid context: preserve an extractive summary of the authorized input when needed, never reasoning or private logs. Missing DM data cannot invalidate the call summary. Verify recall through the actual first agent input and response, not a ready flag. Seed once, never replay historical actions. Test fresh activation and reactivation with and without visible chat.
