@@ -416,3 +416,7 @@ Preserve authorized screenshot and generated image delivery in the shared reply 
 ## Hosted Kokoro for ordinary voice replies
 
 Extend messages.tts.kokoro with an optional speechPortal provider reference, not a physical backend or credential. Share one authenticated speech client between ordinary replies and Signal calls. Use the existing trusted cloudburst model-provider transport and agent-scoped secret resolution. Retain the local script when no portal is configured. For a selected portal use no local or alternative provider fallback; cloudburst owns routing. Preserve voice, language, speed, cancellation, timeout, output formats and existing consent controls. Test audio through the ordinary reply path, isolated local mode and call regressions. Never log secrets or text.
+
+## Signal visible context across automatic rotation
+
+Keep a chat continuity identifier bound to the current transcript on automatic direct Signal session rotation. Never carry it across explicit resets, replacement, missing entries or a changed peer/account/store. Both the monitor writer and call reader use this identifier for the private visible-turn index, while late writes still check the actual session ID. No transcript scraping. Verify written marker recall after restart and daily rollover, with explicit reset and unknown callers as negative controls.
