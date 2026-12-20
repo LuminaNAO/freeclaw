@@ -22,7 +22,8 @@ vi.mock("../pairing/pairing-store.js", () => ({
   readChannelAllowFromStore: vi.fn().mockResolvedValue([]),
   upsertChannelPairingRequest: vi.fn().mockResolvedValue({ code: "X", created: true }),
 }));
-vi.mock("../config/sessions.js", () => ({
+vi.mock("../config/sessions.js", async () => ({
+  ...(await import("../config/sessions/main-session.js")),
   resolveStorePath: vi.fn(() => "/tmp/openclaw-sessions.json"),
   updateLastRoute: vi.fn(),
   readSessionUpdatedAt: vi.fn(() => undefined),
@@ -69,6 +70,7 @@ process.on("SIGTERM", () => { server.close(); try { fs.unlinkSync(sockPath); } c
 
 const roots: string[] = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const r of roots.splice(0)) {
     fs.rmSync(r, { recursive: true, force: true });
   }
@@ -107,7 +109,14 @@ describe("signal monitor over a real unix socket (fake signal-cli)", () => {
     // A stale socket from a "crashed" daemon must be removed, not block startup.
     fs.mkdirSync(sockDir, { mode: 0o755 });
 
+    vi.stubEnv("OPENCLAW_STATE_DIR", root);
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    const capture = path.join(root, "media/browser/capture.png");
+    fs.mkdirSync(path.dirname(capture), { recursive: true });
+    fs.writeFileSync(capture, Buffer.from(png, "base64"));
     config = {
+      commands: { ownerAllowFrom: ["signal:uuid:00000000-0000-4000-8000-00000000000a"] },
       messages: {},
       channels: {
         signal: {
@@ -121,7 +130,7 @@ describe("signal monitor over a real unix socket (fake signal-cli)", () => {
         },
       },
     };
-    replyMock.mockResolvedValue({ text: "reply over the socket" });
+    replyMock.mockResolvedValue({ text: "reply over the socket", mediaUrl: capture });
     const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() as never };
     const abort = new AbortController();
     const done = monitorSignalProvider({ abortSignal: abort.signal, runtime: runtime as never });
@@ -145,7 +154,7 @@ describe("signal monitor over a real unix socket (fake signal-cli)", () => {
     expect(fs.lstatSync(sockDir).mode & 0o777).toBe(0o700);
     expect(fs.lstatSync(socketPath).mode & 0o777).toBe(0o600);
     const send = rpcLog().find((e) => e.method === "send");
-    expect(send?.params).toMatchObject({ message: "reply over the socket" });
+
     expect(rpcLog().some((e) => e.method === "receive")).toBe(false);
     expect(runtime.error).not.toHaveBeenCalledWith(expect.stringContaining("no authentication"));
     // Socket mode never persists an HTTP port, even with a saved httpPort in config.
@@ -153,6 +162,10 @@ describe("signal monitor over a real unix socket (fake signal-cli)", () => {
 
     abort.abort();
     await done;
+    expect(send?.params).toMatchObject({
+      message: "reply over the socket",
+      attachments: [`data:image/png;filename=capture.png;base64,${png}`],
+    });
     await waitFor(() => !fs.existsSync(socketPath));
   }, 30_000);
 });

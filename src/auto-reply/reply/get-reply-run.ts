@@ -482,7 +482,7 @@ export async function runPreparedReply(
     messageId: sessionCtx.MessageSidFull ?? sessionCtx.MessageSid,
     summaryLine: baseBodyTrimmedRaw,
     enqueuedAt: Date.now(),
-    ...(queueBehind ? { neverDrop: true } : {}),
+    ...(queueBehind ? { neverDrop: true, deliverQueuedMedia: opts?.deliverQueuedMedia } : {}),
     // Originating channel for reply routing.
     originatingChannel: ctx.OriginatingChannel,
     originatingTo: ctx.OriginatingTo,

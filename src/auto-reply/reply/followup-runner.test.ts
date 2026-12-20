@@ -472,6 +472,22 @@ describe("createFollowupRunner messaging tool dedupe", () => {
     expect(onBlockReply).toHaveBeenCalledWith(expect.objectContaining({ text: "hello world!" }));
   });
 
+  it("does not retry scoped media via the generic route on a timeout", async () => {
+    const deliverQueuedMedia = vi.fn().mockRejectedValue(new Error("timeout"));
+    const { onBlockReply } = await runMessagingCase({
+      agentResult: { payloads: [{ text: "notes", mediaUrl: "/fixture/notes.txt" }] },
+      queued: {
+        ...baseQueuedRun("webchat"),
+        originatingChannel: "signal",
+        originatingTo: "group:test",
+        deliverQueuedMedia,
+      },
+    });
+    expect(deliverQueuedMedia).toHaveBeenCalledTimes(1);
+    expect(routeReplyMock).not.toHaveBeenCalled();
+    expect(onBlockReply).not.toHaveBeenCalled();
+  });
+
   it("routes followups with originating account/thread metadata", async () => {
     const { onBlockReply } = await runMessagingCase({
       agentResult: { payloads: [{ text: "hello world!" }] },

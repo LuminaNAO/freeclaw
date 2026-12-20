@@ -439,10 +439,12 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
   it("hands raw turns to the group session; only the agent reply posts a file", async () => {
     const h = await startHarness({ scenario: "join" });
     try {
-      const folder = fs.mkdtempSync(path.join(resolvePreferredOpenClawTmpDir(), "notes-reply-"));
-      roots.push(folder);
-      const cleaned = path.join(folder, "cleaned.txt");
-      replyMock.mockImplementationOnce(async () => {
+      let cleaned = "";
+      replyMock.mockImplementationOnce(async (ctx: { GroupSystemPrompt: string }) => {
+        const folder = ctx.GroupSystemPrompt.split("Directory: ")[1];
+        expect(path.dirname(folder)).toBe(resolvePreferredOpenClawTmpDir());
+        roots.push(folder);
+        cleaned = path.join(folder, "cleaned.txt");
         fs.writeFileSync(cleaned, "[0:00] A: Move the launch to Friday.");
         return { text: "Cleaned call notes", mediaUrl: cleaned };
       });

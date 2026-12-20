@@ -84,7 +84,7 @@ export function createFollowupRunner(params: {
     const { originatingChannel, originatingTo } = queued;
     const shouldRouteToOriginating = isRoutableChannel(originatingChannel) && originatingTo;
 
-    if (!shouldRouteToOriginating && !opts?.onBlockReply) {
+    if (!shouldRouteToOriginating && !opts?.onBlockReply && !queued.deliverQueuedMedia) {
       logVerbose("followup queue: no onBlockReply handler; dropping payloads");
       return;
     }
@@ -104,6 +104,15 @@ export function createFollowupRunner(params: {
       }
       await typingSignals.signalTextDelta(payload.text);
 
+      if (queued.deliverQueuedMedia && (payload.mediaUrl || payload.mediaUrls?.length)) {
+        // Never fall through to generic URL routing, even on uncertain delivery.
+        try {
+          await queued.deliverQueuedMedia(payload, runId);
+        } catch {
+          logVerbose("followup queue: scoped media delivery failed");
+        }
+        continue;
+      }
       // Route to originating channel if set, otherwise fall back to dispatcher.
       if (shouldRouteToOriginating) {
         const result = await routeReply({

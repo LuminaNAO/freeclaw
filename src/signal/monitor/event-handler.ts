@@ -14,6 +14,7 @@ import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.j
 import { buildMentionRegexes, matchesMentionPatterns } from "../../auto-reply/reply/mentions.js";
 import { hasSessionControlCommand } from "../../auto-reply/reply/quiet-session.js";
 import { createReplyDispatcherWithTyping } from "../../auto-reply/reply/reply-dispatcher.js";
+import type { ReplyPayload } from "../../auto-reply/types.js";
 import type { CallConversation } from "../../call-notes/types.js";
 import { resolveControlCommandGate } from "../../channels/command-gating.js";
 import {
@@ -32,6 +33,7 @@ import { readSenderTrust } from "../../gateway/desktop-link/trust-graph.js";
 import { danger, logVerbose, shouldLogVerbose } from "../../globals.js";
 import { emitDesktopDelivery } from "../../infra/desktop-delivery-events.js";
 import { kindFromMime } from "../../media/mime.js";
+import { createCallOutput } from "../../media/reply-attachment.js";
 import {
   DM_GROUP_ACCESS_REASON,
   resolvePinnedMainDmOwnerFromAllowlist,
@@ -285,7 +287,13 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
             timestamp: historyEntry.timestamp,
           }))
         : undefined;
+    const callOutput = entry.callTranscript
+      ? await createCallOutput(route.sessionKey).catch(() => undefined)
+      : undefined;
     const ctxPayload = finalizeInboundContext({
+      GroupSystemPrompt: callOutput
+        ? `If attaching a notes document, write the .txt or .md file directly in this call's private output directory and return its MEDIA: path. Directory: ${callOutput.dir}`
+        : undefined,
       Body: combinedBody,
       BodyForAgent: entry.bodyText,
       InboundHistory: inboundHistory,
@@ -423,6 +431,57 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
         recordedSession = record(entry.senderDisplay, entry.bodyText);
       }
     }
+    const deliverTurn = async (payload: ReplyPayload, runId?: string, visibleReply = false) => {
+      const peer = canonicalizeTrustInput(entry.senderPeerId);
+      const ownerDirect =
+        !entry.isGroup &&
+        peer?.kind === "uuid" &&
+        signalTo === peer.value &&
+        (deps.cfg.commands?.ownerAllowFrom ?? []).some((raw) => {
+          const owner = canonicalizeTrustInput(String(raw));
+          return owner?.kind === "uuid" && owner.value === peer.value;
+        });
+      await deps.deliverReplies({
+        mediaScope: {
+          cfg: deps.cfg,
+          agentId: route.agentId,
+          sessionKey: route.sessionKey,
+          ownerDirect,
+          callOutput,
+        },
+        replies: [payload],
+        ...(visible && visibleReply && !payload.isReasoning && !payload.isError
+          ? {
+              onVisible: (text: string) => {
+                recordUser();
+                if (recordedSession) {
+                  record("assistant", text);
+                }
+              },
+            }
+          : {}),
+        target: ctxPayload.To,
+        baseUrl: deps.baseUrl,
+        account: deps.account,
+        accountId: deps.accountId,
+        // model-badge ARCH §2c.14: message_sent names the turn's session.
+        sessionKey: route.sessionKey,
+        runtime: deps.runtime,
+        maxBytes: deps.mediaMaxBytes,
+        textLimit: deps.textLimit,
+        ...(runId
+          ? {
+              onSent: (messageTimestamp: number) =>
+                emitDesktopDelivery({
+                  runId,
+                  sessionKey: route.sessionKey,
+                  channel: "signal",
+                  messageTimestamp,
+                }),
+            }
+          : {}),
+      });
+    };
     const { dispatcher, replyOptions, markDispatchIdle } = createReplyDispatcherWithTyping({
       ...prefixOptions,
       humanDelay: resolveHumanDelayConfig(deps.cfg, route.agentId),
@@ -430,58 +489,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       deliver: async (payload, info) => {
         // The run's reply messages (block-streamed or final); tool summaries are not the reply.
         const runId = info?.kind !== "tool" ? desktopRunId : undefined;
-        const peer = canonicalizeTrustInput(entry.senderPeerId);
-        const ownerDirect =
-          !entry.isGroup &&
-          peer?.kind === "uuid" &&
-          signalTo === peer.value &&
-          (deps.cfg.commands?.ownerAllowFrom ?? []).some((raw) => {
-            const owner = canonicalizeTrustInput(String(raw));
-            return owner?.kind === "uuid" && owner.value === peer.value;
-          });
-        await deps.deliverReplies({
-          mediaScope: {
-            cfg: deps.cfg,
-            agentId: route.agentId,
-            sessionKey: route.sessionKey,
-            ownerDirect,
-            transcriptTurnStartedAt: entry.callTranscript ? entry.timestamp : undefined,
-          },
-          replies: [payload],
-          ...(visible &&
-          (info?.kind === "block" || info?.kind === "final") &&
-          !payload.isReasoning &&
-          !payload.isError
-            ? {
-                onVisible: (text: string) => {
-                  recordUser();
-                  if (recordedSession) {
-                    record("assistant", text);
-                  }
-                },
-              }
-            : {}),
-          target: ctxPayload.To,
-          baseUrl: deps.baseUrl,
-          account: deps.account,
-          accountId: deps.accountId,
-          // model-badge ARCH §2c.14: message_sent names the turn's session.
-          sessionKey: route.sessionKey,
-          runtime: deps.runtime,
-          maxBytes: deps.mediaMaxBytes,
-          textLimit: deps.textLimit,
-          ...(runId
-            ? {
-                onSent: (messageTimestamp: number) =>
-                  emitDesktopDelivery({
-                    runId,
-                    sessionKey: route.sessionKey,
-                    channel: "signal",
-                    messageTimestamp,
-                  }),
-              }
-            : {}),
-        });
+        await deliverTurn(payload, runId, info?.kind === "block" || info?.kind === "final");
       },
       onError: (err, info) => {
         deps.runtime.error?.(danger(`signal ${info.kind} reply failed: ${String(err)}`));
@@ -501,6 +509,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
         ...(entry.callTranscript
           ? {
               queueBehindRunningTurn: true,
+              deliverQueuedMedia: deliverTurn,
               onQueuedBehindRunningTurn: () =>
                 deps.runtime.log?.(
                   `signal call notes: transcript turn queued behind a running turn (${entry.isGroup ? "group" : "1:1"} session); it runs when that turn finishes`,

@@ -55,6 +55,10 @@ function resolveOriginRoutingMetadata(items: FollowupRun[]): OriginRoutingMetada
 }
 
 function resolveCrossChannelKey(item: FollowupRun): { cross?: true; key?: string } {
+  // Collecting even one scoped turn rebuilds the item without its delivery capability.
+  if (item.deliverQueuedMedia) {
+    return { cross: true };
+  }
   const { originatingChannel: channel, originatingTo: to, originatingAccountId: accountId } = item;
   const threadId = item.originatingThreadId;
   if (!channel && !to && !accountId && (threadId == null || threadId === "")) {

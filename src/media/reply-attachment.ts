@@ -1,7 +1,11 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { resolveAgentConfig, resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import {
+  resolveAgentConfig,
+  resolveAgentWorkspaceDir,
+  resolveDefaultAgentId,
+} from "../agents/agent-scope.js";
 import { isToolAllowedByPolicies, resolveEffectiveToolPolicy } from "../agents/pi-tools.policy.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { mergeAlsoAllowPolicy, resolveToolProfilePolicy } from "../agents/tool-policy.js";
@@ -11,8 +15,10 @@ import { openFileWithinRoot } from "../infra/fs-safe.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { loadWebMedia } from "../web/media.js";
+import { getImageMetadata } from "./image-ops.js";
+import { detectMime } from "./mime.js";
 import { sanitizeOutboundFileName } from "./outbound-file-name.js";
-import { saveMediaBufferInOwnFolder } from "./store.js";
+import { getMediaDir, saveMediaBufferInOwnFolder } from "./store.js";
 
 export type ReplyMediaScope = {
   cfg: OpenClawConfig;
@@ -20,8 +26,17 @@ export type ReplyMediaScope = {
   sessionKey: string;
   ownerDirect: boolean;
   generatedVoicePath?: string;
-  transcriptTurnStartedAt?: number;
+  callOutput?: CallOutput;
 };
+
+// Issued by the dispatcher, never derived from the model's suggested media URL.
+type CallOutput = { dir: string; dev: number; ino: number; sessionKey: string };
+
+export async function createCallOutput(sessionKey: string): Promise<CallOutput> {
+  const dir = await fs.mkdtemp(path.join(resolvePreferredOpenClawTmpDir(), "notes-reply-"));
+  const { dev, ino } = await fs.lstat(dir);
+  return { dir, dev, ino, sessionKey };
+}
 
 export class ReplyAttachmentRejected extends Error {
   constructor() {
@@ -60,7 +75,17 @@ async function readScopedFile(scope: ReplyMediaScope, input: string, maxBytes: n
 
   let root = workspace;
   let callNote = false;
-  if (isPathInside(workspace, file)) {
+  const mediaRoot = getMediaDir();
+  const output = path.relative(mediaRoot, file);
+  const image = /^(?:browser|generated)[/\\][^/\\]+\.(png|jpe?g|webp)$/i.exec(output);
+  if (isPathInside(mediaRoot, file)) {
+    // These flat producer directories are global, not per-agent workspaces. Only
+    // the installation owner's default agent in a direct session can read their raster outputs.
+    if (!image || !canReadWorkspace(scope) || scope.agentId !== resolveDefaultAgentId(scope.cfg)) {
+      deny();
+    }
+    root = mediaRoot;
+  } else if (isPathInside(workspace, file)) {
     if (
       !canReadWorkspace(scope) ||
       [os.homedir(), resolveStateDir(), path.parse(workspace).root].some((dir) =>
@@ -68,14 +93,6 @@ async function readScopedFile(scope: ReplyMediaScope, input: string, maxBytes: n
       )
     ) {
       deny();
-    }
-    for (const agent of scope.cfg.agents?.list ?? []) {
-      if (
-        agent.id !== scope.agentId &&
-        isPathInside(resolveAgentWorkspaceDir(scope.cfg, agent.id), file)
-      ) {
-        deny();
-      }
     }
   } else {
     // A transcript turn may produce a fresh text document in a private notes output
@@ -86,7 +103,8 @@ async function readScopedFile(scope: ReplyMediaScope, input: string, maxBytes: n
       file === scope.generatedVoicePath &&
       /^tts-[\w-]+[/\\]voice-\d+\.(?:opus|mp3|wav|ogg)$/i.test(relative);
     callNote =
-      scope.transcriptTurnStartedAt !== undefined &&
+      scope.callOutput?.sessionKey === scope.sessionKey &&
+      scope.callOutput.dir === path.dirname(file) &&
       /^notes-reply-[\w-]+[/\\][^/\\]+\.(?:txt|md)$/i.test(relative);
     if (!voice && !callNote) {
       deny();
@@ -95,6 +113,8 @@ async function readScopedFile(scope: ReplyMediaScope, input: string, maxBytes: n
       const dir = await fs.lstat(path.dirname(file));
       if (
         !dir.isDirectory() ||
+        dir.dev !== scope.callOutput?.dev ||
+        dir.ino !== scope.callOutput.ino ||
         (dir.mode & 0o077) !== 0 ||
         (process.getuid && dir.uid !== process.getuid())
       ) {
@@ -102,6 +122,16 @@ async function readScopedFile(scope: ReplyMediaScope, input: string, maxBytes: n
       }
     }
     root = tmp;
+  }
+  if (root === mediaRoot || root === workspace) {
+    for (const agent of scope.cfg.agents?.list ?? []) {
+      if (
+        agent.id !== scope.agentId &&
+        isPathInside(resolveAgentWorkspaceDir(scope.cfg, agent.id), file)
+      ) {
+        deny();
+      }
+    }
   }
   const relativePath = path.relative(root, file);
   if (
@@ -119,7 +149,6 @@ async function readScopedFile(scope: ReplyMediaScope, input: string, maxBytes: n
     if (
       realPath !== file ||
       stat.size > maxBytes ||
-      (callNote && Math.ceil(stat.birthtimeMs) < (scope.transcriptTurnStartedAt ?? Infinity)) ||
       (process.getuid && stat.uid !== process.getuid())
     ) {
       deny();
@@ -141,6 +170,15 @@ async function readScopedFile(scope: ReplyMediaScope, input: string, maxBytes: n
     ) {
       deny();
     }
+    if (image) {
+      const format = image[1].toLowerCase().replace(/^jpg$/, "jpeg");
+      if (
+        (await detectMime({ buffer: data })) !== `image/${format}` ||
+        !(await getImageMetadata(data))
+      ) {
+        deny();
+      }
+    }
     return { data, callNote };
   } finally {
     await opened.handle.close();
@@ -160,6 +198,7 @@ export async function prepareReplyAttachment(
     let callNote = false;
     const media = await loadWebMedia(url.trim(), {
       maxBytes,
+      optimizeImages: /^https?:\/\//i.test(url.trim()),
       sandboxValidated: true,
       readFile: async (file) => {
         const result = await readScopedFile(scope, file, maxBytes);

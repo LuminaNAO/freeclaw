@@ -106,6 +106,28 @@ describe("a transcript turn handed to a busy session (§6.12)", () => {
     expect(getFollowupQueueDepth(KEY)).toBe(0);
   });
 
+  it("keeps overlapping call delivery capabilities separate in collect mode", async () => {
+    const callbacks = [vi.fn(), vi.fn()];
+    for (const [i, deliverQueuedMedia] of callbacks.entries()) {
+      const id = `queued-call-${i}`;
+      enqueueFollowupRun(
+        KEY,
+        {
+          ...createMockFollowupRun({ messageId: id, prompt: id }),
+          neverDrop: true,
+          deliverQueuedMedia,
+        },
+        { mode: "collect", debounceMs: 0 },
+      );
+    }
+    scheduleFollowupDrain(KEY, async (run) => {
+      await run.deliverQueuedMedia?.({ text: run.prompt });
+    });
+    await vi.waitFor(() => expect(callbacks[1]).toHaveBeenCalledTimes(1));
+    expect(callbacks[0]).toHaveBeenCalledExactlyOnceWith({ text: "queued-call-0" });
+    expect(callbacks[1]).toHaveBeenCalledExactlyOnceWith({ text: "queued-call-1" });
+  });
+
   it("is never dropped by the queue's cap, even with drop policy 'new'", async () => {
     const queue: QueueSettings = {
       mode: "followup",
