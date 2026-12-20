@@ -226,7 +226,7 @@ Wants=network-online.target
 ExecStart=$GW_NODE_PATH $GW_ENTRYPOINT gateway --port $GW_PORT
 Restart=always
 RestartSec=5
-KillMode=process
+KillMode=control-group
 Environment=HOME=$HOME
 Environment=TMPDIR=/tmp
 Environment=PATH=$svc_path
