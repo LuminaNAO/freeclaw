@@ -12,6 +12,7 @@ import { isPathInside } from "../infra/path-guards.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { loadWebMedia } from "../web/media.js";
 import { sanitizeOutboundFileName } from "./outbound-file-name.js";
+import { saveMediaBufferInOwnFolder } from "./store.js";
 
 export type ReplyMediaScope = {
   cfg: OpenClawConfig;
@@ -19,6 +20,7 @@ export type ReplyMediaScope = {
   sessionKey: string;
   ownerDirect: boolean;
   generatedVoicePath?: string;
+  transcriptTurnStartedAt?: number;
 };
 
 export class ReplyAttachmentRejected extends Error {
@@ -57,6 +59,7 @@ async function readScopedFile(scope: ReplyMediaScope, input: string, maxBytes: n
   const file = path.resolve(workspace, input);
 
   let root = workspace;
+  let callNote = false;
   if (isPathInside(workspace, file)) {
     if (
       !canReadWorkspace(scope) ||
@@ -75,13 +78,28 @@ async function readScopedFile(scope: ReplyMediaScope, input: string, maxBytes: n
       }
     }
   } else {
-    // Keep generated voice replies available without granting the entire temp or state tree.
-    if (file !== scope.generatedVoicePath) {
+    // A transcript turn may produce a fresh text document in a private notes output
+    // directory. Never grant the whole temp tree (or the default state roots).
+    const tmp = resolvePreferredOpenClawTmpDir();
+    const relative = path.relative(tmp, file);
+    const voice =
+      file === scope.generatedVoicePath &&
+      /^tts-[\w-]+[/\\]voice-\d+\.(?:opus|mp3|wav|ogg)$/i.test(relative);
+    callNote =
+      scope.transcriptTurnStartedAt !== undefined &&
+      /^notes-reply-[\w-]+[/\\][^/\\]+\.(?:txt|md)$/i.test(relative);
+    if (!voice && !callNote) {
       deny();
     }
-    const tmp = resolvePreferredOpenClawTmpDir();
-    if (!/^tts-[\w-]+[/\\]voice-\d+\.(?:opus|mp3|wav|ogg)$/i.test(path.relative(tmp, file))) {
-      deny();
+    if (callNote) {
+      const dir = await fs.lstat(path.dirname(file));
+      if (
+        !dir.isDirectory() ||
+        (dir.mode & 0o077) !== 0 ||
+        (process.getuid && dir.uid !== process.getuid())
+      ) {
+        deny();
+      }
     }
     root = tmp;
   }
@@ -101,6 +119,7 @@ async function readScopedFile(scope: ReplyMediaScope, input: string, maxBytes: n
     if (
       realPath !== file ||
       stat.size > maxBytes ||
+      (callNote && Math.ceil(stat.birthtimeMs) < (scope.transcriptTurnStartedAt ?? Infinity)) ||
       (process.getuid && stat.uid !== process.getuid())
     ) {
       deny();
@@ -122,7 +141,7 @@ async function readScopedFile(scope: ReplyMediaScope, input: string, maxBytes: n
     ) {
       deny();
     }
-    return data;
+    return { data, callNote };
   } finally {
     await opened.handle.close();
   }
@@ -138,15 +157,32 @@ export async function prepareReplyAttachment(
     if (!url.trim() || !Number.isFinite(maxBytes) || maxBytes <= 0) {
       deny();
     }
+    let callNote = false;
     const media = await loadWebMedia(url.trim(), {
       maxBytes,
       sandboxValidated: true,
-      readFile: (file) => readScopedFile(scope, file, maxBytes),
+      readFile: async (file) => {
+        const result = await readScopedFile(scope, file, maxBytes);
+        callNote = result.callNote;
+        return result.data;
+      },
     });
+    const fileName = sanitizeOutboundFileName(media.fileName) ?? "attachment";
+    // Preserve the CLI file transport for call notes, staging only the verified bytes.
+    const staged = callNote
+      ? await saveMediaBufferInOwnFolder(
+          media.buffer,
+          media.contentType,
+          "outbound",
+          maxBytes,
+          fileName,
+        )
+      : undefined;
     return {
+      stagedPath: staged?.path,
       data: media.buffer,
       contentType: media.contentType ?? "application/octet-stream",
-      fileName: sanitizeOutboundFileName(media.fileName) ?? "attachment",
+      fileName,
     };
   } catch {
     throw new ReplyAttachmentRejected();

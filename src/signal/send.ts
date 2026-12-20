@@ -179,7 +179,7 @@ export async function sendMessageSignal(
   let voiceNote = false;
   if (opts.replyMediaScope && opts.mediaUrl !== undefined) {
     const media = await prepareReplyAttachment(opts.replyMediaScope, opts.mediaUrl, maxBytes);
-    attachments = [formatSignalDataUriAttachment(media)];
+    attachments = [media.stagedPath ?? formatSignalDataUriAttachment(media)];
     voiceNote = opts.voiceNote === true && kindFromMime(media.contentType) === "audio";
   } else if (opts.mediaUrl?.trim()) {
     const resolved = await resolveOutboundAttachmentFromUrl(opts.mediaUrl.trim(), maxBytes, {

@@ -445,6 +445,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
             agentId: route.agentId,
             sessionKey: route.sessionKey,
             ownerDirect,
+            transcriptTurnStartedAt: entry.callTranscript ? entry.timestamp : undefined,
           },
           replies: [payload],
           ...(visible &&

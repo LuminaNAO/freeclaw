@@ -479,6 +479,8 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
       expect(reply?.recipient).toBeUndefined();
       expect(reply?.message).toBe("Cleaned call notes");
       expect(h.attachments().map((a) => a.body)).toEqual(["[0:00] A: Move the launch to Friday."]);
+      expect(h.attachments()[0]?.path).not.toBe(cleaned);
+      expect(path.basename(h.attachments()[0].path)).toBe("cleaned.txt");
       // The session turn: the group's session, attributed to the member who started the call.
       const ctx = replyMock.mock.calls[0]?.[0] as Record<string, unknown>;
       expect(ctx.ChatType).toBe("group");
