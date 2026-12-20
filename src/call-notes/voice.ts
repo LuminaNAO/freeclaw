@@ -43,23 +43,20 @@ function words(text: string) {
     .trim();
 }
 export function modeCommand(text: string, name: string) {
+  const speech = ` ${words(text)} `;
+  // Stop wins if a single segment contains both controls.
+  if (speech.includes(" interactive mode off ")) {
+    return "off";
+  }
+  if (speech.includes(" interactive mode on ")) {
+    return "on";
+  }
+  // Short named aliases still require a standalone address.
   const agent = words(name);
-  if (/["“”‘’`'«»「」]/u.test(text.replace(/(?<=\p{L})['’](?=\p{L})/gu, ""))) {
+  if (/["“”‘’`'«»「」]/u.test(text)) {
     return undefined;
   }
-  // Only split at a sentence boundary, never at a comma or arbitrary suffix.
-  const sentences = text.trim().split(/(?<=[.!?。！？])\s+/u);
-  const last = sentences.pop() ?? "";
-  const lead = words(sentences.at(-1) ?? "");
-  if (
-    /\b(?:don t|do not|not|never|no|avoid|say|says|saying|said|repeat|quote|quoted|example|command|phrase|means|discuss|discussing|mention|mentioned|interactive mode)\b/u.test(
-      lead,
-    ) ||
-    /[?？]$/u.test(last)
-  ) {
-    return undefined;
-  }
-  let line = words(last).replace(/^ok(?:ay)? /u, "");
+  let line = words(text).replace(/^ok(?:ay)? /u, "");
   if (agent) {
     const prefix = line.startsWith("hey ") ? "hey " : "";
     const parts = line.slice(prefix.length).split(" ");
@@ -73,13 +70,6 @@ export function modeCommand(text: string, name: string) {
   }
   if (agent && line === `hey ${agent} stop interactive`) {
     return "off";
-  }
-  for (const prefix of agent ? ["", "hey ", `${agent} `, `hey ${agent} `] : ["", "hey "]) {
-    for (const mode of ["on", "off"] as const) {
-      if (line === `${prefix}interactive mode ${mode}`) {
-        return mode;
-      }
-    }
   }
   return undefined;
 }
@@ -477,6 +467,27 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       signal.throwIfAborted();
 
       const mode = modeCommand(text, ops.name);
+      const normalized = words(text);
+      // A short reply like “yes” inside a longer command is not a control echo.
+      // Keep the existing explicit stop override when the agent explains how to stop.
+      const explicitStop =
+        mode === "off" &&
+        (normalized === "interactive mode off" || !normalized.includes("interactive mode off"));
+      const echo =
+        !explicitStop &&
+        recent.some(
+          (r) =>
+            r.until > Date.now() &&
+            (!mode || r.text.includes(`interactive mode ${mode}`)) &&
+            (` ${r.text} `.includes(` ${normalized} `) || normalized.includes(r.text)),
+        );
+      if (!normalized || text.length > 2000 || echo) {
+        if (normalized && text.length <= 2000) {
+          ops.human?.(from, to, speaker, "");
+        }
+        ops.log("voice why=transcription-filtered");
+        return;
+      }
       if (mode === "off") {
         const goodbye = active && !replySignal.aborted;
         if (goodbye) {
@@ -502,22 +513,6 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
               }
             });
         }
-        return;
-      }
-      const normalized = words(text);
-      if (
-        !normalized ||
-        text.length > 2000 ||
-        recent.some(
-          (r) =>
-            r.until > Date.now() &&
-            (` ${r.text} `.includes(` ${normalized} `) || normalized.includes(r.text)),
-        )
-      ) {
-        if (normalized && text.length <= 2000) {
-          ops.human?.(from, to, speaker, "");
-        }
-        ops.log("voice why=transcription-filtered");
         return;
       }
       ops.human?.(from, to, speaker, text);

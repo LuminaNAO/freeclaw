@@ -67,10 +67,10 @@ function fixture(settleMs = 0, warmup?: Promise<Buffer>) {
     synthesize,
   };
 }
-it("requires a distinct command sentence", () => {
+it("matches whole control phrases anywhere, including discussion", () => {
   expect(modeCommand("Hey Test Claw, interactive mode!", "TestClaw")).toBe("on");
   expect(modeCommand("TestClaw interactive mode off", "Test Claw")).toBe("off");
-  expect(modeCommand("say Test Claw interactive mode on", "TestClaw")).toBeUndefined();
+  expect(modeCommand("say Test Claw interactive mode on", "TestClaw")).toBe("on");
   for (const line of [
     "interactive mode on",
     "Hey, Sam, interactive mode!",
@@ -86,12 +86,25 @@ it("requires a distinct command sentence", () => {
     "say interactive mode on",
     "The word is violet, okay interactive mode on.",
     "Never say. Interactive mode on.",
-    "Don’t. Interactive mode off.",
-    "The command is. Okay, interactive mode off.",
     "She said. “Interactive mode on.”",
     "Interactive mode on?",
-    "hey Jane interactive mode",
     "interactive mode on then sing",
+  ]) {
+    expect(modeCommand(line, "Sam")).toBe("on");
+  }
+  for (const line of [
+    "Don’t. Interactive mode off.",
+    "The command is. Okay, interactive mode off.",
+    "interactive mode on interactive mode off",
+  ]) {
+    expect(modeCommand(line, "Sam")).toBe("off");
+  }
+  for (const line of [
+    "hey Jane interactive mode",
+    "noninteractive mode on",
+    "interactive mode only",
+    "interactive mode offline",
+    "interactive modes off",
   ]) {
     expect(modeCommand(line, "Sam")).toBeUndefined();
   }
@@ -289,7 +302,7 @@ it.each(["Chat history is unavailable.", "I’m here."])(
     t.session.close();
   },
 );
-it("waits through fragments and quiet, rejects quoted off, and handles Okay before dispatch", async () => {
+it("waits through fragments and quiet, honors quoted off, and handles Okay before dispatch", async () => {
   const t = fixture();
   await t.say("interactive mode on");
   await t.say("I was thinking");
@@ -300,9 +313,10 @@ it("waits through fragments and quiet, rejects quoted off, and handles Okay befo
   await t.say("what now?");
   await t.say("resume");
   await t.say('"interactive mode off"');
+  expect(t.log).toHaveBeenCalledWith("voice why=goodbye-complete");
   await t.say("Okay, interactive mode off");
   await t.say("still there?");
-  expect(t.answer).toHaveBeenCalledTimes(2);
+  expect(t.answer).toHaveBeenCalledTimes(1);
   t.session.close();
 });
 it("quiet during catch-up suppresses readiness until resumed", async () => {
@@ -535,5 +549,40 @@ it("barge-in records only emitted goodbye audio without a complete text", async 
   expect(partial[1].length).toBeLessThan(96000);
   expect(partial[1].length).toBe(t.frame.mock.calls.length * 1920);
   expect(t.human.mock.calls.at(-1)?.[3]).toBe("Next note");
+  t.session.close();
+});
+
+it.each([
+  "interactive mode MODE violet",
+  "violet interactive mode MODE please",
+  "violet interactive mode MODE",
+])("controls during playback: %s", async (pattern) => {
+  const t = fixture();
+  const on = pattern.replace("MODE", "on");
+  await t.say(on);
+  expect(t.catchUp.mock.calls[0][1][0]).toContain(on);
+  for (const mode of ["on", "off"]) {
+    t.synthesize.mockResolvedValueOnce(Buffer.alloc(96000, 1));
+    await t.say("Tell a story");
+    await t.say(pattern.replace("MODE", mode));
+    expect(t.catchUp).toHaveBeenCalledTimes(1);
+  }
+  expect(t.played.mock.calls.slice(2).map((call) => call[2])).toEqual([
+    undefined,
+    undefined,
+    "Goodbye",
+  ]);
+  expect(t.answer.mock.calls.at(-1)?.[0].activation.aborted).toBe(true);
+  t.session.close();
+});
+it("does not turn off on playback echo or untrusted embedded commands", async () => {
+  const t = fixture();
+  t.answer.mockImplementationOnce(async (_, say) => say("Say interactive mode off to stop."));
+  await t.say("interactive mode on");
+  await t.say("How do I stop?");
+  await t.say("Say interactive mode off to stop.");
+  t.speaker.mockReturnValueOnce("denied");
+  await t.say("now interactive mode off please");
+  expect(t.log).not.toHaveBeenCalledWith("voice why=mode-off");
   t.session.close();
 });
