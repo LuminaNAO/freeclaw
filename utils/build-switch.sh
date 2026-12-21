@@ -658,6 +658,8 @@ case "$BRANCH" in
         fi
         stop_gateway
         build_freeclaw "$BRANCH"
+        OPENCLAW_STATE_DIR="$AGENT_STATE_DIR" OPENCLAW_SYSTEMD_UNIT="$AGENT_SERVICE_NAME" \
+            node "$OPENCLAW_BASE/dist/index.js" signal migrate-metadata
         update_service "$BRANCH"
         if [[ "$NO_RESTART" -eq 1 ]]; then
             log "Skipping gateway restart (--no-restart) — gateway is STOPPED until llamacpp-init (or systemctl --user restart $AGENT_SERVICE_NAME) starts it."

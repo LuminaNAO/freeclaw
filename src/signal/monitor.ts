@@ -62,7 +62,6 @@ import {
 import { runSignalSseLoop } from "./sse-reconnect.js";
 import { parseSignalUnixEndpoint } from "./transport.js";
 import { createSignalAgentPeers } from "./trust/agent-peers.js";
-import { createSignalTrustGate } from "./trust/gate.js";
 
 export type MonitorSignalOpts = {
   runtime?: RuntimeEnv;
@@ -796,13 +795,12 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
       }
     }
 
-    const trustGate = createSignalTrustGate({ accountId: accountInfo.accountId, runtime });
-    if (trustGate.enforced) {
+    {
       const endpointKind = classifySignalEndpoint(baseUrl);
-      runtime.log?.(await trustGate.describe(endpointKind));
+      runtime.log?.(`signal admission: endpoint=${endpointKind}`);
       if (endpointKind === "remote") {
         runtime.error?.(
-          "signal trust gate: daemon endpoint is not loopback; the gate trusts sender ids reported by that endpoint, so anything able to serve it can impersonate trusted senders",
+          "signal admission: daemon endpoint is not loopback; the gate trusts sender ids reported by that endpoint, so anything able to serve it can impersonate trusted senders",
         );
       }
     }
@@ -812,7 +810,7 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
     const handleEvent = createSignalEventHandler({
       voiceContext: callNotesConfig?.interactive?.enabled === true,
       runtime,
-      trustGate,
+
       agentPeers,
       cfg,
       baseUrl,

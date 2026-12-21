@@ -53,7 +53,7 @@ let storePath: string;
 
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "signal-agent-peers-"));
-  storePath = path.join(dir, "signal-trust-default.json");
+  storePath = path.join(dir, "signal-agents-default.json");
   captured.length = 0;
   dispatchMock.mockClear();
 });
@@ -63,9 +63,17 @@ afterEach(() => {
 });
 
 function writeStore(trusted: Array<Record<string, unknown>>) {
-  fs.writeFileSync(storePath, JSON.stringify({ version: 1, accountId: "default", trusted }), {
-    mode: 0o600,
-  });
+  fs.writeFileSync(
+    storePath,
+    JSON.stringify({
+      version: 1,
+      accountId: "default",
+      agents: trusted.filter((e) => e.agent).map((e) => e.uuid),
+    }),
+    {
+      mode: 0o600,
+    },
+  );
   fs.chmodSync(storePath, 0o600);
 }
 
@@ -208,11 +216,9 @@ describe("signal agent peers (ARCH §2.2)", () => {
     expect(dispatchMock).not.toHaveBeenCalled();
     // Rewrite via rename so the reader's lstat key changes, as the real writer does.
     const tmp = `${storePath}.tmp`;
-    fs.writeFileSync(
-      tmp,
-      JSON.stringify({ version: 1, accountId: "default", trusted: [{ uuid: AGENT_UUID }] }),
-      { mode: 0o600 },
-    );
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, accountId: "default", agents: [] }), {
+      mode: 0o600,
+    });
     fs.renameSync(tmp, storePath);
     await handler(
       groupEvent({ senderUuid: AGENT_UUID, message: "second", timestamp: 1700000000001 }),
@@ -252,7 +258,6 @@ describe("signal agent peers: nothing marked is a no-op (ARCH §2.3)", () => {
     ["no store file", () => {}],
     ["store with no marks", () => writeStore([{ uuid: AGENT_UUID }, { uuid: HUMAN_UUID }])],
     ["store marking an unrelated uuid", () => writeStore([{ uuid: OUR_UUID, agent: true }])],
-    ["invalid store", () => fs.writeFileSync(storePath, "{not json", { mode: 0o600 })],
   ])("%s: dispatch contexts and history identical to base", async (_label, setup) => {
     const base = await runAll(false);
     setup();

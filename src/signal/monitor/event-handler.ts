@@ -55,8 +55,9 @@ import {
 } from "../identity.js";
 import { buildSignalDirectSessionKey, resolveSignalInboundRoute } from "../inbound-route.js";
 import { sendMessageSignal, sendReadReceiptSignal, sendTypingSignal } from "../send.js";
-import type { SignalTrustedSender } from "../trust/gate.js";
+import { createSignalTrustGate, type SignalTrustedSender } from "../trust/gate.js";
 import { canonicalizeTrustInput, parseEnvelopeIdentity } from "../trust/identity.js";
+import { conflictsWithSignalBinding } from "../trust/store.js";
 import { visibleSignalTurns } from "../voice-context.js";
 import { handleSignalDirectMessageAccess, resolveSignalAccessState } from "./access-policy.js";
 import type {
@@ -109,8 +110,14 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       groupId,
       senderPeerId: `uuid:${aci ?? "unknown"}`,
     });
+    const conflict =
+      aci &&
+      number.state === "valid" &&
+      (await conflictsWithSignalBinding({ accountId: deps.accountId }, aci, number.value).catch(
+        () => true,
+      ));
     const trust =
-      aci && number.state !== "malformed"
+      aci && !conflict && number.state !== "malformed"
         ? await readSenderTrust({
             workspaceDir: resolveAgentWorkspaceDir(deps.cfg, route.agentId),
             senderUuid: aci,
@@ -144,6 +151,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     }
     return false;
   }
+  const trustGate = createSignalTrustGate(admission);
   const visible = deps.voiceContext
     ? visibleSignalTurns(deps.accountId, deps.account, deps.accountUuid)
     : undefined;
@@ -181,21 +189,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
 
   async function handleSignalInboundMessage(entry: SignalInboundEntry) {
     if (
-      !(await admission(
-        entry.trusted.uuid,
-        entry.trusted.number,
-        entry.groupId,
-        entry.callTranscript ? 2 : 1,
-        false,
-      ))
-    ) {
-      return;
-    }
-    // Defense in depth: the trust store may have changed while the entry sat in the debouncer.
-    if (
-      !(await deps.trustGate.recheck(entry.trusted, {
-        kind: entry.isGroup ? "group" : "dm",
+      !(await trustGate.recheck(entry.trusted, {
         groupId: entry.groupId,
+        minimum: entry.callTranscript ? 2 : 1,
       }))
     ) {
       return;
@@ -563,8 +559,8 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       const entries: SignalInboundEntry[] = [];
       for (const entry of flushed) {
         if (
-          await deps.trustGate.recheck(entry.trusted, {
-            kind: entry.isGroup ? "group" : "dm",
+          await trustGate.recheck(entry.trusted, {
+            minimum: entry.callTranscript ? 2 : 1,
             groupId: entry.groupId,
           })
         ) {
@@ -676,7 +672,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       .filter(Boolean)
       .join(":");
     await enqueueTrustedSignalSystemEvent({
-      gate: deps.trustGate,
+      gate: trustGate,
       trusted: params.trusted,
       groupId,
       text,
@@ -697,19 +693,16 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     | { allowed: true; sender: SignalSender; trusted: SignalTrustedSender }
     | { allowed: false; reason: string }
   > {
-    if (!(await admission(peer.uuid, peer.number, undefined, 2))) {
+    const trusted = await trustGate.evaluate({
+      envelope: { sourceUuid: peer.uuid, sourceNumber: peer.number },
+      minimum: 2,
+    });
+    if (!trusted) {
       return { allowed: false, reason: "insufficient caller trust" };
     }
     const sender = resolveSignalSender({ sourceUuid: peer.uuid, sourceNumber: peer.number });
     if (!sender) {
       return { allowed: false, reason: "caller has no Signal id" };
-    }
-    const gateResult = await deps.trustGate.evaluate({
-      envelope: { sourceUuid: peer.uuid, sourceNumber: peer.number },
-      kind: "dm",
-    });
-    if (!gateResult.allow) {
-      return { allowed: false, reason: `denied by the trust gate (${gateResult.reason})` };
     }
     const { dmAccess } = await resolveSignalAccessState({
       accountId: deps.accountId,
@@ -722,7 +715,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     if (dmAccess.decision !== "allow") {
       return { allowed: false, reason: `caller may not message the agent (${dmAccess.reason})` };
     }
-    return { allowed: true, sender, trusted: gateResult.trusted };
+    return { allowed: true, sender, trusted };
   }
 
   /**
@@ -737,20 +730,17 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     | { allowed: true; sender: SignalSender; trusted: SignalTrustedSender }
     | { allowed: false; reason: string }
   > {
-    if (!(await admission(params.starterUuid, undefined, params.groupId, 2))) {
+    const trusted = await trustGate.evaluate({
+      envelope: { sourceUuid: params.starterUuid },
+      groupId: params.groupId,
+      minimum: 2,
+    });
+    if (!trusted) {
       return { allowed: false, reason: "insufficient group caller trust" };
     }
     const sender = resolveSignalSender({ sourceUuid: params.starterUuid });
     if (!sender) {
       return { allowed: false, reason: "the member who started the call has no Signal id" };
-    }
-    const gateResult = await deps.trustGate.evaluate({
-      envelope: { sourceUuid: params.starterUuid },
-      kind: "group",
-      groupId: params.groupId,
-    });
-    if (!gateResult.allow) {
-      return { allowed: false, reason: `denied by the trust gate (${gateResult.reason})` };
     }
     const { resolveAccessDecision } = await resolveSignalAccessState({
       accountId: deps.accountId,
@@ -767,7 +757,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
         reason: `the member who started the call may not message the agent here (${access.reason})`,
       };
     }
-    return { allowed: true, sender, trusted: gateResult.trusted };
+    return { allowed: true, sender, trusted };
   }
 
   /**
@@ -943,6 +933,13 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
 
     // Check for syncMessage (e.g., sentTranscript from other devices)
     // We need to check if it's from our own account to prevent self-reply loops
+    if (
+      (envelope.sourceUuid != null && typeof envelope.sourceUuid !== "string") ||
+      (envelope.sourceNumber != null && typeof envelope.sourceNumber !== "string")
+    ) {
+      await admission(envelope.sourceUuid, envelope.sourceNumber);
+      return;
+    }
     const sender = resolveSignalSender(envelope);
     if (!sender) {
       if (carriesCallUpdate) {
@@ -995,14 +992,6 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       envelope.reactionMessage?.groupInfo?.groupId ??
       dataMessage?.reaction?.groupInfo?.groupId ??
       undefined;
-    const gateKind =
-      envelope.reactionMessage || dataMessage?.reaction
-        ? "reaction"
-        : gateGroupId
-          ? "group"
-          : dataMessage
-            ? "dm"
-            : "other";
     // signal-call-notes §6: every group call update is logged at each decision point, so it can
     // never be dropped silently (tags only: no ids, names or message text).
     const groupCallUpdate = dataMessage?.groupCallUpdate;
@@ -1015,29 +1004,12 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       deps.runtime.log?.(
         `call notes (signal-group): group call update in ${callUpdateWhere} dropped: ${why}`,
       );
-    // Both checks precede all request processing. Even a graph denial must
-    // reach the optional store's content-free attempt recorder (§5).
-    const admitted = await admission(
-      envelope.sourceUuid,
-      envelope.sourceNumber,
-      gateGroupId,
-      groupCallUpdate ? 2 : 1,
-    );
-    const gateResult = await deps.trustGate.evaluate({
+    const trusted = await trustGate.evaluate({
       envelope,
-      kind: gateKind,
       groupId: gateGroupId,
+      minimum: groupCallUpdate || carriesOpaque ? 2 : 1,
     });
-    if (!gateResult.allow) {
-      if (groupCallUpdate) {
-        dropCallUpdate(`sender denied by the trust gate (${gateResult.reason})`);
-      }
-      if (carriesOpaque) {
-        opaqueDrop(`sender denied by the trust gate (${gateResult.reason})`);
-      }
-      return;
-    }
-    if (!admitted) {
+    if (!trusted) {
       const reason = sender.kind === "uuid" ? "insufficient graph trust" : "sender has no uuid";
       if (groupCallUpdate) {
         dropCallUpdate(reason);
@@ -1047,12 +1019,31 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       }
       return;
     }
+    const access = await resolveSignalAccessState({
+      accountId: deps.accountId,
+      dmPolicy: deps.dmPolicy,
+      groupPolicy: deps.groupPolicy,
+      allowFrom: deps.allowFrom,
+      groupAllowFrom: deps.groupAllowFrom,
+      sender,
+    });
+    if (
+      (gateGroupId || carriesOpaque) &&
+      access.resolveAccessDecision(Boolean(gateGroupId)).decision !== "allow"
+    ) {
+      if (groupCallUpdate) {
+        dropCallUpdate("channel policy");
+      }
+      if (carriesOpaque) {
+        opaqueDrop("channel policy");
+      }
+      return;
+    }
     if (gateGroupId) {
       signalRosterActivity.emit(
         dataMessage?.groupInfo?.type === "UPDATE" || dataMessage?.groupInfo?.type === "QUIT",
       );
     }
-    const trusted = gateResult.trusted;
 
     // signal-call-notes §6: group call triggers and media keys go to call notes (when on) and
     // nowhere else; they never reach a session as messages.
@@ -1121,15 +1112,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     const hasBodyContent =
       Boolean(messageText || quoteText) || Boolean(!reaction && dataMessage?.attachments?.length);
     const senderDisplay = formatSignalSenderDisplay(sender);
-    const { resolveAccessDecision, dmAccess, effectiveDmAllow, effectiveGroupAllow } =
-      await resolveSignalAccessState({
-        accountId: deps.accountId,
-        dmPolicy: deps.dmPolicy,
-        groupPolicy: deps.groupPolicy,
-        allowFrom: deps.allowFrom,
-        groupAllowFrom: deps.groupAllowFrom,
-        sender,
-      });
+    const { resolveAccessDecision, dmAccess, effectiveDmAllow, effectiveGroupAllow } = access;
 
     if (
       reaction &&
@@ -1319,7 +1302,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       const pendingBodyText = messageText || pendingPlaceholder || quoteText;
       const historyKey = groupId ?? "unknown";
       await recordTrustedSignalPendingHistory({
-        gate: deps.trustGate,
+        gate: trustGate,
         trusted,
         historyMap: deps.groupHistories,
         historyKey,

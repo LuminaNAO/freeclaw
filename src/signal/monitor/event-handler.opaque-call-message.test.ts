@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import type { SignalTrustGate } from "../trust/gate.js";
 import { createSignalEventHandler } from "./event-handler.js";
 import {
   createBaseSignalEventHandlerDeps,
@@ -25,23 +24,14 @@ function opaque(overrides: Record<string, unknown> = {}) {
   });
 }
 
-function setup(gate?: Partial<SignalTrustGate>) {
+let denied = false;
+function setup(gate?: boolean) {
   const logs: string[] = [];
+  denied = !!gate;
   const deps = createBaseSignalEventHandlerDeps({
     // oxlint-disable-next-line typescript/no-explicit-any
     runtime: { log: (m: string) => logs.push(m), error: (m: string) => logs.push(m) } as any,
     accountUuid: SELF,
-    ...(gate
-      ? {
-          trustGate: {
-            enforced: true,
-            recheck: async () => false,
-            describe: async () => "",
-            evaluate: async () => ({ allow: false, reason: "not_trusted" }),
-            ...gate,
-          } as unknown as SignalTrustGate,
-        }
-      : {}),
   });
   const handler = createSignalEventHandler(deps);
   const onOpaqueCallMessage = vi.fn<SignalCallNotesHooks["onOpaqueCallMessage"]>();
@@ -87,7 +77,7 @@ describe("opaque call messages in the event handler", () => {
   });
 
   it("call notes off: drops before the hook log nothing either", async () => {
-    const t = setup({});
+    const t = setup(true);
     await t.handler(opaque());
     await t.handler(opaque({ syncMessage: null }));
     await t.handler({ event: "receive", data: '{"envelope":{"callMessage":{"opaqueMessage":' });
@@ -104,15 +94,15 @@ describe("opaque call messages in the event handler", () => {
 
   const drops: Array<{
     name: string;
-    gate?: Partial<SignalTrustGate>;
+    gate?: boolean;
     event: { event?: string; data?: string };
     reason: string;
   }> = [
     {
       name: "denied by the trust gate",
-      gate: {},
+      gate: true,
       event: opaque(),
-      reason: "sender denied by the trust gate (not_trusted)",
+      reason: "insufficient graph trust",
     },
     { name: "no sender", event: opaque({ sourceUuid: null }), reason: "no sender on the envelope" },
     {
@@ -172,6 +162,7 @@ describe("opaque call messages in the event handler", () => {
 // Synthetic graph profiles for this suite; the account store and channel policy still apply.
 vi.mock("../../gateway/desktop-link/trust-graph.js", () => ({
   readSenderTrust: async ({ senderUuid }: { senderUuid: string }) =>
+    !denied &&
     ["99999999-9999-4999-8999-999999999999", "a1a1a1a1-0000-4000-8000-000000000001"].includes(
       senderUuid,
     )

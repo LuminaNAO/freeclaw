@@ -25,7 +25,7 @@ pairing lines, logs that name a sender.
    secondary `e164` when Signal supplied one (back-compat for existing configs). `*` unchanged.
 2. When a phone entry is what let a sender in, log once per (entry, account) at warn:
    `signal allowFrom entry <masked number> matched uuid:<uuid> — replace it with the uuid`. Never rewrite config.
-3. Anything freeclaw **writes** (pairing approvals, `signal trust add`, link helper, group-memory `meta.json`
+3. Anything freeclaw **writes** (pairing approvals, link helper, group-memory `meta.json`
    members) stores `uuid:<uuid>` only. Group-memory members already recorded as numbers are converted to the uuid
    on the next message from that member (uuid known then); unknown numbers are left as they are.
 

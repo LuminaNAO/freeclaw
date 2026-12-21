@@ -237,8 +237,7 @@ describe("trust gate endpoint classification", () => {
     expect(classifySignalEndpoint("unix:relative.sock")).toBe("remote");
   });
 
-  it("socket default with the gate enforcing logs endpoint=unix-socket and no remote warning", async () => {
-    vi.stubEnv("OPENCLAW_SIGNAL_TRUST_GATE", "enforce");
+  it("socket default logs endpoint=unix-socket and no remote warning", async () => {
     setAutoStartSignalConfig();
     const runtime = createMonitorRuntime();
     await runMonitorUntilSseAttach(runtime);

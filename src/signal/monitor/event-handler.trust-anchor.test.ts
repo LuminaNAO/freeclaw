@@ -103,6 +103,17 @@ describe("mandatory numeric Signal trust", () => {
       expect(text).not.toContain("private");
     }
   });
+  it("requires both graph and ordinary allowlist without any legacy record", async () => {
+    const approved = await setup({ dmPolicy: "allowlist", allowFrom: [`uuid:${A}`] });
+    approved.set(1);
+    await approved.dm(A);
+    await approved.dm(B, { sourceName: A });
+    await approved.dm(A, { sourceNumber: "invalid" });
+    const denied = await setup({ dmPolicy: "allowlist", allowFrom: [`uuid:${B}`] });
+    denied.set(3);
+    await denied.dm(A);
+    expect(dispatchMock).toHaveBeenCalledTimes(1);
+  });
   it("refreshes numeric trust on both call paths independently of open channel policy", async () => {
     const { handler, set, dm } = await setup({ dmPolicy: "open", allowFrom: ["*"] });
     for (const trust of [0, 1, "2", 0]) {

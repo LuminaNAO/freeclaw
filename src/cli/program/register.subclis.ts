@@ -232,7 +232,7 @@ const entries: SubCliEntry[] = [
   },
   {
     name: "signal",
-    description: "Signal channel operator tools (ingress trust store)",
+    description: "Signal channel operator tools",
     hasSubcommands: true,
     register: async (program) => {
       const mod = await import("../signal-trust-cli.js");

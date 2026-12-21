@@ -10,14 +10,14 @@ settings**. With nothing set, behaviour is exactly as today.
 
 ## 2. Marking an identity as an agent (trust graph)
 
-1. The Signal trust store (`src/signal/trust/store.ts`) gains an optional per-identity flag `agent: true`. Set and
-   cleared only by an operator: CLI `openclaw signal trust mark-agent <uuid>` / `unmark-agent <uuid>`, and the same
+1. The Signal account metadata records explicit agent marks. Set and
+   cleared only by an operator: CLI `openclaw signal mark-agent <uuid>` / `unmark-agent <uuid>`, and the same
    as a gateway method. Never inferred.
 2. When the sender of an inbound group message is marked `agent`, that message triggers a turn **only if it
    mentions this agent** (Signal mention of our account, or our name per the existing mention patterns). Otherwise
    it is recorded in group history as today and no turn runs. DMs from a marked agent are unchanged.
 3. No identity marked → no change anywhere (the check is a no-op).
-4. `openclaw signal trust status` lists marked agents.
+4. `openclaw signal agents` lists marked agents.
 
 ## 2a. Agentic (operator, 2026-10-18 10:38)
 

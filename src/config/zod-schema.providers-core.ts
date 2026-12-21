@@ -987,7 +987,7 @@ const SignalGroupEntrySchema = z
 
 // signal-call-notes §3: off by default; when enabled, an absolute tunnelBin is required, so an
 // incomplete config is refused at load. Who may call is the channel's own message policy
-// (dmPolicy/allowFrom, groupPolicy/groupAllowFrom, trust gate); there is no call allow list
+// (dmPolicy/allowFrom, groupPolicy/groupAllowFrom, numeric graph); there is no call allow list
 // (operator, 13 Dec 2026). The removed allowFrom and groups keys are accepted and ignored so old
 // configs still load; the channel logs one deprecation line for them.
 export const SignalCallNotesSchema = z

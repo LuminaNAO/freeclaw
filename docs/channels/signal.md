@@ -228,14 +228,13 @@ In HTTP mode, a locally auto-started daemon gets a free loopback port, which is 
 DMs:
 
 - Default: `channels.signal.dmPolicy = "pairing"`.
-- Mandatory admission precedes slash commands, channel policy and the optional store. The routed
+- Mandatory admission precedes slash commands and channel policy. The routed
   workspace `trustgraph.yaml` profile `uuid:<authenticated ACI>` needs numeric trust 1 for messages,
   2 for calls (including group starters), 3 for pairing. Changes apply on the next check. No automatic
   grants. Unknown/zero contacts receive nothing. Configure the primary private operator as the first
   `commands.ownerAllowFrom` entry (explicit Signal UUID); no wildcard, group or fallback destination.
   Use separate agent workspaces for accounts needing separate graphs.
-  Phone-only inbound contacts cannot qualify. The optional account store still records its own
-  denials even when the graph also denies; graph-only denials are not store attempts.
+  Phone-only inbound contacts cannot qualify.
 - Eligible unpaired senders receive a pairing code; messages are ignored until approved (codes expire after 1 hour).
 - Approve via:
   - `openclaw pairing list signal`
@@ -251,31 +250,15 @@ Groups:
 - Use `channels.signal.accounts.<id>.groups` for per-account overrides in multi-account setups.
 - Runtime note: if `channels.signal` is completely missing, runtime falls back to `groupPolicy="allowlist"` for group checks (even if `channels.defaults.groupPolicy` is set).
 
-## Trust gate (ingress allowlist)
+## Agent marks and upgrade
 
-The trust gate is an optional, code-enforced allowlist in front of all Signal ingress. When it is enforcing, a sender who is not in the trust store never reaches the agent: no inference, session record, group history, reaction event, attachment download, read receipt, typing indicator, or pairing reply. The decision is a set-membership check in code, so it does not depend on the model refusing anything.
-
-The gate composes with `dmPolicy`, `groupPolicy`, `allowFrom`, and pairing: a message must pass both. `dmPolicy: "open"`, `"*"`, `groupAllowFrom`, pairing approvals, and group membership never widen the gate. In groups, each sender is checked individually.
-
-Set up the store, then enable the gate:
-
-```bash
-openclaw signal trust add +15551234567                # or a uuid; pass both to bind them
-openclaw signal trust import-allowfrom                # optional one-shot copy of allowFrom (skips "*")
-openclaw signal trust list
-```
-
-Then set `OPENCLAW_SIGNAL_TRUST_GATE=enforce` in the gateway service environment and restart the gateway. The startup log shows `signal trust gate: enforcing (account=<id>, trusted=<n>, endpoint=unix-socket)` (or `endpoint=loopback` for an HTTP daemon on loopback).
-
-- The switch is an environment variable, not a config key, so `/config set` and config writes from chat cannot turn it off.
-- The store is `<state dir>/credentials/signal-trust-<account>.json`, one file per account. Only `openclaw signal trust` and hand edits write it. Pairing approval and `/allowlist add` do not.
-- Revoke with `openclaw signal trust remove <id>`. The change applies on the next inbound message.
-- If the store is missing, invalid, a symlink, or group/world-writable, the gate denies everyone and logs an error. It never falls back to `allowFrom`.
-- Ids must be canonical: E.164 (`+15551234567`) or a hyphenated uuid. Formatted numbers such as `+1 (555) 123-4567` are rejected, not coerced.
-- New contacts cannot pair while the gate is enforcing. Check `openclaw signal trust attempts` for denied senders, then add them.
-- Denials are logged at warn level, coalesced per sender, and flagged to `<state dir>/security/signal-trust-attempts.jsonl` (capped at 1 MiB plus one backup). Message bodies and display names are never logged.
-
-Trust boundary: the gate trusts the sender ids that the `signal-cli` daemon reports, so anything that can serve or reach the daemon endpoint can impersonate trusted senders. The default unix socket transport limits that to the gateway's OS user (see [Transport](#transport-socket-default)). On HTTP, any local user can reach a loopback daemon. With a remote `httpUrl` anything that can serve that endpoint can, and the gate logs a startup warning.
+Use `openclaw signal mark-agent <uuid>`, `unmark-agent <uuid>` or `agents` with `--account <id>`.
+Marks require a group mention and never grant access. On upgrade, the gateway and build-switch
+migrate explicit marks and paired identity constraints into account metadata. Old membership
+never seeds the graph or channel allowlists. Denial audit logs stay in place. Invalid metadata
+stops migration; repair the original and retry `openclaw signal migrate-metadata` as the service user.
+For rollback, stop the gateway, restore each `.pre-retirement` sibling to its original name
+(review any later edits first), switch back to the prior release, reload systemd and restart.
 
 ## How it works (behavior)
 
@@ -299,7 +282,7 @@ agent replies as usual. A call with no speech posts `Call transcript: no speech 
 recording or transcribing fails, the chat gets one line, `Call notes failed: <reason>`, and the gateway logs it.
 
 - **Who:** a call is answered when the caller may message the agent: the channel's `dmPolicy`/`allowFrom` (pairing
-  approvals included) and the trust gate (when on), the same check that hands the transcript to the session. There
+  approvals included) and the numeric graph, the same check that hands the transcript to the session. There
   is no separate call allow list. Everyone else is rejected, with the reason in the log; a caller who would need
   pairing is rejected and gets no pairing reply. One call at a time across 1:1 and group calls: a second call is
   rejected as busy.
@@ -347,7 +330,7 @@ call) the agent.
 
 With `callNotes.groupTunnelBin` set, group calls are on: the agent joins a Signal group call in any group it is a
 member of, as a silent note-taker by default, when the member who started the call may message the agent in that group
-(`groupPolicy`/`groupAllowFrom` and the trust gate, the same check as for a group message). There is no list of
+(`groupPolicy`/`groupAllowFrom` and the numeric graph, the same check as for a group message). There is no list of
 groups. After the call the gateway sends the raw transcript to the group session in one internal turn.
 The agent corrects misheard names and words, removes noise and repeats, and joins broken sentences without
 inventing content. Only the agent posts the cleaned file. The chat gets one line
@@ -376,14 +359,14 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
   - the agent records three seconds after the last remote participant leaves; `maxMinutes` and shutdown still end the call immediately;
   - `callNotes.language` sets the transcription language code (default `en`). The gateway keeps stderr out of the raw transcript;
   - the recording, transcription and retention rules are the same as for 1:1 calls;
-  - the session turn follows the same `groupPolicy`/`groupAllowFrom` and trust gate check for the member who started
+  - the session turn follows the same `groupPolicy`/`groupAllowFrom` and numeric graph check for the member who started
     the call.
 - **After a failure:** a call that failed (the tunnel crashed or exited, the join never
   completed, `getGroupCallAuth` failed) leaves nothing behind; the next group call update for
   that group is joined again, also within the same call (era). Only a call the agent was in and
   left cleanly (it left, or everyone else did) is not rejoined.
 - **Logs:** every group call update is logged where it is decided: received, offered, ignored
-  or dropped with the reason (trust gate, call notes off, no group id, already in or already
+  or dropped with the reason (numeric graph, call notes off, no group id, already in or already
   left that call, an offer still pending), declined by the core with the reason, and how the
   call ended. Lines carry short hashes of the group and era, never ids, names or message text.
 - **Needs:**

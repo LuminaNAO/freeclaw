@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import type { SignalTrustGate } from "../trust/gate.js";
 import { createSignalEventHandler } from "./event-handler.js";
 import {
   createBaseSignalEventHandlerDeps,
@@ -26,23 +25,14 @@ function callUpdate(overrides: Record<string, unknown> = {}) {
   });
 }
 
-function setup(gate?: Partial<SignalTrustGate>, extra: { accountUuid?: string } = {}) {
+let denied = false;
+function setup(gate?: boolean, extra: { accountUuid?: string } = {}) {
   const logs: string[] = [];
+  denied = !!gate;
   const deps = createBaseSignalEventHandlerDeps({
     // oxlint-disable-next-line typescript/no-explicit-any
     runtime: { log: (m: string) => logs.push(m), error: (m: string) => logs.push(m) } as any,
     ...(extra.accountUuid ? { accountUuid: extra.accountUuid } : {}),
-    ...(gate
-      ? {
-          trustGate: {
-            enforced: true,
-            recheck: async () => false,
-            describe: async () => "",
-            evaluate: async () => ({ allow: false, reason: "not_trusted" }),
-            ...gate,
-          } as unknown as SignalTrustGate,
-        }
-      : {}),
   });
   const handler = createSignalEventHandler(deps);
   const onGroupCallUpdate = vi.fn<SignalCallNotesHooks["onGroupCallUpdate"]>();
@@ -69,13 +59,13 @@ describe("group call updates in the event handler", () => {
   });
 
   it("logs a drop by the trust gate, with the reason", async () => {
-    const t = setup({});
+    const t = setup(true);
     t.handler.setCallNotesHooks(hooksFor(t.onGroupCallUpdate));
     await t.handler(callUpdate());
     expect(t.onGroupCallUpdate).not.toHaveBeenCalled();
     expect(t.logs).toEqual([
       expect.stringMatching(
-        /^call notes \(signal-group\): group call update in group#[0-9a-f]{8} era #[0-9a-f]{8} dropped: sender denied by the trust gate \(not_trusted\)$/,
+        /^call notes \(signal-group\): group call update in group#[0-9a-f]{8} era #[0-9a-f]{8} dropped: insufficient graph trust$/,
       ),
     ]);
   });
@@ -107,7 +97,7 @@ describe("group call updates in the event handler", () => {
   });
 
   it("never logs the group id, era id, uuid or names", async () => {
-    const t = setup({});
+    const t = setup(true);
     await t.handler(callUpdate());
     const all = t.logs.join("\n");
     for (const secret of [GROUP, "era-1", ALICE, "Planning"]) {
@@ -200,6 +190,7 @@ describe("group call updates in the event handler", () => {
 // Synthetic graph profiles for this suite; the account store and channel policy still apply.
 vi.mock("../../gateway/desktop-link/trust-graph.js", () => ({
   readSenderTrust: async ({ senderUuid }: { senderUuid: string }) =>
+    !denied &&
     ["99999999-9999-4999-8999-999999999999", "a1a1a1a1-0000-4000-8000-000000000001"].includes(
       senderUuid,
     )

@@ -30,8 +30,8 @@ export type SignalArchiveRawConfig =
  * Call notes (signal-call-notes design): the agent answers a 1:1 voice call, or joins a group call,
  * records what is said, and posts the transcript to the same chat. Who may call is the channel's
  * own message policy: a 1:1 call is answered when the caller may message the agent (dmPolicy /
- * allowFrom, trust gate); a group call is joined in any group the agent is in when the member who
- * started it may message the agent there (groupPolicy / groupAllowFrom, trust gate). There is no
+ * allowFrom, numeric graph); a group call is joined in any group the agent is in when the member who
+ * started it may message the agent there (groupPolicy / groupAllowFrom, numeric graph). There is no
  * separate call allow list. Silent unless interactive voice is armed and activated. Never starts a call. On by default once
  * Signal is set up and the call kit is installed (§6.8.4); an explicit `enabled: false` stays off.
  */

@@ -17,7 +17,7 @@ Docs: https://docs.openclaw.ai
 - Model badge: generated avatar art is now a flat vector illustration instead of a photographic scene (`imageGen.style` overrides the style, `""` turns it off); generated bases are made again once after the upgrade, a group's own artwork is untouched.
 - Model badge: new installs (`openclaw onboard` creating a config) turn the model-badge plugin on for the Signal channel they configure; upgrades leave it off, enable it with `openclaw plugins enable model-badge`.
 - Model badge: ask mode (`ask.mode`, default `ask`): a new group with no known purpose is painted only after the agent asks its members; `paint` keeps the old behaviour. Signal replies now fire `message_sent` with the turn's `sessionKey`.
-- Signal: add an opt-in ingress trust gate (`OPENCLAW_SIGNAL_TRUST_GATE=enforce`) backed by a per-account trust store managed with `openclaw signal trust`. Untrusted senders never reach the agent, and denied attempts are logged and flagged.
+- Signal: require numeric graph trust and ordinary channel policy; migrate operator marks without granting access.
 - Signal/iMessage: files an agent sends keep their file name (the recipient sees `Report Q3.pdf`, not a random id); each send gets its own folder under `media/outbound/`, removed by the normal media cleanup.
 - Gateway: a failed run posts its real error to the channel again instead of a generic line; `plainErrors` is removed (a config that still sets it loads and the key is ignored), and `errorReplies: false` still posts nothing.
 - PDF tool: native PDF mode follows the model's `api`, not its provider id: `anthropic-messages` sends a document block, image-capable `openai-completions` a file part, Gemini as before; an endpoint refusal is the tool's error.

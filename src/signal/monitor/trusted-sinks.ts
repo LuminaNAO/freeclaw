@@ -7,7 +7,7 @@ import type { SignalTrustedSender, SignalTrustGate } from "../trust/gate.js";
 
 /**
  * Agent-visible sinks reachable before dispatch. Each requires a gate-minted
- * SignalTrustedSender and re-checks it against the current trust store, so a new code path that
+ * SignalTrustedSender and re-checks it against the current numeric graph, so a new code path that
  * skips the gate fails to compile, and a revocation between gate and sink still drops.
  */
 export async function enqueueTrustedSignalSystemEvent(params: {
@@ -17,7 +17,7 @@ export async function enqueueTrustedSignalSystemEvent(params: {
   text: string;
   options: Parameters<typeof enqueueSystemEvent>[1];
 }): Promise<boolean> {
-  if (!(await params.gate.recheck(params.trusted, { kind: "reaction", groupId: params.groupId }))) {
+  if (!(await params.gate.recheck(params.trusted, { groupId: params.groupId }))) {
     return false;
   }
   enqueueSystemEvent(params.text, params.options);
@@ -32,7 +32,7 @@ export async function recordTrustedSignalPendingHistory(params: {
   limit: number;
   entry: HistoryEntry;
 }): Promise<boolean> {
-  if (!(await params.gate.recheck(params.trusted, { kind: "group", groupId: params.historyKey }))) {
+  if (!(await params.gate.recheck(params.trusted, { groupId: params.historyKey }))) {
     return false;
   }
   recordPendingHistoryEntryIfEnabled({

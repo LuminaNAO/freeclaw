@@ -32,7 +32,7 @@ same 1:1 chat, then hands it to that chat's agent session as a normal inbound tu
 signal-cli daemon (gateway-owned or standalone socket)
   -> the Signal channel's socket connection calls subscribeCallEvents once at start (only when callNotes is on)
   -> callEvent RINGING_INCOMING from a 1:1 peer
-       peer allowed?  (may the caller message the agent: dmPolicy/allowFrom and the trust gate; §6.9)
+       peer allowed?  (may the caller message the agent: dmPolicy/allowFrom and the numeric graph; §6.9)
        busy?          one call at a time; a second call is rejected as busy
        -> acceptCall
   -> callEvent CONNECTED: start recording the tunnel's output device monitor to a WAV file in the agent's state dir
@@ -198,7 +198,7 @@ in the group.
   signal-cli stays receive-only.
 - **Decision log (every group call explains itself; counts and tags only, never payloads, keys, ids or names):**
   - Event handler: an opaque call message that does not reach the hook logs `opaque call message dropped: <reason>`
-    (not a receive event, malformed event, no envelope, no sender, sync message, trust gate with its reason, sender
+    (not a receive event, malformed event, no envelope, no sender, sync message, numeric graph with its reason, sender
     has no uuid, no payload). Our own linked devices' messages, and any while call notes are off, log nothing.
   - Group source, per call: received, forwarded, and rejected by reason (not a member, bad device, bad payload,
     tunnel input closed); one line at each member's first forwarded message; the totals at the end; messages that
@@ -325,11 +325,11 @@ The call notes allow lists are removed. Who may be in a call with the agent is d
 decides whether the transcript is handed to the session, and by nothing else:
 
 - **1:1 calls:** a call is answered when the caller may message the agent: the channel's `dmPolicy` / `allowFrom`
-  (including pairing-store approvals) and the trust gate. A caller who would only get a pairing reply is declined (a
+  (including pairing-store approvals) and the numeric graph. A caller who would only get a pairing reply is declined (a
   call never sends a pairing reply). `callNotes.allowFrom` is gone.
 - **Group calls:** on whenever `callNotes.groupTunnelBin` is set. A call is joined in **any** group the agent is a
   member of when the member who started it may message the agent there: `groupPolicy` / `groupAllowFrom` and the
-  trust gate. `callNotes.groups` is gone.
+  numeric graph. `callNotes.groups` is gone.
 - **One place:** the core asks the channel through one function (`checkConversation`) for every offer; the Signal
   channel answers it with its existing access rules. A refusal is declined with the policy's reason in the log.
 - **Unchanged:** busy and stopping declines, one call at a time across sources, `maxMinutes`, never speaks.

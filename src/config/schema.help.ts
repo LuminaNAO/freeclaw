@@ -1520,9 +1520,9 @@ export const FIELD_HELP: Record<string, string> = {
   "channels.signal.socketGroup":
     "Optional group (name or gid) granted access to the Signal socket (directory 0710, socket 0660). The gateway user must be a member. Leave unset for owner-only access.",
   "channels.signal.callNotes":
-    "Answer 1:1 Signal voice calls (and join group calls when groupTunnelBin is set), record what is said, and post the transcript to the same chat as an inbound turn. Who may call is the channel's own policy: dmPolicy/allowFrom for 1:1 callers, groupPolicy/groupAllowFrom for the member who starts a group call, plus the trust gate. The agent never speaks and never starts a call. On by default once Signal is set up and the Signal call kit is installed (`openclaw signal call-notes install`): enabled, tunnelBin, groupTunnelBin and cliPath point at the kit; set enabled false to keep them off.",
+    "Answer 1:1 Signal voice calls (and join group calls when groupTunnelBin is set), record what is said, and post the transcript to the same chat as an inbound turn. Who may call is the channel's own policy: dmPolicy/allowFrom for 1:1 callers, groupPolicy/groupAllowFrom for the member who starts a group call, plus the numeric graph. The agent never speaks and never starts a call. On by default once Signal is set up and the Signal call kit is installed (`openclaw signal call-notes install`): enabled, tunnelBin, groupTunnelBin and cliPath point at the kit; set enabled false to keep them off.",
   "channels.signal.callNotes.enabled":
-    "Turn call notes on. Written true when Signal is set up and the call kit is installed; an explicit false is never overwritten. Requires callNotes.tunnelBin. A 1:1 call is answered when the caller may message the agent (dmPolicy/allowFrom, trust gate); there is no separate call allow list.",
+    "Turn call notes on. Written true when Signal is set up and the call kit is installed; an explicit false is never overwritten. Requires callNotes.tunnelBin. A 1:1 call is answered when the caller may message the agent (dmPolicy/allowFrom, numeric graph); there is no separate call allow list.",
   "channels.signal.callNotes.maxMinutes":
     "Longest call the agent stays on; it hangs up when reached and still posts the transcript (default: 60).",
   "channels.signal.callNotes.keepAudio":
@@ -1530,7 +1530,7 @@ export const FIELD_HELP: Record<string, string> = {
   "channels.signal.callNotes.tunnelBin":
     "Absolute path of signal-call-tunnel (RingRTC 2.72.0 or newer). A gateway-owned daemon gets it as SIGNAL_CALL_TUNNEL_BIN; an external daemon must be started with that variable.",
   "channels.signal.callNotes.groupTunnelBin":
-    "Absolute path of signal-group-call-tunnel (receive-only; RingRTC 2.72.0 or newer). When set, group calls are on: the agent joins a call in any group it is in, as a silent note-taker, when the member who started it may message the agent there (groupPolicy/groupAllowFrom, trust gate). Absent = 1:1 calls only.",
+    "Absolute path of signal-group-call-tunnel (receive-only; RingRTC 2.72.0 or newer). When set, group calls are on: the agent joins a call in any group it is in, as a silent note-taker, when the member who started it may message the agent there (groupPolicy/groupAllowFrom, numeric graph). Absent = 1:1 calls only.",
   "channels.signal.linkPreviews":
     "Send a link preview card with outgoing Signal messages that contain an http(s) URL (default: true). The gateway fetches the first URL's page head itself (5 s, 2 MB, no cookies, public addresses only); any failure sends the message without a card.",
   "channels.signal.account":
