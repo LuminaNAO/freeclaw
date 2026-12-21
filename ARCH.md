@@ -93,3 +93,7 @@ Remove the separate binary Signal admission list. Keep verified identity, numeri
 ## Signal transcript continuity and post-call review
 
 Use one shared call core for direct and group adapters. Include prior delivered call transcripts as untrusted background for the same authorized conversation at activation, even when there is no typed history. Require positive delivery and scope evidence, exclude internal prompts and tool logs, preserve account, reset and audience boundaries. At hangup queue one ordered review of attributable current-call requests with corrections and actual outcomes. Starting a turn is not completion. Do not replay completed or uncertain actions. Preserve ordinary authorization and approval, retain notes and surface unresolved work. Test across two calls.
+
+## Interactive Signal voice available by default
+
+Remove the separate interactive.enabled switch across schema, migration and runtime. When call notes are configured the shared direct/group core automatically listens for spoken activation using installed worker defaults. No new admission gate. Keep numeric trust, channel permissions, overlap protection and existing spoken on/off and hangup semantics. Preserve transport settings on upgrade; do not let legacy booleans disable voice. Keep passive notes operational and diagnose absent dependencies without leaking content. Test fresh and upgraded configurations including actual speech activation.
