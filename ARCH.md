@@ -89,3 +89,7 @@ A final spoken hangup imperative may follow a sentence or conversational filler 
 ## Retire redundant Signal trust-store gate
 
 Remove the separate binary Signal admission list. Keep verified identity, numeric trust graph, ordinary DM and group policies, early rejection, private operator alerts, agent mention controls, call and pairing thresholds. One shared admission core with thin adapters. Migrate independent metadata before retiring obsolete configuration and active files on upgrade. Preserve audit history and rollback, never infer numeric trust from legacy membership. Test clean install, repeat upgrade and denial paths.
+
+## Signal transcript continuity and post-call review
+
+Use one shared call core for direct and group adapters. Include prior delivered call transcripts as untrusted background for the same authorized conversation at activation, even when there is no typed history. Require positive delivery and scope evidence, exclude internal prompts and tool logs, preserve account, reset and audience boundaries. At hangup queue one ordered review of attributable current-call requests with corrections and actual outcomes. Starting a turn is not completion. Do not replay completed or uncertain actions. Preserve ordinary authorization and approval, retain notes and surface unresolved work. Test across two calls.
