@@ -432,3 +432,7 @@ At activation, seed the actual originating direct or group chat summary and call
 An authorized live speaker can say “Hang up the call” or “Hangup the call” as a direct command even while taking passive notes. The shared call core disconnects only the agent’s current call and finalizes notes once. Never execute from a quote, echo, denied or ambiguous speaker, stale turn or post-call review. Interactive mode off remains a separate control that keeps recording.
 
 A final spoken hangup imperative may follow a sentence or conversational filler in the same recognition segment. Keep the original turn for notes. Do not act on reported, negated or quoted speech.
+
+## Retire redundant Signal trust-store gate
+
+Remove the separate binary Signal admission list. Keep verified identity, numeric trust graph, ordinary DM and group policies, early rejection, private operator alerts, agent mention controls, call and pairing thresholds. One shared admission core with thin adapters. Migrate independent metadata before retiring obsolete configuration and active files on upgrade. Preserve audit history and rollback, never infer numeric trust from legacy membership. Test clean install, repeat upgrade and denial paths.
