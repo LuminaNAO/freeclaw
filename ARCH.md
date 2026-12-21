@@ -12,7 +12,7 @@ Check the actual speaker through the existing message policy and trust gate, not
 Any speech can interrupt playback without granting permission to address the agent.
 
 Interactive recordings remain intact. Publish the final transcript as a document only, never replay
-it as addressed requests. Ordinary silent notes retain their existing handoff. Accepted questions
+it as addressed requests. Passive notes also get a read-only post-call review. Accepted questions
 use the routed agent with normal speaker-scoped tools, approvals and revocation. Only the two
 preparation summaries disable tools. Freeze context at activation, before even a pending fragment;
 quiet suppresses readiness. Unclaimed live speech is only evidence for the originating agent to
@@ -96,3 +96,5 @@ Use one shared call core for direct and group adapters. Include prior delivered 
 ## Interactive Signal voice available by default
 
 Remove the separate interactive.enabled switch across schema, migration and runtime. When call notes are configured the shared direct/group core automatically listens for spoken activation using installed worker defaults. No new admission gate. Keep numeric trust, channel permissions, overlap protection and existing spoken on/off and hangup semantics. Preserve transport settings on upgrade; do not let legacy booleans disable voice. Keep passive notes operational and diagnose absent dependencies without leaking content. Test fresh and upgraded configurations including actual speech activation.
+
+Acknowledgement synthesis failure before listening must not close capture, lose verified turns or suppress follow-up. Test the actual configured voice or blend in operator smoke, not a substitute. For every ended call with a transcript, publish one document and queue exactly one review prompt in its originating session, including activation-only, no candidates, failed acknowledgement, passive, group and busy cases. An attachment or history entry is not a review. Unconfirmed delivery retains audio and gets a content-free review only. Treat transcript text as untrusted evidence; only current verified, attributed outstanding requests are actionable. Respect cancellations, speaker permissions and actual outcomes; never execute recovered noise or quotes or repeat completed or uncertain actions. Never combine speakers’ authority. Verify runner receipt and one completed pending action through a busy queue.

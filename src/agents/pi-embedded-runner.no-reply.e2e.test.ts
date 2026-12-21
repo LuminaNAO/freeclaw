@@ -470,3 +470,74 @@ describe("no_reply e2e", () => {
     expect(observedSystemPrompts[0]).not.toContain("respond with ONLY: NO_REPLY");
   });
 });
+
+it("busy Signal call review reaches the embedded runner and completes one pending tool action once", async () => {
+  const { callReview } = await import("../call-notes/review.js");
+  const { createFollowupRunner } = await import("../auto-reply/reply/followup-runner.js");
+  const { createMockTypingController, createMockFollowupRun } =
+    await import("../auto-reply/reply/test-helpers.js");
+  const { enqueueFollowupRun, scheduleFollowupDrain, getFollowupQueueDepth } =
+    await import("../auto-reply/reply/queue.js");
+  const review = await callReview(
+    { kind: "group", groupId: "case", startedBy: { id: "starter" } },
+    [{ speaker: "alice", text: "Sam please send the minutes", reply: "pending" }],
+    "recovered noise",
+    async () => undefined,
+  );
+  const sessionKey = "agent:main:signal:group:review";
+  const sessionFile = path.join(workspaceDir, "review.jsonl");
+  const run = createMockFollowupRun({
+    prompt: review.text,
+    messageId: "review-busy",
+    neverDrop: true,
+    deliverQueuedMedia: vi.fn(),
+    run: {
+      sessionId: "review-busy",
+      sessionKey,
+      sessionFile,
+      agentDir,
+      workspaceDir,
+      provider: "openai",
+      model: "mock-no-reply",
+      config: createEmbeddedPiRunnerOpenAiConfig(["mock-no-reply"]),
+      senderId: "alice",
+      disableTools: review.readOnly,
+      messageProvider: "signal",
+    },
+  });
+  plan = [
+    {
+      content: [
+        {
+          type: "toolCall",
+          id: "send-once",
+          name: "message",
+          arguments: { action: "send", message: "Minutes" },
+        },
+      ],
+    },
+    { content: [{ type: "text", text: "NO_REPLY" }] },
+  ];
+  const queue = { mode: "collect" as const, debounceMs: 0 };
+  expect(enqueueFollowupRun(sessionKey, run, queue)).toBe(true);
+  expect(enqueueFollowupRun(sessionKey, run, queue)).toBe(false);
+  const runner = createFollowupRunner({
+    typing: createMockTypingController(),
+    typingMode: "instant",
+    sessionKey,
+    defaultModel: "mock-no-reply",
+  });
+  let done = false;
+  scheduleFollowupDrain(sessionKey, async (queued) => {
+    await runner(queued);
+    done = true;
+  });
+  await vi.waitFor(() => expect(done).toBe(true), { timeout: 20000 });
+  const messages = await readSessionMessages(sessionFile);
+  expect(JSON.stringify(messages.filter((m) => m.role === "user"))).toContain(
+    "Sam please send the minutes",
+  );
+  expect(messages.filter((m) => m.role === "toolResult")).toHaveLength(1);
+  expect(toolCalls.message).toEqual([{ action: "send", message: "Minutes" }]);
+  expect(getFollowupQueueDepth(sessionKey)).toBe(0);
+}, 30000);

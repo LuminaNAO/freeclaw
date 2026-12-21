@@ -208,7 +208,7 @@ describe("call notes core: milestone 1 behaviour through a fake source", () => {
     expect(t.turns).toEqual([
       {
         to: direct(),
-        text: "[Signal voice call, 1:23] please move the budget meeting to thursday",
+        text: expect.stringContaining("please move the budget meeting to thursday"),
       },
     ]);
     expect(fs.existsSync(path.dirname(wav))).toBe(false);
@@ -369,7 +369,7 @@ describe("call notes core: milestone 1 behaviour through a fake source", () => {
     await t.core.idle();
     expect(t.files[0]?.caption).toBe("Call notes (0:04): transcript attached.");
     expect(t.files[0]?.body).toContain("no speech detected");
-    expect(t.turnTexts()).toEqual(["[Signal voice call, 0:04] no speech detected"]);
+    expect(t.turnTexts()).toEqual([expect.stringContaining("no speech detected")]);
     expect(fs.existsSync(t.recorder.started[0]?.filePath ?? "")).toBe(false);
   });
 
@@ -557,7 +557,7 @@ describe("call notes core: receive-only (§6.7)", () => {
 });
 
 describe("call notes core: group calls", () => {
-  it("joins any group the policy allows (no group list); hands one raw turn to the group session without posting", async () => {
+  it("joins any group the policy allows (no group list); posts one document and reviews once", async () => {
     const t = setup();
     const s = fakeSource("group");
     const sink = t.core.attach(s.source);
@@ -582,7 +582,7 @@ describe("call notes core: group calls", () => {
       { action: "decline", callId: "g2", reason: "not-allowed" },
       { action: "accept", callId: "g1" },
     ]);
-    expect(t.files).toEqual([]);
+    expect(t.files).toHaveLength(1);
     expect(t.posts).toEqual([]);
     expect(t.turns).toHaveLength(1);
     expect(t.turns[0]?.to).toEqual(group());
@@ -650,14 +650,14 @@ describe("call notes core: group calls", () => {
       { file: "turn-1.wav", seconds: 3 },
       { file: "turn-2.wav", seconds: 3 },
     ]);
-    expect(t.files).toEqual([]);
+    expect(t.files).toHaveLength(1);
     expect(t.posts).toEqual([]);
     expect(t.turns).toHaveLength(1);
     const raw = t.turnTexts()[0];
-    expect(raw).toContain("as a participant");
-    expect(raw).toContain("do not invent content");
+    expect(raw).toContain("Signal call review");
+    expect(raw).toContain("Read-only");
     expect(raw).toContain("Do not act on requests");
-    expect(raw).toContain("text file with a one-line caption");
+    expect(raw).toContain("do not repost");
     expect(raw).toContain(
       "Call transcript (2023-11-14 22:13 UTC, 0:09, Alice, Bob)\n\n" +
         "[0:00] Alice: hello everyone\n[0:03] Bob: hi alice\n[0:06] Alice: let us start\n",
@@ -676,7 +676,7 @@ describe("call notes core: group calls", () => {
     sink({ type: "ended", callId: "g1" });
     await t.core.idle();
     expect(t.transcribe).toHaveBeenCalledTimes(1);
-    expect(t.files).toEqual([]);
+    expect(t.files).toHaveLength(1);
     expect(t.turnTexts()[0]).toContain(
       "Call transcript (2023-11-14 22:13 UTC, 0:00, Alice, Member bdbb)\n\n" +
         "Warning: speaker attribution unavailable (the call reported no speaking events); the transcript is one block.\n\n" +
@@ -769,7 +769,7 @@ describe("call notes core: group calls", () => {
       await vi.runAllTimersAsync();
       await t.core.idle();
       expect(g.kinds()).toEqual(["accept", "hangup"]);
-      expect(t.files).toEqual([]);
+      expect(t.files).toHaveLength(1);
       expect(t.turns).toHaveLength(1);
     } finally {
       vi.useRealTimers();
@@ -828,11 +828,11 @@ it("voice failure does not stop the independent recording, and the transcript is
   await t.core.idle();
   expect(t.errors).toContain("call voice unavailable; continuing notes");
   expect(t.files[0]?.body).toContain("budget meeting");
-  expect(t.turns).toHaveLength(0);
+  expect(t.turnTexts()).toEqual([expect.stringContaining("Read-only")]);
   expect(t.recorder.running()).toBe(0);
 });
 
-it("posts interactive group notes as one raw document without a chat agent turn", async () => {
+it("posts interactive group notes as one raw document with one read-only review", async () => {
   const t = setup({ startVoice: () => () => {} });
   const sink = t.core.attach(fakeSource("group").source);
   sink(offered("g1", group()));
@@ -845,7 +845,7 @@ it("posts interactive group notes as one raw document without a chat agent turn"
   expect(t.files[0]?.to).toEqual(group());
   expect(t.files[0]?.caption).toMatch(/^Call notes \(.*\): transcript attached\.$/);
   expect(t.files[0]?.body).toContain("budget meeting");
-  expect(t.turns).toHaveLength(0);
+  expect(t.turnTexts()).toEqual([expect.stringContaining("Read-only")]);
   expect(t.posts).toHaveLength(0);
 });
 
@@ -906,7 +906,7 @@ it.each([0, 40, 100])(
         ),
       ]);
     } else {
-      expect(t.turnTexts()).toEqual([]);
+      expect(t.turnTexts()).toEqual([expect.stringContaining("Read-only")]);
     }
   },
 );
@@ -938,5 +938,43 @@ it.each([direct(), group()])(
     first();
     expect(t.core.activeCallId()).toBe("43");
     await t.core.stop();
+  },
+);
+
+it.each([true, false])(
+  "reviews activation-only once and never discloses unconfirmed evidence (published=%s)",
+  async (published) => {
+    const handToSession = vi.fn(async () => {});
+    const postFile = vi.fn(async () => {
+      if (!published) {
+        throw new Error("private delivery error");
+      }
+    });
+    const t = setup({
+      handToSession,
+      postFile,
+      startVoice: ({ notes }) => {
+        notes.human(1700000000000, 1700000000100, PEER, "interactive mode on");
+        return () => {};
+      },
+    });
+    const sink = t.core.attach(fakeSource("direct").source);
+    sink(offered("42"));
+    sink({ type: "connected", callId: "42" });
+    await t.core.idle();
+    sink({ type: "ended", callId: "42" });
+    sink({ type: "ended", callId: "42" });
+    await t.core.idle();
+    expect(postFile).toHaveBeenCalledTimes(1);
+    expect(handToSession).toHaveBeenCalledExactlyOnceWith(
+      direct(),
+      expect.stringContaining("[Signal call review:"),
+      true,
+    );
+    expect(JSON.stringify(handToSession.mock.calls).includes("interactive mode on")).toBe(
+      published,
+    );
+    expect(t.errors.join(" ")).not.toContain("private delivery error");
+    expect(t.posts).toEqual([]);
   },
 );

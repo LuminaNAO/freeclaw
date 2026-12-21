@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 // Operator only. Export VOICE_CHAT_URL and VOICE_SPEECH_URL (trusted provider /v1 bases),
 // VOICE_CHAT_KEY and VOICE_SPEECH_KEY via the secret environment, then from the repo:
 // TMPDIR=/path/to/disk pnpm exec vitest run --config vitest.live.config.ts src/signal/voice-recall.live.test.ts
+// Supply VOICE_KOKORO_VOICE, VOICE_KOKORO_LANG and VOICE_KOKORO_SPEED from the actual operator configuration.
 // Requires espeak and ffmpeg. Synthetic direct call only: no Signal connection or existing sessions.
 import fs from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -75,6 +76,15 @@ it.each([false, true])(
     const cfg: OpenClawConfig = {
       models: { providers },
       tools: { allow: ["read"], fs: { workspaceOnly: true } },
+      messages: {
+        tts: {
+          kokoro: {
+            voice: required("VOICE_KOKORO_VOICE"),
+            lang: required("VOICE_KOKORO_LANG"),
+            speed: Number(required("VOICE_KOKORO_SPEED")),
+          },
+        },
+      },
       channels: { signal: { dmHistoryLimit: 1 } },
       session: { store: `${ws.tempRoot}/sessions.json` },
       agents: { list: [{ id: "main", workspace: ws.workspaceDir, agentDir: ws.agentDir }] },

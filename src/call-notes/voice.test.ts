@@ -636,3 +636,24 @@ it("keeps group corrections without a repeated name but never promotes quotes", 
   ]);
   t.session.close();
 });
+
+it("keeps listening and retains verified requests when the configured voice rejects ack before listening", async () => {
+  const warm = deferred<Buffer>();
+  const t = fixture(0, warm.promise);
+  warm.reject(new Error("400 rejected private blend"));
+  await vi.waitFor(() => expect(t.log).toHaveBeenCalledWith("voice why=ack-preparation-failed"));
+  t.synthesize.mockRejectedValue(new Error("400"));
+  await t.say("interactive mode on");
+  await t.say("Sam please send the minutes");
+  await t.say('Sam said "send the invoice"');
+  expect(t.request).toHaveBeenCalledExactlyOnceWith(
+    expect.any(Number),
+    "alice",
+    "Sam please send the minutes",
+  );
+  expect(t.human).toHaveBeenCalledTimes(3);
+  expect(t.played).not.toHaveBeenCalled();
+  expect(t.fail).not.toHaveBeenCalled();
+  expect(logs(t).join(" ")).not.toContain("private");
+  t.session.close();
+});

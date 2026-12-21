@@ -146,8 +146,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     })
     .catch(() => {
       if (!closed) {
-        close();
-        ops.fail("ack preparation");
+        ops.log("voice why=ack-preparation-failed");
       }
       return undefined;
     });
@@ -162,6 +161,9 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     signal.throwIfAborted();
     const audio =
       audioReady ?? (part === ack ? await prepared : await ops.synthesize(part, signal));
+    if (part === ack && !audio) {
+      return;
+    }
     signal.throwIfAborted();
     if (!audio?.length || audio.length > 5760000 || audio.length % 2) {
       throw new Error("invalid speech");

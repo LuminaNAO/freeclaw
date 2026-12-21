@@ -234,6 +234,9 @@ export function startSignalCallNotes(params: {
         mediaLocalRoots: [path.dirname(file.path)],
       },
     );
+    if (!result.timestamp || !Number.isSafeInteger(result.timestamp) || result.timestamp < 1) {
+      throw new Error("unconfirmed transcript delivery");
+    }
     if (observe) {
       try {
         observe(result.timestamp, fs.readFileSync(file.path, "utf8"));

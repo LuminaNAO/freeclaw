@@ -432,7 +432,7 @@ describe("signal call notes over a fake signal-cli socket daemon", () => {
       // The session turn: same inbound path, the transcript as the body.
       const ctx = replyMock.mock.calls[0]?.[0] as Record<string, unknown>;
       expect(ctx.BodyForAgent).toMatch(
-        /^\[Signal voice call, 0:0\d\] please move the budget meeting to thursday$/,
+        /^\[Signal call review:[\s\S]*please move the budget meeting to thursday/,
       );
       expect(ctx.ChatType).toBe("direct");
       expect(ctx.From).toBe(`signal:${PEER}`);

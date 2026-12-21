@@ -188,7 +188,7 @@ describe("signal call notes", () => {
     expect(t.files[0]?.body).toContain("please move the budget meeting to thursday");
     expect(t.posts).toEqual([]);
     expect(t.turns).toEqual([
-      "[Signal voice call, 1:23] please move the budget meeting to thursday",
+      expect.stringContaining("please move the budget meeting to thursday"),
     ]);
     expect(fs.existsSync(wav)).toBe(false);
     expect(fs.existsSync(path.dirname(wav))).toBe(false);
@@ -300,7 +300,7 @@ describe("signal call notes", () => {
     await t.notes.idle();
     expect(t.files[0]?.caption).toBe("Call notes (0:04): transcript attached.");
     expect(t.files[0]?.body).toContain("no speech detected");
-    expect(t.turns).toEqual(["[Signal voice call, 0:04] no speech detected"]);
+    expect(t.turns).toEqual([expect.stringContaining("no speech detected")]);
     expect(fs.existsSync(t.recorder.started[0]?.filePath ?? "")).toBe(false);
   });
 

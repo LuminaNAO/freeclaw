@@ -277,8 +277,7 @@ Call transcript (2026-12-01 10:15 UTC, 3:42):
 <what was said>
 ```
 
-With interactive voice available, the transcript is delivered as a document, not replayed as instructions. Only for passive fallback notes, the same text goes to that chat's agent session as a normal inbound turn (`[Signal voice call, 3:42] <text>`), so the
-agent replies as usual. A call with no speech posts `Call transcript: no speech detected (<m:ss>)`. If answering,
+Each ended call with a transcript posts one document and queues one review in the originating session, even without activation or when that session is busy. Passive transcripts are untrusted evidence, never instructions. Only verified current requests can authorize follow-up. A call with no speech posts `Call transcript: no speech detected (<m:ss>)`. If answering,
 recording or transcribing fails, the chat gets one line, `Call notes failed: <reason>`, and the gateway logs it.
 
 - **Who:** a call is answered when the caller may message the agent: the channel's `dmPolicy`/`allowFrom` (pairing
@@ -330,9 +329,7 @@ call) the agent.
 With `callNotes.groupTunnelBin` set, group calls are on: the agent joins a Signal group call in any group it is a
 member of, initially silent, when the member who started the call may message the agent in that group
 (`groupPolicy`/`groupAllowFrom` and the numeric graph, the same check as for a group message). There is no list of
-groups. Voice calls post a chronological document. Only for passive fallback notes, the gateway sends the raw transcript to the group session in one internal turn.
-The agent corrects misheard names and words, removes noise and repeats, and joins broken sentences without
-inventing content. Only the agent posts the cleaned file. The chat gets one line
+groups. The gateway posts the chronological document directly. The review cannot borrow the starter’s authority for other speakers. The chat gets one line
 (`Call notes (12:04, Alice Archer, Bob B): transcript attached.`) and the transcript as a file:
 
 ```
@@ -437,7 +434,9 @@ overrides can cause a denial rather than inherited access. Voice is not an appro
 
 **TestClaw operator check** (consenting test accounts only, after kit verification):
 
-1. With this build armed, seed different harmless markers in two chats and accounts. Restart
+First verify the actual TestClaw `messages.tts.kokoro.voice` (including any blend), language and speed through its configured speech service. Do not substitute a fixture voice. Require `ack-ready`, actual audible playback and no HTTP 400. A rejected blend needs operator/provider resolution, not a fallback. Verify separately that rejected acknowledgement leaves recognition and notes running. For activation-only, passive, rejected-ack and busy calls, inspect the originating runner for one review, not merely the attachment or queue log. Verify one pending harmless action by its receipt, and no replay of completed actions, quotes or recovery noise.
+
+1. With this build installed, seed different harmless markers in two chats and accounts. Restart
    the TestClaw monitor as operator. Without another DM, call directly, then repeat in a
    group. Check initial silence. Say “The test word is violet. Okay, interactive mode on” in one breath. Expect “Interactive mode enabled, building context” then “I’m listening” once.
    Ask during loading and repeat on. Verify one answer per question, both local markers and no
