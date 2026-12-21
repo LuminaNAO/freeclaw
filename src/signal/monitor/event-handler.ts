@@ -1019,32 +1019,8 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       }
       return;
     }
-    const access = await resolveSignalAccessState({
-      accountId: deps.accountId,
-      dmPolicy: deps.dmPolicy,
-      groupPolicy: deps.groupPolicy,
-      allowFrom: deps.allowFrom,
-      groupAllowFrom: deps.groupAllowFrom,
-      sender,
-    });
-    if (
-      (gateGroupId || carriesOpaque) &&
-      access.resolveAccessDecision(Boolean(gateGroupId)).decision !== "allow"
-    ) {
-      if (groupCallUpdate) {
-        dropCallUpdate("channel policy");
-      }
-      if (carriesOpaque) {
-        opaqueDrop("channel policy");
-      }
-      return;
-    }
-    if (gateGroupId) {
-      signalRosterActivity.emit(
-        dataMessage?.groupInfo?.type === "UPDATE" || dataMessage?.groupInfo?.type === "QUIT",
-      );
-    }
-
+    // Opaque keys have no group id. The running call checks membership;
+    // applying the DM allowlist here would exclude group-only participants.
     // signal-call-notes §6: group call triggers and media keys go to call notes (when on) and
     // nowhere else; they never reach a session as messages.
     const hooks = callNotesHooks;
@@ -1067,9 +1043,8 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       }
       return;
     }
-    if (hooks && senderAci && gateGroupId && envelope.sourceName?.trim()) {
-      hooks.noteName(senderAci, envelope.sourceName.trim());
-    }
+    // Call notes checks the starter against the group policy before joining
+    // and logs the specific decline. Any accompanying text still needs access.
     if (groupCallUpdate && !gateGroupId) {
       dropCallUpdate("no group id on the message");
     } else if (groupCallUpdate && !senderAci) {
@@ -1095,6 +1070,26 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       if (!dataMessage.message?.trim() && !dataMessage.attachments?.length) {
         return;
       }
+    }
+    const access = await resolveSignalAccessState({
+      accountId: deps.accountId,
+      dmPolicy: deps.dmPolicy,
+      groupPolicy: deps.groupPolicy,
+      allowFrom: deps.allowFrom,
+      groupAllowFrom: deps.groupAllowFrom,
+      sender,
+    });
+    if (gateGroupId && access.resolveAccessDecision(true).decision !== "allow") {
+      return;
+    }
+    if (gateGroupId) {
+      signalRosterActivity.emit(
+        dataMessage?.groupInfo?.type === "UPDATE" || dataMessage?.groupInfo?.type === "QUIT",
+      );
+    }
+
+    if (hooks && senderAci && gateGroupId && envelope.sourceName?.trim()) {
+      hooks.noteName(senderAci, envelope.sourceName.trim());
     }
     const reaction = deps.isSignalReactionMessage(envelope.reactionMessage)
       ? envelope.reactionMessage

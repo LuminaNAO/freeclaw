@@ -572,7 +572,9 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
   it("groupPolicy disabled: no group call is joined", async () => {
     const h = await startHarness({ scenario: "otherOnly", signal: { groupPolicy: "disabled" } });
     try {
-      await waitFor(() => h.logLines().some((l) => /declining call g[0-9a-f]+/.test(l)));
+      await waitFor(() =>
+        h.logLines().some((l) => /declining call g[0-9a-f]+: .*groupPolicy=disabled/.test(l)),
+      );
       await sleep(300);
       expect(h.methods()).not.toContain("getGroupCallAuth");
       expect(h.sends()).toEqual([]);

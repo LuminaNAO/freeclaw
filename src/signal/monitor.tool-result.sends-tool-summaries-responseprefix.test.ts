@@ -581,7 +581,12 @@ describe("monitorSignalProvider tool results", () => {
   });
 });
 
-// Synthetic graph profiles for this suite; the account store and channel policy still apply.
+// Use synthetic identity metadata alongside the synthetic graph. The stream
+// callback is fire-and-forget, so a real filesystem read could outlive flush().
+vi.mock("./trust/store.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./trust/store.js")>()),
+  conflictsWithSignalBinding: async () => false,
+}));
 vi.mock("../gateway/desktop-link/trust-graph.js", () => ({
   readSenderTrust: async ({ senderUuid }: { senderUuid: string }) =>
     ["00000000-0000-4000-8000-00000000000a", "123e4567-e89b-12d3-a456-426614174000"].includes(
