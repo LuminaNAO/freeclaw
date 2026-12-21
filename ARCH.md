@@ -2,8 +2,7 @@
 
 ### 6.7 Signal interactive calls
 
-The earlier silent-only milestones describe ordinary notes, still the default. Explicit
-`callNotes.interactive.enabled` arms a separate listener; joining never speaks. Direct calls use the
+The earlier silent-only milestones describe fallback notes. Call notes listen for spoken activation automatically; joining never speaks. Direct calls use the
 remote track only. **Groups use a mixed-track fallback, not per-speaker PCM.** `mixedTrack` waits out
 edge debounce and requires one continuous speaking edge from one mapped member for the entire
 segment. Discard on overlap (including another device's debounce tail), unknown or unmapped device,

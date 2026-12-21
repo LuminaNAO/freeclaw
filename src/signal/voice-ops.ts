@@ -39,6 +39,7 @@ export function voiceOps(params: {
   settings: NonNullable<SignalCallNotesConfig["interactive"]>;
   conversation: CallConversation;
   root: string;
+  synthesis?: { python: string; companion: string };
   portal?: ReturnType<typeof speechPortal>;
   transcribe: (filePath: string) => Promise<CallNotesTranscription>;
   visible?: (key: string, chat: string, storePath: string) => readonly string[];
@@ -60,7 +61,7 @@ export function voiceOps(params: {
   const agentDir = resolveAgentDir(cfg, agentId);
   const name = settings.name || resolveAgentIdentity(cfg, agentId)?.name || agentId;
   const kokoro = resolveTtsConfig(cfg).kokoro;
-  if (!params.portal && (!kokoro.enabled || !kokoro.scriptPath)) {
+  if (!params.portal && !params.synthesis && (!kokoro.enabled || !kokoro.scriptPath)) {
     throw new Error("missing Kokoro");
   }
   async function temporary<T>(fn: (dir: string) => Promise<T>) {
@@ -72,7 +73,8 @@ export function voiceOps(params: {
     }
   }
   const companion =
-    settings.worker && path.join(path.dirname(settings.worker), "call-voice-tts.py");
+    params.synthesis?.companion ??
+    (settings.worker && path.join(path.dirname(settings.worker), "call-voice-tts.py"));
   let warm: ReturnType<typeof warmSpeech> | undefined;
   type Session = {
     dir: string;
@@ -464,7 +466,7 @@ export function voiceOps(params: {
       if (companion && existsSync(companion)) {
         signal.throwIfAborted();
         warm ??= warmSpeech(
-          kokoro.python,
+          params.synthesis?.python ?? kokoro.python,
           companion,
           [kokoro.lang, kokoro.voice, String(kokoro.speed)],
           kokoro.timeoutMs,

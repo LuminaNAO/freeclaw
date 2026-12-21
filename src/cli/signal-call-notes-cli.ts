@@ -12,10 +12,17 @@ import {
   SIGNAL_CALL_KIT_PIN,
   type CallNotesDefaultPlan,
 } from "../signal/call-kit.js";
+import { setupCallVoice } from "../signal/call-voice-defaults.js";
+import { migrateCallVoice } from "../signal/call-voice-migration.js";
 import { theme } from "../terminal/theme.js";
 import { shortenHomePath } from "../utils.js";
 
-export type CallNotesSetupResult = CallNotesDefaultPlan & { written: boolean; configPath: string };
+export type CallNotesSetupResult = CallNotesDefaultPlan & {
+  written: boolean;
+  configPath: string;
+  warning?: string;
+  migrated: boolean;
+};
 
 /**
  * signal-call-notes §6.8.4: point channels.signal at the installed call kit and turn call notes on,
@@ -32,11 +39,14 @@ export async function runCallNotesSetup(
   }
   const cfg = snapshot.resolved;
   const plan = planCallNotesDefault(cfg, await findInstalledCallKit({ env: opts.env }));
-  if (plan.sets.length === 0 || opts.dryRun) {
-    return { ...plan, written: false, configPath: snapshot.path };
+  const planned = applyCallNotesDefault(cfg, plan);
+  const next = migrateCallVoice(planned);
+  const warning = opts.dryRun ? undefined : await setupCallVoice(next, opts.env);
+  const written = !opts.dryRun && next !== cfg;
+  if (written) {
+    await writeConfigFile(next);
   }
-  await writeConfigFile(applyCallNotesDefault(cfg, plan));
-  return { ...plan, written: true, configPath: snapshot.path };
+  return { ...plan, migrated: next !== planned, warning, written, configPath: snapshot.path };
 }
 
 /** `openclaw signal call-notes …`; returns the group so the status check can join it. */
@@ -70,6 +80,9 @@ export function registerSignalCallNotesCli(signal: Command): Command {
         return;
       }
       const setup = await runCallNotesSetup();
+      if (setup.warning) {
+        defaultRuntime.error(setup.warning);
+      }
       defaultRuntime.log(
         setup.written
           ? theme.success("call notes on; the gateway picks it up on its next channel restart")
@@ -79,9 +92,7 @@ export function registerSignalCallNotesCli(signal: Command): Command {
 
   callNotes
     .command("setup")
-    .description(
-      "Turn call notes on and point cliPath, tunnelBin and groupTunnelBin at the installed call kit",
-    )
+    .description("Set up call notes and speech dependencies, preserving active call transports")
     .option("--dry-run", "Show what would be written; write nothing", false)
     .option("--json", "Print JSON", false)
     .action(async (opts: { dryRun?: boolean; json?: boolean }) => {
@@ -89,6 +100,14 @@ export function registerSignalCallNotesCli(signal: Command): Command {
       if (opts.json) {
         defaultRuntime.log(JSON.stringify(res, null, 2));
         return;
+      }
+      if (res.warning) {
+        defaultRuntime.error(res.warning);
+      }
+      if (res.migrated) {
+        defaultRuntime.log(
+          `${res.written ? "Removed" : "Would remove"} obsolete call voice boolean`,
+        );
       }
       if (res.skipped) {
         defaultRuntime.log(theme.muted(`call notes: not set up: ${res.skipped}`));
@@ -101,10 +120,10 @@ export function registerSignalCallNotesCli(signal: Command): Command {
       if (res.written) {
         defaultRuntime.log(
           theme.success(
-            `call notes on (${shortenHomePath(res.configPath)}); the gateway picks it up on its next channel restart`,
+            `call notes config updated (${shortenHomePath(res.configPath)}); the gateway picks it up on its next channel restart`,
           ),
         );
-      } else if (!res.skipped && res.sets.length === 0) {
+      } else if (!res.skipped && !res.migrated && !res.warning && res.sets.length === 0) {
         defaultRuntime.log(theme.success("call notes: already set up"));
       }
     });

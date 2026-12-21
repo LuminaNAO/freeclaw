@@ -277,7 +277,7 @@ Call transcript (2026-12-01 10:15 UTC, 3:42):
 <what was said>
 ```
 
-The same text goes to that chat's agent session as a normal inbound turn (`[Signal voice call, 3:42] <text>`), so the
+With interactive voice available, the transcript is delivered as a document, not replayed as instructions. Only for passive fallback notes, the same text goes to that chat's agent session as a normal inbound turn (`[Signal voice call, 3:42] <text>`), so the
 agent replies as usual. A call with no speech posts `Call transcript: no speech detected (<m:ss>)`. If answering,
 recording or transcribing fails, the chat gets one line, `Call notes failed: <reason>`, and the gateway logs it.
 
@@ -286,15 +286,14 @@ recording or transcribing fails, the chat gets one line, `Call notes failed: <re
   is no separate call allow list. Everyone else is rejected, with the reason in the log; a caller who would need
   pairing is rejected and gets no pairing reply. One call at a time across 1:1 and group calls: a second call is
   rejected as busy.
-- **By default:** the agent sends no audio and never starts a call.
+- **By default:** the agent listens for spoken activation, joins silently and never starts a call.
 - **Ending:** the call ends when the caller hangs up or after `callNotes.maxMinutes` (default 60), when the agent hangs
   up and still posts the transcript. The recorder is always stopped; a call still listed 5 s after hang-up is logged
   as stuck.
 - **Audio:** `<stateDir>/call-notes/<callId>/call.wav` (dir 0700, file 0600), recorded with `parec` from the call
   tunnel's output device monitor (48 kHz mono). It is deleted after a successful transcript (`keepAudio: true` keeps
   it) and kept when transcription fails, for debugging.
-- **Speech to text:** the agent's own `tools.media.audio` config (the same one voice notes use). Nothing leaves the box
-  unless that config points at a cloud provider. For this recording the audio size and time limits are raised to fit
+- **Speech to text:** the selected call speech portal, otherwise configured media models or installed local Whisper. For this recording the audio size and time limits are raised to fit
   the call; per-model limits you set still apply.
 - **Needs:** the socket transport, signal-cli 0.14.9 or newer (call events), `parec` (PulseAudio/PipeWire tools), and
   `signal-call-tunnel` built on RingRTC 2.72.0 or newer at `callNotes.tunnelBin` (absolute path). A gateway-owned
@@ -329,9 +328,9 @@ call) the agent.
 ### Group calls
 
 With `callNotes.groupTunnelBin` set, group calls are on: the agent joins a Signal group call in any group it is a
-member of, as a silent note-taker by default, when the member who started the call may message the agent in that group
+member of, initially silent, when the member who started the call may message the agent in that group
 (`groupPolicy`/`groupAllowFrom` and the numeric graph, the same check as for a group message). There is no list of
-groups. After the call the gateway sends the raw transcript to the group session in one internal turn.
+groups. Voice calls post a chronological document. Only for passive fallback notes, the gateway sends the raw transcript to the group session in one internal turn.
 The agent corrects misheard names and words, removes noise and repeats, and joins broken sentences without
 inventing content. Only the agent posts the cleaned file. The chat gets one line
 (`Call notes (12:04, Alice Archer, Bob B): transcript attached.`) and the transcript as a file:
@@ -352,8 +351,7 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
   list (profile name, then contact name). A speaker with no known name is `Unknown`. When the call reported no
   speaking at all, the file is one block, its header lists who was in the call, and a warning line says that
   speaker attribution was unavailable and why. The agent's session turn carries the same warning.
-- **By default:** `signal-group-call-tunnel` runs with `--receive-only`. It sends no audio, video or media keys.
-  Only departure signaling goes out (RingRTC leave and a group call update). The other members' media keys, which arrive as opaque call messages, are
+- **By default:** `signal-group-call-tunnel` uses `--interactive` with automatic receive-only fallback if unavailable. The other members' media keys, which arrive as opaque call messages, are
   passed to it only from members of the group whose call is running.
 - **Ending:**
   - the agent records three seconds after the last remote participant leaves; `maxMinutes` and shutdown still end the call immediately;
@@ -395,31 +393,27 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
 
 ### Interactive call voice
 
-Optional on Linux. Start with working silent notes, `accountUuid`, configured `tools.media.audio`,
-local `messages.tts.kokoro` (`enabled`, `python`, `scriptPath`), `parec`, `pacat` and ffmpeg.
-Group speech requires the operator-verified kit with `--interactive` and `voiceReady` (fc5 protocol);
-do not change the bundle hash by hand. Install the local worker from this checkout as the agent user:
+Direct and group calls listen automatically when call notes are on. Joining is silent.
+Obtain consent for transcription **before** rollout, including speech before activation.
+Use a verified fc5 kit, the linked account UUID, PulseAudio tools (`parec`, `pacat`), ffmpeg,
+`uv` and, for local synthesis, espeak-ng. Run `openclaw signal call-notes setup` as the
+same user with the same HOME and XDG directories as the gateway. Per-user install and
+Signal onboarding also run this step. A shared kit still needs per-user setup.
 
-```sh
-uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -r scripts/requirements-call-voice.txt
-# Offline checks also require espeak
-.venv/bin/python scripts/test-call-voice.py
-CALL_VOICE_PYTHON="$PWD/.venv/bin/python" pnpm exec vitest run src/signal/voice-direct.test.ts
-```
+Setup installs Pipecat in `voice-v1` under the per-user kit root and uses the packaged worker.
+An existing `callNotes.speechPortal` supplies both recognition and synthesis without local fallback.
+Otherwise setup provisions local Whisper base and Kokoro where media models and enabled local
+Kokoro are not already configured. Allow package and model downloads during setup. These
+call defaults do not change chat settings. Missing dependencies are diagnosed without call
+content; recording continues. Correct the dependency and rerun setup before the next restart.
 
-Add this under `channels.signal.callNotes`, replacing the paths:
+**TestClaw upgrade:** save the config privately. Compare `openclaw signal call-notes setup --dry-run --json`
+with the existing transport, then run setup and `openclaw config validate`. Compare effective
+channel and named-account settings: both values of the old `interactive.enabled` are ignored
+and removed on validated write. Keep existing worker, Python, name, portal, tunnel and policy
+settings. No `interactive` block is required. Verify both a fresh configuration and an upgrade
+from false with the call checks below. Roll back between calls using the saved version and config.
 
-```json5
-interactive: {
-  enabled: true,
-  python: "/absolute/checkout/.venv/bin/python",
-  worker: "/absolute/checkout/scripts/call-voice.py",
-  name: "TestClaw", // optional; defaults to routed identity name or agent ID
-}
-```
-
-Migration: remove `classifierModel` (accepted but ignored). Remove any draft `interactive.model` setting.
 Before enabling TestClaw, the operator must provision `cloudburst-deepseek-flash/deepseek-flash`.
 Verify that exact provider/model on direct and group voice turns only. No alias or chat-model
 fallback is used. Confirm the normal chat model and routing before and after a call; do not
@@ -427,8 +421,7 @@ change agent defaults, routing or swarm roles. Provider failure must not stop re
 Pipecat reads only the remote monitor. STT runs even before activation. Configured providers
 may receive audio or text. Once active **all authorised speech**, not just named questions,
 goes to the agent. Keep turns under 20 seconds. Unknown or overlapping group speakers cannot
-activate or use tools. Off stops the agent, not recording. An active-to-off transition speaks one interruptible “Goodbye”. Disable `interactive.enabled` to
-restore ordinary notes and their usual session handoff.
+activate or use tools. Off stops the agent, not recording. An active-to-off transition speaks one interruptible “Goodbye”.
 
 Chat context is a private restart-safe index of inbound turns and successful reply text observed
 by the armed account monitor in the current session (64 entries / 32k characters per chat, mode 0600
@@ -497,7 +490,7 @@ openclaw signal call-notes setup              # point the config at the kit (aft
   set `callNotes.enabled: true` and point `cliPath`, `callNotes.tunnelBin` and `callNotes.groupTunnelBin` at the kit
   tree (the per-user tree first, then the shared one). An explicit `callNotes.enabled: false` is never touched. A stock
   signal-cli keeps working for messages, with calls off.
-- **Update:** a new freeclaw pin installs a new tree beside the old one; `setup` switches the paths. After the
+- **Update:** a new freeclaw pin installs a new tree beside the old one; existing enabled transports are preserved. Verify and switch the binary paths explicitly when upgrading the kit. After the
   gateway runs on the new tree, `openclaw signal call-notes prune` removes the older trees the config no longer uses.
 
 ```json5
@@ -515,7 +508,7 @@ openclaw signal call-notes setup              # point the config at the kit (aft
 }
 ```
 
-`<kit dir>` is the absolute install path, for example `/opt/freeclaw/signal-call-kit/0.14.10-fc4`.
+`<kit dir>` is the absolute install path, for example `/opt/freeclaw/signal-call-kit/0.14.10-fc5`.
 
 - `cliPath` takes effect when the gateway starts its own signal-cli daemon. An external daemon (`autoStart: false`)
   must be started from the kit's `bin/signal-cli` yourself.

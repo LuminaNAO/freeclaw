@@ -263,6 +263,20 @@ describe("planCallNotesDefault (§6.8.4)", () => {
     expect(planCallNotesDefault(next, kit).sets).toEqual([]);
   });
 
+  it("provisions voice without rewriting existing direct-only transport", () => {
+    const cfg = signalCfg({
+      cliPath: "/custom/cli",
+      callNotes: {
+        enabled: true,
+        tunnelBin: "/custom/tunnel",
+        speechPortal: "speech",
+        interactive: { name: "Sam" },
+      },
+    });
+    expect(planCallNotesDefault(cfg, kit)).toEqual({ sets: [] });
+    expect(planCallNotesDefault(cfg, { ok: false, reason: "custom" })).toEqual({ sets: [] });
+  });
+
   it("never touches an explicit enabled: false", () => {
     const cfg = signalCfg({ callNotes: { enabled: false }, cliPath: "/usr/bin/signal-cli" });
     const plan = planCallNotesDefault(cfg, kit);

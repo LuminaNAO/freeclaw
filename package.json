@@ -30,6 +30,9 @@
     "dist/",
     "docs/",
     "extensions/",
+    "scripts/call-voice.py",
+    "scripts/call-voice-tts.py",
+    "scripts/requirements-call-voice.txt",
     "skills/"
   ],
   "type": "module",

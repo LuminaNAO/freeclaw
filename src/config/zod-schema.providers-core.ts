@@ -985,6 +985,20 @@ const SignalGroupEntrySchema = z
   })
   .strict();
 
+function stripLegacyVoiceSwitch(value: unknown) {
+  if (
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    "enabled" in value &&
+    typeof value.enabled === "boolean"
+  ) {
+    const { enabled: _obsolete, ...rest } = value;
+    return rest;
+  }
+  return value;
+}
+
 // signal-call-notes §3: off by default; when enabled, an absolute tunnelBin is required, so an
 // incomplete config is refused at load. Who may call is the channel's own message policy
 // (dmPolicy/allowFrom, groupPolicy/groupAllowFrom, numeric graph); there is no call allow list
@@ -1008,14 +1022,17 @@ export const SignalCallNotesSchema = z
       .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/)
       .optional(),
     interactive: z
-      .object({
-        enabled: z.boolean().optional(),
-        python: z.string().optional(),
-        worker: z.string().optional(),
-        classifierModel: z.string().trim().min(1).optional(),
-        name: z.string().trim().min(1).optional(),
-      })
-      .strict()
+      .preprocess(
+        stripLegacyVoiceSwitch,
+        z
+          .object({
+            python: z.string().optional(),
+            worker: z.string().optional(),
+            classifierModel: z.string().trim().min(1).optional(),
+            name: z.string().trim().min(1).optional(),
+          })
+          .strict(),
+      )
       .optional(),
     language: z
       .string()

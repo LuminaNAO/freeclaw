@@ -207,6 +207,7 @@ afterEach(() => {
   for (const r of roots.splice(0)) {
     fs.rmSync(r, { recursive: true, force: true });
   }
+  vi.unstubAllEnvs();
   replyMock.mockReset();
 });
 
@@ -246,6 +247,7 @@ async function startHarness(params: {
     fs.writeFileSync(p, body, { mode: 0o755 });
     return p;
   };
+  vi.stubEnv("XDG_DATA_HOME", root);
   const cli = write("signal-cli", FAKE_SIGNAL_CLI);
   const recorderBin = write("fake-parec", FAKE_RECORDER);
   const stt = write("fake-stt", FAKE_STT);
@@ -269,11 +271,17 @@ async function startHarness(params: {
     FAKE_STT_TEXT: "please move the budget meeting to thursday",
   });
   const audioRoot = path.join(root, "state", "call-notes");
+  if (params.signal?.accountUuid) {
+    const { callVoiceDefaults } = await import("./call-voice-defaults.js");
+    const { settings } = callVoiceDefaults({}, {});
+    fs.mkdirSync(path.dirname(settings.python), { recursive: true });
+    fs.symlinkSync(process.execPath, settings.python);
+  }
   const callNotes =
     params.callNotes === null ? undefined : { enabled: true, tunnelBin, ...params.callNotes };
   config = {
     session: { store: path.join(root, "sessions.json") },
-    messages: params.callNotes?.interactive
+    messages: params.signal?.accountUuid
       ? { tts: { kokoro: { enabled: true, scriptPath: "/unused" } } }
       : {},
     tools: {
@@ -356,14 +364,6 @@ describe("signal call notes over a fake signal-cli socket daemon", () => {
   it("actually dispatches the interrupted, failed and silent turns once and delivers the outstanding answer", async () => {
     const h = await startHarness({
       scenario: "allowed",
-      callNotes: {
-        interactive: {
-          enabled: true,
-          name: "TestClaw",
-          worker: process.execPath,
-          python: process.execPath,
-        },
-      },
       signal: { accountUuid: STRANGER },
     });
     try {

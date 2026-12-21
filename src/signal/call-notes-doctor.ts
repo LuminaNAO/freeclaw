@@ -10,6 +10,7 @@ import {
   findInstalledCallKit,
   SIGNAL_CALL_KIT_PIN,
 } from "./call-kit.js";
+import { callVoiceDefaults } from "./call-voice-defaults.js";
 import { signalRpcRequest } from "./client.js";
 
 /**
@@ -309,9 +310,11 @@ export async function checkCallNotes(
   }
 
   // 7. transcriber
+  const installed = callVoiceDefaults(cfg, notes ?? {}).transcription;
   const transcriber = notes?.speechPortal
     ? cfg.models?.providers?.[notes.speechPortal]?.apiKey && "Signal speech portal"
-    : (isTranscriberConfigured(cfg) && "tools.media.audio") ||
+    : (isTranscriberConfigured(installed) &&
+        (installed === cfg ? "tools.media.audio" : "installed Whisper")) ||
       ["whisper-cli", "whisper", "sherpa-onnx-offline"].find((b) => which(b));
   push(
     transcriber
@@ -324,7 +327,7 @@ export async function checkCallNotes(
             : "no transcriber (whisper, whisper-cli, sherpa-onnx or tools.media.audio models)",
           fix: notes?.speechPortal
             ? "check callNotes.speechPortal and models.providers credentials"
-            : "install whisper or configure tools.media.audio models",
+            : "run openclaw signal call-notes setup or configure tools.media.audio models",
         },
   );
 

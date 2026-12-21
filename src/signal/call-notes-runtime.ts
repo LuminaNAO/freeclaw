@@ -31,6 +31,7 @@ import {
   type SignalCallNotes,
   type SignalCallNotesDeps,
 } from "./call-notes.js";
+import { callVoiceDefaults } from "./call-voice-defaults.js";
 import { signalRpcRequest } from "./client.js";
 import { resolveSignalInboundRoute } from "./inbound-route.js";
 import type { SignalCallNotesHooks } from "./monitor/event-handler.types.js";
@@ -242,6 +243,7 @@ export function startSignalCallNotes(params: {
     }
   };
 
+  const { settings, transcription, synthesis } = callVoiceDefaults(cfg, config);
   const portal = config.speechPortal ? speechPortal(cfg, config.speechPortal, log) : undefined;
   const transcribe: SignalCallNotesDeps["transcribe"] = async ({ filePath, peer }) => {
     if (portal) {
@@ -257,7 +259,7 @@ export function startSignalCallNotes(params: {
     const fileBytes = (await fs.promises.stat(filePath)).size;
     return await transcribeAudioFile({
       filePath,
-      cfg: withCallRecordingLimits(cfg, fileBytes, config.language),
+      cfg: withCallRecordingLimits(transcription, fileBytes, config.language),
       agentDir: resolveAgentDir(cfg, agentId),
       mime: "audio/wav",
       localPathRoots: [audioRoot],
@@ -292,7 +294,7 @@ export function startSignalCallNotes(params: {
     const fileBytes = (await fs.promises.stat(filePath)).size;
     return await transcribeAudioFile({
       filePath,
-      cfg: withCallRecordingLimits(cfg, fileBytes, config.language),
+      cfg: withCallRecordingLimits(transcription, fileBytes, config.language),
       agentDir: resolveAgentDir(cfg, agentId),
       mime: "audio/wav",
       localPathRoots: [audioRoot],
@@ -351,110 +353,104 @@ export function startSignalCallNotes(params: {
     return peer;
   };
 
-  const settings = config.interactive;
   const self = params.accountUuid?.toLowerCase();
-  const armed = settings?.enabled === true;
   const configured = Boolean(
-    armed &&
     self &&
     /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(self) &&
-    settings?.python &&
-    settings.worker &&
     path.isAbsolute(settings.python) &&
     path.isAbsolute(settings.worker) &&
     fs.existsSync(settings.python) &&
     fs.existsSync(settings.worker) &&
-    (portal || cfg.messages?.tts?.kokoro?.enabled),
+    (portal || synthesis || cfg.messages?.tts?.kokoro?.enabled),
   );
-  if (armed && !configured) {
-    error(
-      "call voice unavailable: check accountUuid, Pipecat python/worker and Kokoro; continuing silent notes",
+  if (!configured) {
+    log(
+      "call voice unavailable: check accountUuid, speech provider and installed worker (openclaw signal call-notes setup); continuing silent notes",
     );
   }
   const core: CallNotesCore = createCallNotesCore({
-    recoveryDetector:
-      configured && settings
-        ? () => recoveryDetector(settings.python!, settings.worker!)
-        : undefined,
-    startVoice:
-      !configured || !settings
-        ? undefined
-        : ({ callId, conversation, outputDevice, inputDevice, notes, hangup }) => {
-            let stopped = false;
-            let close: (() => Promise<void>) | undefined;
-            const stop = () => {
-              stopped = true;
-              return close?.();
-            };
-            const fail = (reason: string) => {
-              if (!stopped) {
-                error(`call voice unavailable: ${reason}; continuing notes`);
+    recoveryDetector: configured
+      ? () => recoveryDetector(settings.python, settings.worker)
+      : undefined,
+    startVoice: !configured
+      ? undefined
+      : ({ callId, conversation, outputDevice, inputDevice, notes, hangup }) => {
+          let stopped = false;
+          let close: (() => Promise<void>) | undefined;
+          const stop = () => {
+            stopped = true;
+            return close?.();
+          };
+          const fail = (reason: string) => {
+            if (!stopped) {
+              error(`call voice unavailable: ${reason}; continuing notes`);
+            }
+            void stop();
+          };
+          void import("./voice-ops.js")
+            .then(({ voiceOps }) => {
+              if (stopped) {
+                return;
               }
-              void stop();
-            };
-            void import("./voice-ops.js")
-              .then(({ voiceOps }) => {
-                if (stopped) {
-                  return;
-                }
-                const port =
+              const port =
+                conversation.kind === "group"
+                  ? groupSource?.voicePort(callId)
+                  : directVoice(inputDevice ?? "", conversation.peer.id, () =>
+                      fail("private input"),
+                    );
+              if (!port) {
+                fail("missing group voice port");
+                return;
+              }
+              const ops = voiceOps({
+                portal,
+                synthesis,
+                cfg,
+                accountId: params.accountId,
+                settings,
+                conversation,
+                root: audioRoot,
+                visible: params.visible,
+                log: (line) => log(`${new Date().toISOString()} ${line}`),
+                fail,
+                allowed: async (id) =>
+                  Boolean(
+                    id &&
+                    id !== self &&
+                    (
+                      await params.checkCallConversation(
+                        conversation.kind === "group"
+                          ? { ...conversation, startedBy: { id } }
+                          : conversation,
+                      )
+                    ).allowed,
+                  ),
+                transcribe: (filePath) =>
                   conversation.kind === "group"
-                    ? groupSource?.voicePort(callId)
-                    : directVoice(inputDevice ?? "", conversation.peer.id, () =>
-                        fail("private input"),
-                      );
-                if (!port) {
-                  fail("missing group voice port");
-                  return;
-                }
-                const ops = voiceOps({
-                  portal,
-                  cfg,
-                  accountId: params.accountId,
-                  settings,
-                  conversation,
-                  root: audioRoot,
-                  visible: params.visible,
-                  log: (line) => log(`${new Date().toISOString()} ${line}`),
-                  fail,
-                  allowed: async (id) =>
-                    Boolean(
-                      id &&
-                      id !== self &&
-                      (
-                        await params.checkCallConversation(
-                          conversation.kind === "group"
-                            ? { ...conversation, startedBy: { id } }
-                            : conversation,
-                        )
-                      ).allowed,
+                    ? group.transcribe({ filePath, groupId: conversation.groupId })
+                    : direct.transcribe({ filePath, peer: requirePeer(conversation) }),
+              });
+              close = startVoiceWorker({
+                python: settings.python,
+                worker: settings.worker,
+                outputDevice,
+                port,
+                ops: {
+                  ...ops,
+                  hangup,
+                  request: notes.request,
+                  outcome: notes.outcome,
+                  human: notes.human,
+                  played: (at, pcm, text) =>
+                    notes.played(at, pcm, text, (audio) =>
+                      ops.transcribe(audio, new AbortController().signal, 48000),
                     ),
-                  transcribe: (filePath) =>
-                    conversation.kind === "group"
-                      ? group.transcribe({ filePath, groupId: conversation.groupId })
-                      : direct.transcribe({ filePath, peer: requirePeer(conversation) }),
-                });
-                close = startVoiceWorker({
-                  python: settings.python!,
-                  worker: settings.worker!,
-                  outputDevice,
-                  port,
-                  ops: {
-                    ...ops,
-                    hangup,
-                    request: notes.request,
-                    outcome: notes.outcome,
-                    human: notes.human,
-                    played: (at, pcm, text) =>
-                      notes.played(at, pcm, text, (audio) =>
-                        ops.transcribe(audio, new AbortController().signal, 48000),
-                      ),
-                  },
-                });
-              })
-              .catch(() => fail("check voice configuration and private devices"));
-            return stop;
-          },
+                },
+              });
+            })
+            .catch(() => fail("check voice configuration and private devices"));
+          return stop;
+        },
     checkConversation: params.checkCallConversation,
     maxCallMs: overrides?.maxCallMs ?? maxMinutes * 60_000,
     keepAudio: config.keepAudio === true,

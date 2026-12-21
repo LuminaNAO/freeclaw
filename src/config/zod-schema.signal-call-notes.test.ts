@@ -134,3 +134,32 @@ it("allows a provider ID but no inline speech URL, credential object or empty re
     expect(parse(value)).toBe(false);
   }
 });
+
+it.each([true, false])(
+  "migrates only the obsolete listener boolean (%s) in channel and account",
+  (enabled) => {
+    const interactive = {
+      python: "/custom/python",
+      worker: "/custom/worker",
+      name: "Sam",
+      classifierModel: "legacy",
+    };
+    const notes = {
+      enabled: true,
+      tunnelBin: TUNNEL,
+      groupTunnelBin: "/kit/group",
+      speechPortal: "speech",
+      keepAudio: true,
+      language: "de",
+      maxMinutes: 25,
+      interactive,
+    };
+    const callNotes = { ...notes, interactive: { ...interactive, enabled } };
+    const signal = SignalConfigSchema.parse({ callNotes, accounts: { work: { callNotes } } });
+    expect(signal.callNotes).toEqual(notes);
+    expect(signal.accounts?.work?.callNotes).toEqual(notes);
+    expect(
+      SignalConfigSchema.safeParse({ callNotes: { interactive: { enabled: "false" } } }).success,
+    ).toBe(false);
+  },
+);

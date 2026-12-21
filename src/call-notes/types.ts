@@ -34,7 +34,7 @@ export type CallSourceEvent =
       type: "connected";
       callId: string;
       outputDevice?: string;
-      /** §6.7: the source's input device, when it has one. Only the opt-in interactive adapter may use it. */
+      /** §6.7: the source's input device, when it has one. Only the interactive adapter may use it. */
       inputDevice?: string;
     }
   | { type: "participants"; callId: string; list: CallParticipant[] }
@@ -53,7 +53,7 @@ export type CallDeclineReason = "not-allowed" | "busy" | "stopping";
 /**
  * §6.7: what a source can do with audio. Call notes only ever receive; a source that reports
  * `send: true` is refused by the core in call notes mode (nothing may speak by accident).
- * `inputDevice` is reserved for explicitly enabled interactive playback.
+ * `inputDevice` is reserved for activated interactive playback.
  */
 export type CallSourceCapabilities = {
   receive: true;

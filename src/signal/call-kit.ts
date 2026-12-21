@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -10,6 +9,9 @@ import type { OpenClawConfig } from "../config/config.js";
 import type { SignalCallNotesConfig } from "../config/types.signal.js";
 import { extractArchive } from "../infra/archive.js";
 import { listSignalAccountIds, resolveSignalAccount } from "./accounts.js";
+import { callKitUserRoot } from "./call-kit-root.js";
+import { setupCallVoice } from "./call-voice-defaults.js";
+import { migrateCallVoice } from "./call-voice-migration.js";
 
 /**
  * The Signal call kit (signal-call-notes §6.8): one pinned bundle with the signal-cli fork and the
@@ -55,15 +57,7 @@ export function callKitBundleName(version: string, arch: CallKitArch): string {
   return `signal-call-kit-${version}-linux-${arch}.tar.gz`;
 }
 
-/** `${XDG_DATA_HOME:-~/.local/share}/freeclaw/signal-call-kit` */
-export function callKitUserRoot(env: NodeJS.ProcessEnv = process.env): string {
-  const xdg = env.XDG_DATA_HOME?.trim();
-  const dataHome =
-    xdg && path.isAbsolute(xdg)
-      ? xdg
-      : path.join(env.HOME?.trim() || os.homedir(), ".local", "share");
-  return path.join(dataHome, "freeclaw", "signal-call-kit");
-}
+export { callKitUserRoot };
 
 export type CallKitPaths = { cliPath: string; tunnelBin: string; groupTunnelBin: string };
 
@@ -442,6 +436,9 @@ export function planCallNotesDefault(
     return { sets: [], skipped: "the Signal channel is not set up" };
   }
   const current: SignalCallNotesConfig = signal.callNotes ?? {};
+  if (Object.values(signal.accounts ?? {}).some((account) => account?.callNotes?.enabled)) {
+    return { sets: [] };
+  }
   if (current.enabled === false) {
     return { sets: [], skipped: "channels.signal.callNotes.enabled is false (left as is)" };
   }
@@ -450,6 +447,11 @@ export function planCallNotesDefault(
       sets: [],
       skipped: 'call notes need the socket transport (channels.signal.transport "socket")',
     };
+  }
+  // Re-running setup for voice must not replace a working deployment's
+  // transport (including an intentionally direct-only configuration).
+  if (current.enabled && current.tunnelBin) {
+    return { sets: [] };
   }
   if (!kit.ok) {
     return { sets: [], skipped: `${kit.reason}; run: ${CALL_KIT_INSTALL_COMMAND}` };
@@ -498,10 +500,11 @@ export async function onboardCallNotesDefault(
   kit?: InstalledCallKit,
 ): Promise<{ cfg: OpenClawConfig; message: string }> {
   const plan = planCallNotesDefault(cfg, kit ?? (await findInstalledCallKit()));
-  const next = applyCallNotesDefault(cfg, plan);
+  const next = migrateCallVoice(applyCallNotesDefault(cfg, plan));
+  const warning = await setupCallVoice(next);
   const message =
     next.channels?.signal?.callNotes?.enabled === true
-      ? "Call notes on: the agent answers 1:1 calls and joins group calls, and posts the transcript. Turn off: openclaw config set channels.signal.callNotes.enabled false --strict-json"
+      ? "Call notes on: the agent answers 1:1 calls and joins group calls, listens for spoken activation and posts the transcript. Turn off: openclaw config set channels.signal.callNotes.enabled false --strict-json"
       : `Call notes off: ${plan.skipped ?? "not set up"}.`;
-  return { cfg: next, message };
+  return { cfg: next, message: warning ? `${message} ${warning}` : message };
 }

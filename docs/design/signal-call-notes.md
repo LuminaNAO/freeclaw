@@ -345,7 +345,7 @@ For both direct and group calls, when a speech portal is configured, use one aut
 
 #### TestClaw migration and operator check
 
-No automatic migration. Back up TestClaw's config. Keep its existing socket account, account UUID, call kit, private devices, call policy and local Pipecat/Silero `interactive.python` and `interactive.worker` paths. Keep `callNotes.enabled` and `callNotes.interactive.enabled` true for spoken calls. With interactive off, the portal still transcribes final notes. Obtain consent for sending call audio (including before activation) and synthesis text to the trusted service.
+Back up TestClaw's config. Keep its existing socket account, account UUID, call kit, private devices, call policy and local Pipecat/Silero `interactive.python` and `interactive.worker` paths. Keep `callNotes.enabled` true. The obsolete listener boolean is discarded at load, even if false. Run `openclaw signal call-notes setup` as the gateway user. Spoken off leaves portal transcription running. Obtain consent for sending call audio (including before activation) and synthesis text to the trusted service.
 
 1. Reuse a trusted `models.providers` entry with both endpoints or merge this example, substituting the approved HTTPS URL. Supply the secret through the gateway's existing secret provider, never in the URL, logs or command line. Do not add speech models to chat routing.
 
