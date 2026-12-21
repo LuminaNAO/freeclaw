@@ -78,10 +78,17 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
     expect(second.bashElevated).toBeUndefined();
     expect(JSON.parse(second.prompt)).toEqual({ speaker: "member", text: "current" });
     await second.singlePassToolGuard!();
+    const action = vi.fn();
     const ask = async (text: string) => {
       const say = vi.fn();
       await ops.answer(
-        { activation: activation.signal, signal: activation.signal, speaker: "member", text },
+        {
+          activation: activation.signal,
+          signal: activation.signal,
+          speaker: "member",
+          text,
+          action,
+        },
         say,
       );
       return say.mock.calls;
@@ -103,6 +110,8 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
       return { meta: {}, payloads: [{ text: "Private body" }], didSendViaMessagingTool: true };
     });
     expect(await ask("Could you let the family know we're running late?")).toEqual([["Sent."]]);
+    expect(action.mock.calls).toEqual([["tool-uncertain"], ["send-confirmed"]]);
+    action.mockClear();
     const next = new AbortController();
     await ops.prepare!(next.signal);
     await ops.catchUp!(next.signal, ["new call"]);
@@ -118,9 +127,11 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
         signal: next.signal,
         speaker: "member",
         text: "please DM me the written report",
+        action,
       },
       spoken,
     );
+    expect(action.mock.calls).toEqual([["tool-uncertain"]]);
     const fresh = run.mock.calls.at(-1)![0];
     expect(fresh.sessionId).not.toBe(first.sessionId);
     expect(JSON.parse(fresh.prompt)).toEqual({

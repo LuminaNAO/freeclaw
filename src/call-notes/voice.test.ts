@@ -401,7 +401,13 @@ it("first activation acknowledges, seeds context once, says listening once, then
   await vi.waitFor(() => expect(t.answer).toHaveBeenCalledTimes(2));
   expect(t.answer.mock.calls.map(([q]) => q.text)).toEqual(["first question", "second question"]);
   for (const [q] of t.answer.mock.calls) {
-    expect(Object.keys(q).toSorted()).toEqual(["activation", "signal", "speaker", "text"]);
+    expect(Object.keys(q).toSorted()).toEqual([
+      "action",
+      "activation",
+      "signal",
+      "speaker",
+      "text",
+    ]);
   }
   expect(t.prepare).toHaveBeenCalledTimes(1);
   expect(t.catchUp).toHaveBeenCalledTimes(1);
@@ -616,4 +622,17 @@ it("hangup during interactive mode closes the session without a model turn", asy
   expect(t.hangup).toHaveBeenCalledOnce();
   expect(t.prepare.mock.calls[0][0].aborted).toBe(true);
   expect(t.answer).not.toHaveBeenCalled();
+});
+
+it("keeps group corrections without a repeated name but never promotes quotes", async () => {
+  const t = fixture();
+  await t.say("Sam, post the minutes");
+  await t.say("actually don't");
+  await t.say("Sam, she said post the draft");
+  await t.say("Sam, ‘publish it’");
+  expect(t.request.mock.calls.map((c) => c[2])).toEqual([
+    "Sam, post the minutes",
+    "actually don't",
+  ]);
+  t.session.close();
 });

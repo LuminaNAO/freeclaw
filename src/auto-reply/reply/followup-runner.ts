@@ -208,6 +208,7 @@ export function createFollowupRunner(params: {
             const authProfile = resolveRunAuthProfile(queued.run, provider);
             const result = await runEmbeddedPiAgent({
               sessionId: queued.run.sessionId,
+              ...(queued.run.disableTools ? { disableTools: true } : {}),
               sessionKey: queued.run.sessionKey,
               agentId: queued.run.agentId,
               trigger: queued.internalEvents?.length ? "internal" : "user",

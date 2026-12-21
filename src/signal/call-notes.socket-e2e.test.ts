@@ -8,6 +8,57 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // that plays a call event sequence and records every RPC it receives. The recorder is a fake
 // command with parec's argv; the transcriber is a fake CLI audio model. No account, no network.
 
+// Substitute only the audio boundary and model responses. The live turn state
+// machine, ledger, hangup, monitor dispatch and socket delivery are real.
+vi.mock("../call-notes/voice-worker.js", async () => {
+  const { createVoiceSession } = await import("../call-notes/voice.js");
+  return {
+    recoveryDetector: () => ({ detect: async () => false, close: () => {} }),
+    startVoiceWorker: ({ ops }: { ops: import("../call-notes/voice.js").VoiceOps }) => {
+      const session = createVoiceSession(
+        { speaker: () => PEER, frame: () => {}, stop: () => {}, settleMs: 0 },
+        {
+          ...ops,
+          prepare: async () => true,
+          catchUp: async () => {},
+          transcribe: async (pcm) => pcm.toString(),
+          synthesize: async () => Buffer.alloc(1920),
+          answer: async ({ text, action, signal }, say) => {
+            if (text.includes("invoice")) {
+              action?.("tool-uncertain");
+              await new Promise<void>((resolve) =>
+                signal.addEventListener("abort", () => resolve(), { once: true }),
+              );
+              return;
+            }
+            if (text.includes("minutes")) {
+              throw new Error("fixture failure");
+            }
+            say("NO_REPLY");
+          },
+        },
+      );
+      const turns = (async () => {
+        for (const text of [
+          "interactive mode on",
+          "send invoice",
+          "cancel that",
+          "write minutes",
+          "which color was chosen?",
+        ]) {
+          session.interrupt();
+          session.turn(Buffer.from(text), Date.now(), Date.now() + 5);
+          await new Promise((resolve) => setTimeout(resolve, 95));
+        }
+      })();
+      return async () => {
+        await turns;
+        session.close();
+        await session.drain();
+      };
+    },
+  };
+});
 const replyMock = vi.hoisted(() => vi.fn());
 const writeConfigFileMock = vi.hoisted(() => vi.fn());
 let config: Record<string, unknown> = {};
@@ -23,8 +74,8 @@ vi.mock("../pairing/pairing-store.js", () => ({
   readChannelAllowFromStore: vi.fn().mockResolvedValue([]),
   upsertChannelPairingRequest: vi.fn().mockResolvedValue({ code: "X", created: true }),
 }));
-vi.mock("../config/sessions.js", () => ({
-  resolveStorePath: vi.fn(() => "/tmp/openclaw-sessions.json"),
+vi.mock("../config/sessions.js", async (original) => ({
+  ...(await original<typeof import("../config/sessions.js")>()),
   updateLastRoute: vi.fn(),
   readSessionUpdatedAt: vi.fn(() => undefined),
   recordSessionMetaFromInbound: vi.fn().mockResolvedValue(undefined),
@@ -221,7 +272,10 @@ async function startHarness(params: {
   const callNotes =
     params.callNotes === null ? undefined : { enabled: true, tunnelBin, ...params.callNotes };
   config = {
-    messages: {},
+    session: { store: path.join(root, "sessions.json") },
+    messages: params.callNotes?.interactive
+      ? { tts: { kokoro: { enabled: true, scriptPath: "/unused" } } }
+      : {},
     tools: {
       media: { audio: { models: [{ type: "cli", command: stt, args: ["{{MediaPath}}"] }] } },
     },
@@ -299,6 +353,45 @@ async function startHarness(params: {
 const callWav = (h: Harness) => path.join(h.audioRoot, CALL_ID, "call.wav");
 
 describe("signal call notes over a fake signal-cli socket daemon", () => {
+  it("actually dispatches the interrupted, failed and silent turns once and delivers the outstanding answer", async () => {
+    const h = await startHarness({
+      scenario: "allowed",
+      callNotes: {
+        interactive: {
+          enabled: true,
+          name: "TestClaw",
+          worker: process.execPath,
+          python: process.execPath,
+        },
+      },
+      signal: { accountUuid: STRANGER },
+    });
+    try {
+      replyMock.mockImplementationOnce(async ({ BodyForAgent: body }: { BodyForAgent: string }) => {
+        if (
+          body.includes('"reply":"interrupted","action":"tool-uncertain"') &&
+          body.includes('"text":"cancel that"') &&
+          body.includes('"text":"write minutes","reply":"failed"') &&
+          body.includes('"text":"which color was chosen?","reply":"silent"')
+        ) {
+          return { text: "Violet. Invoice status unknown; no retry." };
+        }
+        return { text: "unexpected review" };
+      });
+      await waitFor(() => h.sends().length >= 2);
+      expect(replyMock).toHaveBeenCalledTimes(1);
+      expect(replyMock.mock.calls[0][1]).toMatchObject({
+        queueBehindRunningTurn: true,
+        disableTools: true,
+      });
+      expect(h.sends()[1]).toMatchObject({
+        recipient: [PEER],
+        message: "Violet. Invoice status unknown; no retry.",
+      });
+    } finally {
+      await h.stop();
+    }
+  }, 30000);
   it("a caller the dmPolicy allows: subscribe, accept, record, transcribe, post, session turn, WAV deleted", async () => {
     const h = await startHarness({ scenario: "allowed" });
     try {
@@ -344,6 +437,15 @@ describe("signal call notes over a fake signal-cli socket daemon", () => {
       expect(ctx.ChatType).toBe("direct");
       expect(ctx.From).toBe(`signal:${PEER}`);
       expect(ctx.CommandAuthorized).toBe(false);
+      const { visibleSignalTurns } = await import("./voice-context.js");
+      const index = visibleSignalTurns(String(ctx.AccountId), ACCOUNT);
+      const history = () =>
+        index.read(String(ctx.SessionKey), `uuid:${PEER}`, path.join(h.root, "sessions.json"));
+      await vi.waitFor(() => expect(history()).toHaveLength(1));
+      expect(history()[0]).toContain("please move the budget meeting to thursday");
+      expect(history()[0]).not.toMatch(
+        /raw transcript of what was said|Signal voice call|Directory:|unrelated diagnostic/,
+      );
       expect(reply?.message).toBe("noted, moving it");
       // Audio deleted after success.
       await waitFor(() => !fs.existsSync(path.join(h.audioRoot, CALL_ID)));

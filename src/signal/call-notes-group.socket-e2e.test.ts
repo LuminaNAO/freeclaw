@@ -28,8 +28,8 @@ vi.mock("../pairing/pairing-store.js", () => ({
   readChannelAllowFromStore: vi.fn().mockResolvedValue([]),
   upsertChannelPairingRequest: vi.fn().mockResolvedValue({ code: "X", created: true }),
 }));
-vi.mock("../config/sessions.js", () => ({
-  resolveStorePath: vi.fn(() => "/tmp/openclaw-sessions.json"),
+vi.mock("../config/sessions.js", async (original) => ({
+  ...(await original<typeof import("../config/sessions.js")>()),
   updateLastRoute: vi.fn(),
   readSessionUpdatedAt: vi.fn(() => undefined),
   recordSessionMetaFromInbound: vi.fn().mockResolvedValue(undefined),
@@ -325,6 +325,7 @@ async function startHarness(params: {
           ...params.callNotes,
         };
   config = {
+    session: { store: path.join(root, "sessions.json") },
     messages: {},
     tools: {
       media: { audio: { models: [{ type: "cli", command: stt, args: ["{{MediaPath}}"] }] } },
@@ -446,7 +447,7 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
         roots.push(folder);
         cleaned = path.join(folder, "cleaned.txt");
         fs.writeFileSync(cleaned, "[0:00] A: Move the launch to Friday.");
-        return { text: "Cleaned call notes", mediaUrl: cleaned };
+        return { mediaUrl: cleaned };
       });
       await waitFor(() => h.sends().length >= 1);
       expect(replyMock).toHaveBeenCalledTimes(1);
@@ -479,7 +480,7 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
       ]);
       const [reply] = h.sends();
       expect(reply?.recipient).toBeUndefined();
-      expect(reply?.message).toBe("Cleaned call notes");
+      expect(reply?.message).toBe("");
       expect(h.attachments().map((a) => a.body)).toEqual(["[0:00] A: Move the launch to Friday."]);
       expect(h.attachments()[0]?.path).not.toBe(cleaned);
       expect(path.basename(h.attachments()[0].path)).toBe("cleaned.txt");
@@ -488,11 +489,20 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
       expect(ctx.ChatType).toBe("group");
       expect(ctx.From).toBe(`group:${GROUP}`);
       expect(String(ctx.SessionKey)).toContain(GROUP.toLowerCase());
-      expect(ctx.BodyForAgent).toContain("act on requests addressed to you");
+      expect(ctx.BodyForAgent).toContain("Do not act on requests");
       expect(ctx.BodyForAgent).toContain("echo\necho\necho\nlet us move the launch to friday");
       expect(ctx.BodyForAgent).toMatch(/\[0:0\d\] Bob B: echo\necho\necho\nfriday works for me/);
       expect(ctx.BodyForAgent).not.toContain("unrelated diagnostic");
       expect(ctx.CommandAuthorized).toBe(false);
+      const { visibleSignalTurns } = await import("./voice-context.js");
+      const index = visibleSignalTurns(String(ctx.AccountId), ACCOUNT, SELF);
+      const history = () =>
+        index.read(String(ctx.SessionKey), `group:${GROUP}`, path.join(h.root, "sessions.json"));
+      await vi.waitFor(() => expect(history()).toHaveLength(1));
+      expect(history()[0]).toContain("Move the launch to Friday");
+      expect(history()[0]).not.toMatch(
+        /raw transcript of what was said|Signal voice call|Directory:|unrelated diagnostic/,
+      );
       expect(reply?.groupId).toBe(GROUP);
       // Audio deleted after success.
       await waitFor(() => !fs.existsSync(h.audioRoot) || fs.readdirSync(h.audioRoot).length === 0);

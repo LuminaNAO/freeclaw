@@ -314,7 +314,11 @@ it.each(["direct", "group"] as const)(
 );
 
 type Reply = Array<Record<string, unknown>> | { status: number } | "hang";
-async function summaryRig(replies: Reply[], visible: readonly string[], direct = false) {
+async function summaryRig(
+  replies: Reply[],
+  visible: readonly string[] | ReturnType<typeof visibleSignalTurns>["read"],
+  direct = false,
+) {
   const ws = await createEmbeddedPiRunnerTestWorkspace("voice-summary-");
   const bodies: string[] = [];
   const server = http.createServer((req, res) => {
@@ -358,7 +362,7 @@ async function summaryRig(replies: Reply[], visible: readonly string[], direct =
     log,
     fail: vi.fn(),
     allowed: async () => true,
-    visible: () => visible,
+    visible: typeof visible === "function" ? visible : () => visible,
     transcribe: async () => ({ text: "" }),
     cfg: {
       session: { store: `${ws.tempRoot}/sessions.json` },
@@ -394,6 +398,7 @@ async function summaryRig(replies: Reply[], visible: readonly string[], direct =
     log,
     bodies,
     leftovers,
+    store: `${ws.tempRoot}/sessions.json`,
     close: async () => {
       server.close();
       await cleanupEmbeddedPiRunnerTestWorkspace(ws);
@@ -582,3 +587,53 @@ describe("embedded summary runner", () => {
     }
   }, 30000);
 });
+
+it.each([true, false])(
+  "second activation recalls a delivered document with no typed turns (direct=%s)",
+  async (direct) => {
+    const rig = await summaryRig(
+      [[{ role: "assistant", content: "Notes" }], [{ role: "assistant", content: "Saffron." }]],
+      visibleSignalTurns("test").read,
+      direct,
+    );
+    const first = new AbortController(),
+      second = new AbortController();
+    try {
+      expect(await rig.ops.prepare!(first.signal)).toBe(false);
+      first.abort();
+      const target = direct ? "uuid:alice" : "group:Z3JvdXA=";
+      const route = resolveSignalInboundRoute({
+        cfg: {},
+        accountId: "test",
+        isGroup: !direct,
+        groupId: direct ? undefined : "Z3JvdXA=",
+        senderPeerId: target,
+      });
+      const receipt = await visibleSignalTurns("test").bindNotes(
+        rig.store,
+        route.sessionKey,
+        target,
+      );
+      receipt(33, "Caller: the marker is saffron");
+      expect(await rig.ops.prepare!(second.signal)).toBe(true);
+      await rig.ops.catchUp!(second.signal, []);
+      const say = vi.fn();
+      await rig.ops.answer(
+        {
+          speaker: "alice",
+          signal: second.signal,
+          activation: second.signal,
+          text: "What marker was in the previous notes?",
+        },
+        say,
+      );
+      expect(rig.bodies[0]).toContain("marker is saffron");
+      expect(rig.bodies[1].match(/marker is saffron/g)).toHaveLength(1);
+      expect(say).toHaveBeenCalledWith("Saffron.");
+    } finally {
+      second.abort();
+      await rig.close();
+    }
+  },
+  30000,
+);

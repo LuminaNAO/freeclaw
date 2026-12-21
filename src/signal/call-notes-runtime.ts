@@ -12,6 +12,7 @@ import type { CallConversation, CallNotesTranscription } from "../call-notes/typ
 import { recoveryDetector, startVoiceWorker } from "../call-notes/voice-worker.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveStorePath } from "../config/sessions.js";
 import type { SignalCallNotesConfig } from "../config/types.signal.js";
 import { transcribeAudioFile } from "../media-understanding/transcribe-audio.js";
 import { speechPortal } from "../media/speech-portal.js";
@@ -35,6 +36,7 @@ import { resolveSignalInboundRoute } from "./inbound-route.js";
 import type { SignalCallNotesHooks } from "./monitor/event-handler.types.js";
 import { sendMessageSignal } from "./send.js";
 import type { SignalCallEventsSubscription } from "./socket-client.js";
+import { visibleSignalTurns } from "./voice-context.js";
 import { directVoice } from "./voice-direct.js";
 
 export const DEFAULT_CALL_NOTES_MAX_MINUTES = 60;
@@ -48,6 +50,7 @@ export type SignalCallNotesHandle = {
 };
 
 export type GroupCallTranscriptTarget = {
+  readOnly?: boolean;
   groupId: string;
   groupName?: string;
   starter: { uuid: string; name?: string };
@@ -154,7 +157,11 @@ export function startSignalCallNotes(params: {
    */
   visible?: (key: string, chat: string, storePath: string) => readonly string[];
   checkCallConversation: (conversation: CallConversation) => Promise<CallConversationAccess>;
-  injectCallTranscript: (p: { peer: CallNotesPeer; text: string }) => Promise<boolean>;
+  injectCallTranscript: (p: {
+    peer: CallNotesPeer;
+    text: string;
+    readOnly?: boolean;
+  }) => Promise<boolean>;
   injectGroupCallTranscript?: (p: GroupCallTranscriptTarget) => Promise<boolean>;
   /** Our own ACI (never listed as a call participant). */
   accountUuid?: string;
@@ -197,7 +204,23 @@ export function startSignalCallNotes(params: {
     peer: CallNotesPeer | string,
     file: { path: string; name: string; caption: string },
   ) => {
-    await sendMessageSignal(
+    const groupId = typeof peer === "string" ? peer : undefined;
+    const target = typeof peer === "string" ? `group:${peer}` : `uuid:${peer.uuid}`;
+    const route = resolveSignalInboundRoute({
+      cfg,
+      accountId: params.accountId,
+      isGroup: typeof peer === "string",
+      groupId,
+      senderPeerId: target,
+    });
+    const observe = await visibleSignalTurns(params.accountId, params.account, params.accountUuid)
+      .bindNotes(
+        resolveStorePath(cfg.session?.store, { agentId: route.agentId }),
+        route.sessionKey,
+        target,
+      )
+      .catch(() => undefined);
+    const result = await sendMessageSignal(
       typeof peer === "string" ? `group:${peer}` : `signal:${peer.uuid}`,
       file.caption,
       {
@@ -210,6 +233,13 @@ export function startSignalCallNotes(params: {
         mediaLocalRoots: [path.dirname(file.path)],
       },
     );
+    if (observe) {
+      try {
+        observe(result.timestamp, fs.readFileSync(file.path, "utf8"));
+      } catch {
+        log("signal call notes: index unavailable");
+      }
+    }
   };
 
   const portal = config.speechPortal ? speechPortal(cfg, config.speechPortal, log) : undefined;
@@ -279,8 +309,8 @@ export function startSignalCallNotes(params: {
     transcriptRoot,
     handToSession:
       overrides?.handToSession ??
-      (async (peer: CallNotesPeer, text: string) => {
-        if (!(await params.injectCallTranscript({ peer, text }))) {
+      (async (peer: CallNotesPeer, text: string, readOnly?: boolean) => {
+        if (!(await params.injectCallTranscript({ peer, text, readOnly }))) {
           error(
             "signal call notes: transcript not handed to the session (caller is not allowed to message the agent: dmPolicy/allowFrom or trust gate)",
           );
@@ -292,6 +322,7 @@ export function startSignalCallNotes(params: {
     handToSession: async (
       conversation: Extract<CallConversation, { kind: "group" }>,
       text: string,
+      readOnly?: boolean,
     ) => {
       const starter = conversation.startedBy;
       const delivered =
@@ -300,6 +331,7 @@ export function startSignalCallNotes(params: {
               groupId: conversation.groupId,
               ...(conversation.groupName ? { groupName: conversation.groupName } : {}),
               starter: { uuid: starter.id },
+              readOnly,
               text,
             })
           : false;
@@ -411,7 +443,7 @@ export function startSignalCallNotes(params: {
                     ...ops,
                     hangup,
                     request: notes.request,
-                    claim: notes.claim,
+                    outcome: notes.outcome,
                     human: notes.human,
                     played: (at, pcm, text) =>
                       notes.played(at, pcm, text, (audio) =>
@@ -442,10 +474,10 @@ export function startSignalCallNotes(params: {
         ? await postFileToChat(conversation.groupId, file)
         : await direct.postFileToChat(requirePeer(conversation), file),
     transcriptRoot,
-    handToSession: async (conversation, text) =>
+    handToSession: async (conversation, text, readOnly) =>
       conversation.kind === "group"
-        ? await group.handToSession(conversation, text)
-        : await direct.handToSession(requirePeer(conversation), text),
+        ? await group.handToSession(conversation, text, readOnly)
+        : await direct.handToSession(requirePeer(conversation), text, readOnly),
     log,
     error,
     ...(overrides?.now ? { now: overrides.now } : {}),

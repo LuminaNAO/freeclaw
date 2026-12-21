@@ -7,6 +7,7 @@ import {
   type SpeakingMark,
 } from "./format.js";
 import type { CallNotesTranscription } from "./types.js";
+import type { VoiceOutcome } from "./voice.js";
 import { readWavInfo, readWavRms, wavDurationMs, writeWavSegment } from "./wav.js";
 
 // Without a working VAD a span is only treated as plausible speech when at least
@@ -24,14 +25,32 @@ export function voiceNotes(
 ) {
   const covered: { start: number; end: number }[] = [];
   const turns: CallTranscriptTurn[] = [];
-  // Only verified live speech can create a request. Claim before dispatch:
-  // an interrupted or failed execution may already have committed effects.
-  const requests = new Map<number, { speaker: string; text: string }>();
+  // Only live attributed speech enters the ledger. Playback and tool receipts
+  // are independent: hearing “done” never proves that an action happened.
+  const requests = new Map<
+    number,
+    {
+      speaker: string;
+      text: string;
+      reply: VoiceOutcome | "pending";
+      action?: "tool-uncertain" | "send-confirmed";
+    }
+  >();
   function request(seq: number, speaker: string, text: string) {
-    requests.set(seq, { speaker, text });
+    if (!requests.has(seq)) {
+      requests.set(seq, { speaker, text, reply: "pending" });
+    }
   }
-  function claim(seq: number) {
-    requests.delete(seq);
+  function outcome(seq: number, result: VoiceOutcome) {
+    const item = requests.get(seq);
+    if (!item) {
+      return;
+    }
+    if (result === "tool-uncertain" || result === "send-confirmed") {
+      item.action = result;
+    } else {
+      item.reply = result;
+    }
   }
   function takeRequests() {
     const pending = [...requests.values()];
@@ -211,7 +230,7 @@ export function voiceNotes(
   }
   return {
     request,
-    claim,
+    outcome,
     takeRequests,
     human,
     played,

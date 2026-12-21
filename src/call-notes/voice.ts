@@ -12,7 +12,17 @@ export type VoicePort = {
   ) => { reason: string; speaker?: string; pcm?: Buffer };
   settleMs: number;
 };
+export type VoiceOutcome =
+  | "started"
+  | "silent"
+  | "played"
+  | "failed"
+  | "interrupted"
+  | "suppressed"
+  | "tool-uncertain"
+  | "send-confirmed";
 export type VoiceQuestion = {
+  action?: (outcome: "tool-uncertain" | "send-confirmed") => void;
   activation: AbortSignal;
   speaker: string;
   text: string;
@@ -27,7 +37,7 @@ export type VoiceOps = {
   catchUp?: (signal: AbortSignal, history: readonly string[]) => Promise<void> | void;
   request?: (seq: number, speaker: string, text: string) => void;
   hangup?: () => void;
-  claim?: (seq: number) => void;
+  outcome?: (seq: number, result: VoiceOutcome) => void;
   human?: (from: number, to: number, speaker: string, text: string) => void;
   played?: (at: number, pcm: Buffer, completeText?: string) => void;
   answer: (question: VoiceQuestion, clause: (text: string) => void) => Promise<void>;
@@ -96,6 +106,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   };
   let active: Activation | undefined;
   const transcript: string[] = [];
+  const addressed = new Set<string>();
   const recent: { text: string; until: number }[] = [];
   function interrupt() {
     if (closed) {
@@ -264,37 +275,48 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
               }
             }
           }
-          ops.claim?.(seq);
-          await ops.answer({ speaker, text, signal, activation: a.life.signal }, (value) => {
-            if (value.trim() === "NO_REPLY") {
-              return;
-            }
-            const part = value
-              .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
-              .replace(/(?:[-=]+>|<[-=]+|[←-⇿*#_`~>|])/gu, " ")
-              .replace(/^\s*[-+]\s+/gmu, "")
-              .replace(/\s+/gu, " ")
-              .trim();
-            if (
-              !accepting ||
-              signal.aborted ||
-              !part ||
-              part === "NO_REPLY" ||
-              length + part.length > 1600
-            ) {
-              return;
-            }
-            length += part.length;
-            buffer += (buffer && !/^[,.:;!?]/u.test(part) ? " " : "") + part;
-            flush(false);
-          });
+          ops.outcome?.(seq, "started");
+          await ops.answer(
+            {
+              speaker,
+              text,
+              signal,
+              activation: a.life.signal,
+              action: (result) => ops.outcome?.(seq, result),
+            },
+            (value) => {
+              if (value.trim() === "NO_REPLY") {
+                return;
+              }
+              const part = value
+                .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+                .replace(/(?:[-=]+>|<[-=]+|[←-⇿*#_`~>|])/gu, " ")
+                .replace(/^\s*[-+]\s+/gmu, "")
+                .replace(/\s+/gu, " ")
+                .trim();
+              if (
+                !accepting ||
+                signal.aborted ||
+                !part ||
+                part === "NO_REPLY" ||
+                length + part.length > 1600
+              ) {
+                return;
+              }
+              length += part.length;
+              buffer += (buffer && !/^[,.:;!?]/u.test(part) ? " " : "") + part;
+              flush(false);
+            },
+          );
           flush(true);
           accepting = false;
           await output;
           signal.throwIfAborted();
           port.drain?.();
+          ops.outcome?.(seq, length ? "played" : "silent");
           ops.log("voice why=playback-complete");
         } catch {
+          ops.outcome?.(seq, signal.aborted ? "interrupted" : "failed");
           if (!signal.aborted) {
             ops.log("voice why=response-failed");
             interrupt();
@@ -517,13 +539,45 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         ops.log("voice why=transcription-filtered");
         return;
       }
+      // Keep same-speaker corrections even when a group member drops the
+      // wake name. A mode change may share the correction’s ASR segment.
+      const candidate = (seq: number, speech: string) => {
+        const normalizedSpeech = words(speech).replace(/^hey /u, "");
+        const correction =
+          addressed.has(speaker) &&
+          /^(?:please )?(?:no|not|never mind|nevermind|actually|cancel|stop|instead|wait|scratch|forget|don t|do not|i meant|correction)\b/u.test(
+            normalizedSpeech,
+          );
+        if (
+          /["“”‘’`'«»「」]/u.test(speech.replace(/(?<=\p{L})['’](?=\p{L})/gu, "")) ||
+          /\b(?:said|quoted?|told me|asked me to say)\b/u.test(normalizedSpeech)
+        ) {
+          return;
+        }
+        const name = words(ops.name);
+        if (
+          ops.conversationKind !== "direct" &&
+          !correction &&
+          (!name || !normalizedSpeech.startsWith(`${name} `))
+        ) {
+          return;
+        }
+        addressed.add(speaker);
+        ops.request?.(seq, speaker, speech);
+      };
       if (mode === "off") {
         const goodbye = active && !replySignal.aborted;
         if (goodbye) {
           interrupt();
         }
         ops.human?.(from, to, speaker, text);
-        transcript.push(JSON.stringify({ from, to, speaker, text }));
+        const seq = transcript.push(JSON.stringify({ from, to, speaker, text })) - 1;
+        if (
+          addressed.has(speaker) &&
+          /\b(?:cancel|don t|do not|never mind|scratch|forget|actually)\b/u.test(normalized)
+        ) {
+          candidate(seq, text);
+        }
         ops.log("voice why=mode-off");
         off();
         if (goodbye) {
@@ -546,23 +600,8 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       }
       ops.human?.(from, to, speaker, text);
       const seq = transcript.push(JSON.stringify({ from, to, speaker, text })) - 1;
-      // Address evidence only. The originating agent decides whether there is
-      // actually an outstanding request, never a verb matcher.
-      const name = words(ops.name);
-      const candidate = (speech: string) => {
-        if (/["“”`]/u.test(speech)) {
-          return;
-        }
-        if (
-          ops.conversationKind !== "direct" &&
-          (!name || !words(speech).replace(/^hey /u, "").startsWith(`${name} `))
-        ) {
-          return;
-        }
-        ops.request?.(seq, speaker, speech);
-      };
       if (!mode && !active) {
-        candidate(text);
+        candidate(seq, text);
       }
       if (closed) {
         return;
@@ -590,7 +629,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
           active.fragment = undefined;
           active.quiet = true;
           for (const queued of active.queue) {
-            ops.claim?.(queued.seq);
+            ops.outcome?.(queued.seq, "suppressed");
           }
           active.queue.length = 0;
           interrupt();
@@ -603,7 +642,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
             active.quiet = false;
           } else {
             // Quiet stops live replies, not notes or later review of retractions.
-            candidate(text);
+            candidate(seq, text);
           }
           return;
         }
@@ -623,7 +662,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         const fragment = active.fragment;
         active.fragment = undefined;
         const speech = fragment?.speaker === speaker ? `${fragment.text} ${text}` : text;
-        candidate(speech);
+        candidate(seq, speech);
         active.queue.push({ speaker, text: speech, seq });
       }
     } catch {

@@ -51,6 +51,7 @@ export type FollowupRun = {
     agentId: string;
     agentDir: string;
     sessionId: string;
+    disableTools?: boolean;
     sessionKey?: string;
     messageProvider?: string;
     agentAccountId?: string;

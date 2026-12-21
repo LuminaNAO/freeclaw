@@ -493,6 +493,7 @@ export async function runPreparedReply(
       agentId,
       agentDir,
       sessionId: sessionIdFinal,
+      ...(opts?.disableTools ? { disableTools: true } : {}),
       sessionKey,
       messageProvider: resolveOriginMessageProvider({
         originatingChannel: ctx.OriginatingChannel ?? sessionCtx.OriginatingChannel,

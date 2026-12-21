@@ -283,7 +283,7 @@ export function voiceOps(params: {
         throw err;
       }
     },
-    answer: async ({ text, speaker, signal, activation }, clause) => {
+    answer: async ({ text, speaker, signal, activation, action }, clause) => {
       const session = sessions.get(activation);
       if (!session?.id || (conversation.kind === "direct" && speaker !== conversation.peer.id)) {
         throw new Error("invalid voice session");
@@ -308,6 +308,7 @@ export function voiceOps(params: {
         // Intent belongs to the agent. Only an actual tool attempt changes speech
         // handling: keep the outbound body private until delivery is verified.
         let sendAttempted = false;
+        let attempts = 0;
         const check = async (tool?: string, input?: unknown) => {
           // Recall comes exclusively from the delivery index. Do not let the
           // model substitute sessions_history or a manual transcript lookup.
@@ -340,6 +341,10 @@ export function voiceOps(params: {
           }
           signal.throwIfAborted();
           activation.throwIfAborted();
+          if (tool) {
+            attempts++;
+            action?.("tool-uncertain");
+          }
         };
         await check();
         const senderId = `uuid:${speaker}`;
@@ -420,7 +425,14 @@ export function voiceOps(params: {
             }
           },
         });
-        if (result.meta.error || result.meta.aborted) {
+        if (result.didSendViaMessagingTool && sendAttempted && attempts === 1) {
+          action?.("send-confirmed");
+        }
+        if (
+          result.meta.error ||
+          result.meta.aborted ||
+          result.payloads?.some((p) => p.isError && !p.isToolWarning)
+        ) {
           throw new Error("agent failed");
         }
         if (sendAttempted) {

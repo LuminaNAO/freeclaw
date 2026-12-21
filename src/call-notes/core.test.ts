@@ -656,7 +656,7 @@ describe("call notes core: group calls", () => {
     const raw = t.turnTexts()[0];
     expect(raw).toContain("as a participant");
     expect(raw).toContain("do not invent content");
-    expect(raw).toContain("as if the speakers had typed it in this group");
+    expect(raw).toContain("Do not act on requests");
     expect(raw).toContain("text file with a one-line caption");
     expect(raw).toContain(
       "Call transcript (2023-11-14 22:13 UTC, 0:09, Alice, Bob)\n\n" +
@@ -850,12 +850,13 @@ it("posts interactive group notes as one raw document without a chat agent turn"
 });
 
 it.each([direct(), group()])(
-  "hands only unclaimed attributed requests off once beside the attachment ($kind)",
+  "hands ordered attributed outcomes off once beside the attachment ($kind)",
   async (conversation) => {
     const t = setup({
       startVoice: ({ notes }) => {
         notes.request(1, PEER, "please send completed");
-        notes.claim(1);
+        notes.outcome(1, "started");
+        notes.outcome(1, "send-confirmed");
         notes.request(2, PEER, "please write the report");
         notes.request(3, STRANGER, "please send denied");
         return () => {};
@@ -870,6 +871,9 @@ it.each([direct(), group()])(
     await t.core.idle();
     expect(t.files).toHaveLength(1);
     expect(t.turnTexts()).toEqual([expect.stringContaining("please write the report")]);
+    expect(t.turnTexts()[0]).toContain("please send completed");
+    expect(t.turnTexts()[0]).toContain('"action":"send-confirmed"');
+    expect(t.turnTexts()[0]).not.toContain("please send denied");
   },
 );
 it.each([0, 40, 100])(
@@ -896,7 +900,11 @@ it.each([0, 40, 100])(
     await t.core.idle();
     expect(t.files).toHaveLength(1);
     if (count === 40) {
-      expect(t.turnTexts()).toEqual([expect.stringContaining(JSON.stringify(lines))]);
+      expect(t.turnTexts()).toEqual([
+        expect.stringContaining(
+          JSON.stringify(lines.map((text) => ({ text, reply: "pending", action: "none" }))),
+        ),
+      ]);
     } else {
       expect(t.turnTexts()).toEqual([]);
     }

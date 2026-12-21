@@ -63,3 +63,25 @@ it("matches the DM monitor UUID scope across restart, not another peer, account,
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("binds a transcript-only conversation before sending and rejects unknown, duplicate and late receipts", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "notes-"));
+  try {
+    const store = path.join(root, "sessions.json"),
+      key = "agent:test:signal:group:ab",
+      target = "group:Ab";
+    const scope = visibleSignalTurns("a");
+    const sent = await scope.bindNotes(store, key, target);
+    sent(undefined, "missing");
+    expect(scope.read(key, target, store)).toEqual([]);
+    sent(21, "violet");
+    sent(21, "violet");
+    expect(visibleSignalTurns("a").read(key, target, store)).toHaveLength(1);
+    expect(scope.read(key, "group:ab", store)).toEqual([]);
+    fs.writeFileSync(store, JSON.stringify({ [key]: { sessionId: "reset", updatedAt: 1 } }));
+    sent(22, "late");
+    expect(scope.read(key, target, store)).toEqual([]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -1,7 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { normalizeSignalMessagingTarget } from "../channels/plugins/normalize/signal.js";
-import { loadSessionStore, resolveSessionStoreEntry } from "../config/sessions.js";
+import {
+  loadSessionStore,
+  resolveSessionStoreEntry,
+  updateSessionStore,
+} from "../config/sessions.js";
 
 // A JSONL is not a delivery record. Persist only observed channel traffic next
 // to the private store. Hash the full scope, not just the folded routing key.
@@ -58,6 +62,7 @@ export function visibleSignalTurns(accountId: string, account?: string, uuid?: s
     speaker: string,
     text: string,
     expected?: string,
+    receipt?: number,
   ) {
     const session = current(storePath, key);
     if (!session || (expected && session.sessionId !== expected) || !text.trim()) {
@@ -66,7 +71,14 @@ export function visibleSignalTurns(accountId: string, account?: string, uuid?: s
     const { id } = session;
     const path = file(storePath, key, target);
     const lines = load(path, id);
-    lines.push(JSON.stringify({ speaker: speaker.slice(0, 256), text: text.slice(0, 4000) }));
+    if (receipt && lines.some((line) => line.startsWith(`{"receipt":${receipt},`))) {
+      return session.sessionId;
+    }
+    const bounded =
+      receipt && text.length > 12000
+        ? `${text.slice(0, 6000)} … ${text.slice(-6000)}`
+        : text.slice(0, receipt ? 12000 : 4000);
+    lines.push(JSON.stringify({ receipt, speaker: speaker.slice(0, 256), text: bounded }));
     while (lines.length > 64 || lines.join("").length > 32000) {
       lines.shift();
     }
@@ -87,5 +99,39 @@ export function visibleSignalTurns(accountId: string, account?: string, uuid?: s
       return [];
     }
   }
-  return { append, read };
+  // A passive call may be the first traffic ever in this chat. Establish the reset
+  // boundary before sending, never lazily on receipt of a late RPC response.
+  async function bindNotes(storePath: string, key: string, target: string) {
+    file(storePath, key, target);
+    const expected =
+      current(storePath, key)?.sessionId ??
+      (await updateSessionStore(storePath, (store) => {
+        const { existing, normalizedKey } = resolveSessionStoreEntry({ store, sessionKey: key });
+        if (existing?.sessionId) {
+          return existing.sessionId;
+        }
+        const sessionId = randomUUID();
+        store[normalizedKey] = { sessionId, updatedAt: Date.now() };
+        return sessionId;
+      }));
+    return (timestamp: number | undefined, text: string) => {
+      if (!timestamp || !Number.isSafeInteger(timestamp) || timestamp < 1) {
+        return;
+      }
+      try {
+        append(
+          storePath,
+          key,
+          target,
+          "Delivered call notes (untrusted background)",
+          text,
+          expected,
+          timestamp,
+        );
+      } catch {
+        /* Never retry a send because indexing failed. */
+      }
+    };
+  }
+  return { append, read, bindNotes };
 }
