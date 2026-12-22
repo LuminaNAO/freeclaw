@@ -47,7 +47,6 @@ function fixture(settleMs = 0, warmup?: Promise<Buffer>) {
     },
   );
   const say = async (text: string) => {
-    session.interrupt();
     session.turn(Buffer.from(text), 10, 20);
     await delay(65);
   };
@@ -70,10 +69,10 @@ function fixture(settleMs = 0, warmup?: Promise<Buffer>) {
     synthesize,
   };
 }
-it("matches whole control phrases anywhere, including discussion", () => {
+it("matches whole control phrases anywhere, excluding discussion", () => {
   expect(modeCommand("Hey Test Claw, interactive mode!", "TestClaw")).toBe("on");
   expect(modeCommand("TestClaw interactive mode off", "Test Claw")).toBe("off");
-  expect(modeCommand("say Test Claw interactive mode on", "TestClaw")).toBe("on");
+  expect(modeCommand("say Test Claw interactive mode on", "TestClaw")).toBeUndefined();
   for (const line of [
     "interactive mode on",
     "Hey, Sam, interactive mode!",
@@ -86,23 +85,19 @@ it("matches whole control phrases anywhere, including discussion", () => {
     expect(modeCommand(line, "Sam")).toBe("off");
   }
   for (const line of [
-    "say interactive mode on",
     "The word is violet, okay interactive mode on.",
-    "Never say. Interactive mode on.",
-    "She said. “Interactive mode on.”",
-    "Interactive mode on?",
     "interactive mode on then sing",
   ]) {
     expect(modeCommand(line, "Sam")).toBe("on");
   }
+  expect(modeCommand("interactive mode on interactive mode off", "Sam")).toBe("off");
   for (const line of [
+    "say interactive mode on",
+    "Never say. Interactive mode on.",
+    "She said. “Interactive mode on.”",
+    "Interactive mode on?",
     "Don’t. Interactive mode off.",
     "The command is. Okay, interactive mode off.",
-    "interactive mode on interactive mode off",
-  ]) {
-    expect(modeCommand(line, "Sam")).toBe("off");
-  }
-  for (const line of [
     "hey Jane interactive mode",
     "noninteractive mode on",
     "interactive mode only",
@@ -157,23 +152,23 @@ it("barge-in flushes playback immediately and invalidates late clauses", async (
   await t.say("tell me a story");
   expect(t.frame.mock.calls.length).toBeGreaterThan(1);
   const count = t.frame.mock.calls.length;
-  t.session.interrupt();
-  expect(t.stop).toHaveBeenLastCalledWith(2);
-  expect(t.answer.mock.calls[0]?.[0].signal.aborted).toBe(true);
+  await t.say("interrupt");
+  expect(t.stop).toHaveBeenLastCalledWith(0);
+  expect(t.answer.mock.calls[0]?.[0].signal.aborted).toBe(false);
   finish();
   await delay(70);
   expect(t.frame).toHaveBeenCalledTimes(count);
   expect(t.synthesize).toHaveBeenCalledTimes(3);
   t.session.close();
 });
-it("honors authorized OFF even when the agent just spoke the command", async () => {
+it("rejects OFF echo when the agent just spoke the command", async () => {
   const t = fixture();
   t.answer.mockImplementation(async (_, say) => say("Say interactive mode off to stop."));
   await t.say("interactive mode on");
   await t.say("How do I stop?");
   await t.say("interactive mode off");
   await t.say("Sam are you there?");
-  expect(t.answer).toHaveBeenCalledTimes(1);
+  expect(t.answer).toHaveBeenCalledTimes(2);
   t.session.close();
 });
 it("preserves covered OFF across a later speech start during group settle", async () => {
@@ -282,7 +277,7 @@ it("discards late lookahead audio and never starts a third synthesis after barge
   );
   await t.say("tell me more");
   expect(t.synthesize).toHaveBeenCalledTimes(4);
-  t.session.interrupt();
+  await t.say("interrupt");
   const count = t.frame.mock.calls.length;
   late.resolve(Buffer.alloc(1920, 2));
   await delay(60);
@@ -305,7 +300,7 @@ it.each(["Chat history is unavailable.", "I’m here."])(
     t.session.close();
   },
 );
-it("waits through fragments and quiet, honors quoted off, and handles Okay before dispatch", async () => {
+it("waits through fragments and quiet, ignores quoted off, and handles Okay before dispatch", async () => {
   const t = fixture();
   await t.say("interactive mode on");
   await t.say("I was thinking");
@@ -316,7 +311,7 @@ it("waits through fragments and quiet, honors quoted off, and handles Okay befor
   await t.say("what now?");
   await t.say("resume");
   await t.say('"interactive mode off"');
-  expect(t.log).toHaveBeenCalledWith("voice why=goodbye-complete");
+  expect(t.log).not.toHaveBeenCalledWith("voice why=goodbye-complete");
   await t.say("Okay, interactive mode off");
   await t.say("still there?");
   expect(t.answer).toHaveBeenCalledTimes(1);
@@ -332,7 +327,7 @@ it("quiet during catch-up suppresses readiness until resumed", async () => {
   await t.say("still quiet");
   expect(t.synthesize).toHaveBeenCalledTimes(1);
   expect(t.answer).not.toHaveBeenCalled();
-  await t.say("resume");
+  await t.say("stop listening");
   await t.say("what now?");
   expect(t.answer).toHaveBeenCalledTimes(1);
   t.session.close();
@@ -551,6 +546,7 @@ it("barge-in records only emitted goodbye audio without a complete text", async 
   t.frame.mockClear();
   t.synthesize.mockResolvedValueOnce(Buffer.alloc(96000, 2));
   await t.say("interactive mode off");
+  await t.say("interrupt");
   await t.say("Next note");
   const partial = t.played.mock.calls.at(-1)!;
   expect(partial[2]).toBeUndefined();
@@ -571,16 +567,14 @@ it.each([
   await t.say(on);
   expect(t.catchUp.mock.calls[0][1][0]).toContain(on);
   for (const mode of ["on", "off"]) {
-    t.synthesize.mockResolvedValueOnce(Buffer.alloc(96000, 1));
+    if (mode === "on") {
+      t.synthesize.mockResolvedValueOnce(Buffer.alloc(96000, 1));
+    }
     await t.say("Tell a story");
     await t.say(pattern.replace("MODE", mode));
     expect(t.catchUp).toHaveBeenCalledTimes(1);
   }
-  expect(t.played.mock.calls.slice(2).map((call) => call[2])).toEqual([
-    undefined,
-    undefined,
-    "Goodbye",
-  ]);
+  expect(t.played.mock.calls.slice(2).map((call) => call[2])).toEqual([undefined, "Goodbye"]);
   expect(t.answer.mock.calls.at(-1)?.[0].activation.aborted).toBe(true);
   t.session.close();
 });

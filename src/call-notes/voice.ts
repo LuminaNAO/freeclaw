@@ -53,36 +53,78 @@ function words(text: string) {
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
 }
-export function modeCommand(text: string, name: string) {
-  const speech = ` ${words(text)} `;
-  // Stop wins if a single segment contains both controls.
-  if (speech.includes(" interactive mode off ")) {
-    return "off";
-  }
-  if (speech.includes(" interactive mode on ")) {
-    return "on";
-  }
-  // Short named aliases still require a standalone address.
-  const agent = words(name);
-  if (/["“”‘’`'«»「」]/u.test(text)) {
+export function voiceControls(name: string) {
+  return [
+    {
+      id: "off",
+      phrases: ["interactive mode off", `hey ${name} stop interactive`],
+      effect: "say Goodbye and return to passive notes",
+    },
+    {
+      id: "on",
+      phrases: ["interactive mode on", `hey ${name} interactive mode`],
+      effect: "from passive notes build fresh context and enter interactive conversation",
+    },
+    {
+      id: "hangup",
+      phrases: ["hang up the call", "hangup the call"],
+      effect: "disconnect in any mode and finalize notes",
+    },
+    {
+      id: "quiet",
+      phrases: ["just listen", "stay quiet", "stop talking"],
+      effect: "silence interactive speech while continuing notes",
+    },
+    { id: "talk", phrases: ["stop listening"], effect: "leave quiet mode and answer new speech" },
+    { id: "cut", phrases: ["interrupt"], effect: "cut speech only, not work" },
+  ] as const;
+}
+export function voiceBrief(name: string) {
+  return (
+    voiceControls(name)
+      .map(({ phrases, effect }) => `Say ${phrases.join(" or ")}: ${effect}.`)
+      .join(" ") +
+    " Only explicit live commands count. Use only tools offered for this speaker subject to permissions and approvals; e.g. message to this chat on explicit request."
+  );
+}
+function control(text: string, name: string) {
+  const line = words(text);
+  if (
+    /['"“”‘’`«»「」?？]/u.test(text.replace(/(?<=\p{L})['’](?=\p{L})/gu, "")) ||
+    /\b(?:say|says|said|means?|meant|example|quoted?|command|would|could|how|what|why|when|if|never|not|don t|did|asked|told|yesterday|earlier|mentioned|wording|explain|help)\b/u.test(
+      line,
+    )
+  ) {
     return undefined;
   }
-  let line = words(text).replace(/^ok(?:ay)? /u, "");
-  if (agent) {
-    const prefix = line.startsWith("hey ") ? "hey " : "";
-    const parts = line.slice(prefix.length).split(" ");
-    const index = parts.findIndex((part) => part === "interactive" || part === "stop");
-    if (index > 0 && parts.slice(0, index).join("") === agent.replaceAll(" ", "")) {
-      line = prefix + agent + " " + parts.slice(index).join(" ");
+  const final = words(
+    text
+      .trim()
+      .split(/(?<=[.!?。！？])\s+/u)
+      .at(-1) ?? "",
+  )
+    .replace(/^(?:(?:ok|okay|all right|alright|um|uh|please|now|thanks|thank you) )*/u, "")
+    .replace(/ please$/u, "");
+  for (const { id, phrases } of voiceControls(name)) {
+    for (const phrase of phrases) {
+      if (phrase.startsWith("hey ")) {
+        if (name && final.replaceAll(" ", "") === words(phrase).replaceAll(" ", "")) {
+          return id;
+        }
+      } else if (id === "on" || id === "off" || id === "cut") {
+        if (` ${line} `.includes(` ${phrase} `)) {
+          return id;
+        }
+      } else if (final === phrase) {
+        return id;
+      }
     }
   }
-  if (agent && line === `hey ${agent} interactive mode`) {
-    return "on";
-  }
-  if (agent && line === `hey ${agent} stop interactive`) {
-    return "off";
-  }
   return undefined;
+}
+export function modeCommand(text: string, name: string) {
+  const id = control(text, name);
+  return id === "on" || id === "off" ? id : undefined;
 }
 
 /** Ordered commands survive barge-in; only replies are generation-scoped. Never hold up the independent note recorder. */
@@ -282,7 +324,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
             {
               speaker,
               text,
-              signal,
+              signal: a.life.signal,
               activation: a.life.signal,
               action: (result) => ops.outcome?.(seq, result),
             },
@@ -450,14 +492,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       }
     }
   }
-  async function handle(
-    pcm: Buffer,
-    from: number,
-    to: number,
-    id: number,
-    replySignal: AbortSignal,
-    settleUntil: number,
-  ) {
+  async function handle(pcm: Buffer, from: number, to: number, settleUntil: number) {
     const signal = notes.signal;
     let stage = "attribution";
     try {
@@ -492,18 +527,8 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       signal.throwIfAborted();
 
       const normalized = words(text);
-      if (
-        ops.hangup &&
-        /^(?:(?:ok|okay|all right|alright|um|uh|please|now|thanks|thank you) )*hang ?up the call(?: please)?$/u.test(
-          words(
-            text
-              .trim()
-              .split(/(?<=[.!?。！？])\s+/u)
-              .at(-1) ?? "",
-          ),
-        ) &&
-        !/["“”‘’`'«»「」?？]/u.test(text.replace(/(?<=\p{L})['’](?=\p{L})/gu, ""))
-      ) {
+      const command = control(text, ops.name);
+      if (ops.hangup && command === "hangup") {
         if (
           closed ||
           recent.some(
@@ -521,19 +546,12 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         return;
       }
       const mode = modeCommand(text, ops.name);
-      // A short reply like “yes” inside a longer command is not a control echo.
-      // Keep the existing explicit stop override when the agent explains how to stop.
-      const explicitStop =
-        mode === "off" &&
-        (normalized === "interactive mode off" || !normalized.includes("interactive mode off"));
-      const echo =
-        !explicitStop &&
-        recent.some(
-          (r) =>
-            r.until > Date.now() &&
-            (!mode || r.text.includes(`interactive mode ${mode}`)) &&
-            (` ${r.text} `.includes(` ${normalized} `) || normalized.includes(r.text)),
-        );
+      const echo = recent.some(
+        (r) =>
+          r.until > Date.now() &&
+          (!mode || r.text.includes(`interactive mode ${mode}`)) &&
+          (` ${r.text} `.includes(` ${normalized} `) || normalized.includes(r.text)),
+      );
       if (!normalized || text.length > 2000 || echo) {
         if (normalized && text.length <= 2000) {
           ops.human?.(from, to, speaker, "");
@@ -568,7 +586,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         ops.request?.(seq, speaker, speech);
       };
       if (mode === "off") {
-        const goodbye = active && !replySignal.aborted;
+        const goodbye = active && !closed;
         if (goodbye) {
           interrupt();
         }
@@ -602,7 +620,12 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       }
       ops.human?.(from, to, speaker, text);
       const seq = transcript.push(JSON.stringify({ from, to, speaker, text })) - 1;
-      if (!mode && !active) {
+      if (command === "cut" && !closed) {
+        interrupt();
+        ops.log("voice why=interrupt");
+        return;
+      }
+      if (!command && !active) {
         candidate(seq, text);
       }
       if (closed) {
@@ -621,13 +644,12 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
           ready: false,
           quiet: false,
         };
-        void activate(active, speaker, replySignal, id);
+        if (generation > 0) {
+          interrupt();
+        }
+        void activate(active, speaker, controller.signal, generation);
       } else if (active) {
-        if (
-          /^(?:please )?(?:(?:stay|be|keep) (?:quiet|silent)|stop talking|just listen|don t interrupt)\b/u.test(
-            normalized,
-          )
-        ) {
+        if (command === "quiet") {
           active.fragment = undefined;
           active.quiet = true;
           for (const queued of active.queue) {
@@ -637,15 +659,12 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
           interrupt();
           return;
         }
+        if (command === "talk") {
+          active.quiet = false;
+          return;
+        }
         if (active.quiet) {
-          if (
-            /^(?:please )?(?:resume|you can (?:talk|speak|respond) now|go ahead)$/u.test(normalized)
-          ) {
-            active.quiet = false;
-          } else {
-            // Quiet stops live replies, not notes or later review of retractions.
-            candidate(seq, text);
-          }
+          candidate(seq, text);
           return;
         }
         if (active.queue.length >= 16) {
@@ -687,17 +706,15 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       if (closed) {
         return;
       }
-      if (pending >= 3) {
+      if (pending >= 32) {
         close();
         ops.fail("command queue overflow");
         return;
       }
       pending++;
-      const id = generation,
-        signal = controller.signal,
-        settleUntil = Date.now() + port.settleMs;
+      const settleUntil = Date.now() + port.settleMs;
       commands = commands
-        .then(() => handle(pcm, from, to, id, signal, settleUntil))
+        .then(() => handle(pcm, from, to, settleUntil))
         .finally(() => {
           pending--;
           if (active) {

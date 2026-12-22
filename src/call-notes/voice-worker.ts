@@ -105,7 +105,7 @@ export function startVoiceWorker(params: {
           throw new Error("not ready");
         }
         if (msg.type === "start") {
-          session.interrupt();
+          // Segmentation only. A verified transcript controls playback.
           continue;
         }
         if (msg.type === "discard") {
