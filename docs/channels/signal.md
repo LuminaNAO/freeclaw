@@ -427,14 +427,9 @@ in inactive agent stores. Check file counts before and after two starts; verify 
 remain intact and that new traffic creates no sidecars. Do not copy sidecars for rollback.
 Roll back the binary and config between calls; the previous version starts with empty history.
 
-For an upgrade check, use synthetic direct and group sessions. Before sending anything new,
-activate and ask for an old marker. Require correct spoken recall without repeating it. On
-upgrade the gateway checks private legacy monitor observations once, before deletion. Only
-exact matching text ranges in the current session receive references, scoped to the original
-account and case-sensitive target. No sidecar text is imported. Missing evidence (including
-already purged files), old replies without delivery receipts and previous reset epochs cannot
-be reconstructed safely. Record missing recall as a failure: `history-skipped
-fault=unverified-messages` means the log has model messages but no authenticated wire evidence.
+For an upgrade check, start with synthetic direct and group sessions and zero sidecars.
+Before sending anything new, ask for an old marker. If no authenticated observations survive,
+require an unavailable-history announcement and `history-skipped fault=unverified-messages`.
 A role, pasted Signal envelope or last route cannot establish the audience or delivery. Do not
 backfill from those fields. `scope-mismatch` means receipts exist outside the requested scope;
 `missing-session` and `missing-log` distinguish routing from transcript availability.

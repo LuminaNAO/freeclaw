@@ -516,7 +516,16 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       replyOptions: {
         ...replyOptions,
         onAgentRunStart: (runId) => {
-          recordUser();
+          // Pin the reset boundary now. The runner may not yet have persisted
+          // the user row; bind its exact text range at delivery or dispatch end.
+          if (visible && !entry.callTranscript && !recorded) {
+            try {
+              recordedSession = visible.sessionId(storePath, route.sessionKey);
+            } catch {
+              recorded = true;
+              deps.runtime.log?.("voice why=history-skipped fault=session-lookup");
+            }
+          }
           desktopRunId = runId;
         },
         ...(entry.callTranscript

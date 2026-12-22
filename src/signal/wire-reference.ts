@@ -32,9 +32,3 @@ export function wireReference(
   }
   return undefined;
 }
-
-// The old filename committed the account, routed key and case-sensitive target.
-// Complete the binding at read time, when the exact target is known.
-export function upgradeScope(store: string, key: string, id: string, digest: string) {
-  return wireHash(JSON.stringify(["upgrade", store, key, id, digest]));
-}

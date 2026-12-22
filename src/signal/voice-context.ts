@@ -8,7 +8,7 @@ import {
   updateSessionStore,
 } from "../config/sessions.js";
 import { resolveSessionFilePath } from "../config/sessions/paths.js";
-import { upgradeScope, wireHash, wireReference } from "./wire-reference.js";
+import { wireHash, wireReference } from "./wire-reference.js";
 
 // Only the Signal monitor and confirmed note delivery produce wire receipts.
 // Never infer delivery or sender identity from a model role or prompt envelope.
@@ -153,14 +153,6 @@ export function visibleSignalTurns(
       }
       const digest = scope(storePath, key, target, session.sessionId);
       const rows = log(session);
-      const priorScope = upgradeScope(
-        path.resolve(storePath),
-        key,
-        session.sessionId,
-        wireHash(
-          JSON.stringify([accountId, account, uuid, key, normalizeSignalMessagingTarget(target)]),
-        ),
-      );
       const reasons = new Set<string>();
       if (!rows.length) {
         reasons.add("missing-log");
@@ -177,7 +169,7 @@ export function visibleSignalTurns(
         if (row.type !== "custom" || row.customType !== customType) {
           continue;
         }
-        if (row.data?.scope !== digest && row.data?.scope !== priorScope) {
+        if (row.data?.scope !== digest) {
           reasons.add("scope-mismatch");
           continue;
         }
@@ -275,5 +267,10 @@ export function visibleSignalTurns(
       }
     };
   }
-  return { append, read, bindNotes };
+  return {
+    append,
+    read,
+    bindNotes,
+    sessionId: (store: string, key: string) => current(store, key)?.sessionId,
+  };
 }
