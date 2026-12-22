@@ -16,7 +16,18 @@ import { readWavInfo, readWavRms, wavDurationMs, writeWavSegment } from "./wav.j
 // sent to the recogniser nor labelled as a gap.
 const SPEECH_RMS = 100;
 const SPEECH_WINDOWS = 5;
-const TAIL_NOISE_RMS = 3; // ~-81 dBFS on signed 16-bit PCM, well below quiet speech.
+// Only discard a short burst already present at the boundary that settles
+// into stationary noise within 160 ms. Estimate the floor from the quiet
+// quarter of the remaining windows; cap it so sustained quiet speech survives.
+function boundaryDecay(levels: { rms: number }[]) {
+  const tail = levels.slice(8).map((p) => p.rms);
+  if (tail.length < 5) {
+    return false;
+  }
+  const floor = tail.toSorted((a, b) => a - b)[Math.floor(tail.length / 4)];
+  const noise = Math.min(10, Math.max(6, 2 * floor));
+  return levels[0].rms > 4 * noise && tail.every((rms) => rms <= noise);
+}
 
 // All times are relative to the independent recorder, never ASR completion time.
 export function voiceNotes(
@@ -212,8 +223,7 @@ export function voiceNotes(
                 startMs === start &&
                 start > 0 &&
                 covered.some((turn) => turn.end === start && turn.end > turn.start) &&
-                levels.length > SPEECH_WINDOWS &&
-                levels.slice(SPEECH_WINDOWS).every((p) => p.rms <= TAIL_NOISE_RMS)
+                boundaryDecay(levels)
               ) {
                 continue;
               }

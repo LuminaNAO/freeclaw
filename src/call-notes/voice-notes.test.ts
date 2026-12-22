@@ -349,3 +349,52 @@ it.each([0, 2])(
     }
   },
 );
+
+// Synthetic passive group call pas2: Silero admitted the clipped question tail
+// and the recogniser reported a second turn, "the". Replay the exact captured PCM.
+it.each([false, true])(
+  "rejects captured boundary decay unless quiet speech follows (later=%s)",
+  async (later) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pas2-"));
+    try {
+      const file = path.join(dir, "audio.wav");
+      const tail = fs
+        .readFileSync(new URL("./fixtures/recovery-tail.wav", import.meta.url))
+        .subarray(44);
+      const data = Buffer.concat([Buffer.alloc(96000), tail]);
+      if (later) {
+        for (let i = 2 * 96000; i < 2.5 * 96000; i += 2) {
+          data.writeInt16LE(Math.round(20 * Math.sin(i / 7)), i);
+        }
+      }
+      fs.writeFileSync(
+        file,
+        Buffer.concat([
+          wavHeader(
+            {
+              sampleRate: 48000,
+              channels: 1,
+              bitsPerSample: 16,
+              dataOffset: 44,
+              dataBytes: data.length,
+            },
+            data.length,
+          ),
+          data,
+        ]),
+      );
+      const notes = voiceNotes(
+        0,
+        () => "Alice",
+        () => ({ detect: async () => true, close: () => {} }),
+      );
+      notes.human(0, 1000, "alice", "Question?");
+      const asr = vi.fn(async () => ({ text: later ? "quiet answer" : "the" }));
+      const result = await notes.finish(file, [], false, asr);
+      expect(result.text).toBe(later ? "Question?\nquiet answer" : "Question?");
+      expect(asr).toHaveBeenCalledTimes(later ? 1 : 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
