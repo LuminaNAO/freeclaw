@@ -26,7 +26,9 @@ class Segmenter(FrameProcessor):
         super().__init__()
         self.vad = SileroVADAnalyzer(params=VADParams(start_secs=0.096, stop_secs=STOP_FRAMES * 0.032))
         self.vad.set_sample_rate(16000)
-        self.lead = deque(maxlen=3)
+        # Preserve short initial consonants across Silero onset latency. Include
+        # all 384 ms in the reported interval for group attribution too.
+        self.lead = deque(maxlen=12)
         self.turn = None
         self.index = 0
         self.consumed = asyncio.Event()

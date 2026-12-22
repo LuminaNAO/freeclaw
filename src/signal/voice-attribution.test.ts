@@ -85,3 +85,10 @@ it("covers late start only with a stable sole decrypted device", () => {
   t.observe(edge, 4095);
   expect(t.attribute(4000, 5000, pcm).speaker).toBeUndefined();
 });
+it("rejects another speaker anywhere in the 384 ms pre-roll even when the command itself is covered", () => {
+  const t = fixture();
+  t.edge("a", "stop", 750);
+  t.edge("b", "start", 800);
+  expect(t.speaker(1000, 1800)).toBe("b");
+  expect(t.attribute(616, 1800, Buffer.alloc(1184 * 32, 1))).toEqual({ reason: "multiple-spans" });
+});

@@ -741,7 +741,9 @@ describe("call notes core: group calls", () => {
         "[0:00] Alice: good morning\n[0:03] Bob: morning\n[0:06] Carol: who is that\n[0:09] Member 4bae: just me\n",
     );
     // Every transcript line is labelled.
-    const body = t.turnTexts()[0]?.split("\n\n").at(-1) ?? "";
+    const parts = t.turnTexts()[0].trimEnd().split("\n\n");
+    expect(parts.at(-1)).toMatch(/^Agent notes: [^\n]+\nUnfinished work: /u);
+    const body = parts.at(-2) ?? "";
     for (const line of body.trim().split("\n")) {
       expect(line).toMatch(/^\[\d+:\d{2}\] (Alice|Bob|Carol|Member 4bae): \S/);
     }

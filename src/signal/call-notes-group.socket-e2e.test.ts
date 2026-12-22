@@ -648,7 +648,7 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
       await waitFor(() => h.sends().length >= 1 && replyMock.mock.calls.length > 0);
       expect(h.attachments()).toHaveLength(1);
       expect(replyMock.mock.calls[0]?.[0].BodyForAgent).toMatch(
-        /Call transcript \([^)]*, Alice Archer, Bob B\)\n\nWarning: speaker attribution unavailable \(the call reported no speaking events\); the transcript is one block\.\n\nthe whole call in one block\s*$/,
+        /Call transcript \([^)]*, Alice Archer, Bob B\)\n\nWarning: speaker attribution unavailable \(the call reported no speaking events\); the transcript is one block\.\n\nthe whole call in one block\n\nAgent notes: [^\n]+\nUnfinished work: [^\n]+\s*$/,
       );
     } finally {
       await h.stop();
