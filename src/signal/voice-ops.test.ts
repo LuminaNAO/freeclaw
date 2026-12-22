@@ -841,7 +841,7 @@ it.each([true, false])(
   "provides a live clock without no_action and speaks once on a silent question (direct=%s)",
   async (direct) => {
     const rig = await summaryRig(
-      [[{ role: "assistant", content: "NO_REPLY" }], [{ role: "assistant", content: "NO_REPLY" }]],
+      Array.from({ length: 3 }, () => [{ role: "assistant", content: "NO_REPLY" }]),
       [],
       direct,
     );
@@ -864,6 +864,44 @@ it.each([true, false])(
       expect(say).toHaveBeenCalledExactlyOnceWith("I couldn’t answer that just now.");
       await rig.ops.answer({ ...turn, text: "I was thinking about" }, say);
       expect(say).toHaveBeenCalledTimes(1);
+      expect(action).not.toHaveBeenCalled();
+    } finally {
+      controller.abort();
+      await rig.close();
+    }
+  },
+  30000,
+);
+
+it.each([true, false])(
+  "answers a full-stop recall question once after silent output (direct=%s)",
+  async (direct) => {
+    const rig = await summaryRig(
+      ["Tuesday", "NO_REPLY", "Tuesday."].map((content) => [{ role: "assistant", content }]),
+      ["launch Tuesday"],
+      direct,
+    );
+    const controller = new AbortController();
+    try {
+      const signal = controller.signal;
+      await rig.ops.prepare!(signal);
+      await rig.ops.catchUp!(signal, []);
+      const say = vi.fn(),
+        action = vi.fn();
+      await rig.ops.answer(
+        {
+          signal,
+          activation: signal,
+          speaker: "alice",
+          text: direct ? "Which day is the launch." : "Sam, which day is the launch.",
+          action,
+        },
+        say,
+      );
+      expect(rig.bodies).toHaveLength(3);
+      expect(rig.bodies[2]).toContain("Tuesday");
+      expect(JSON.parse(rig.bodies[2]).tools ?? []).toEqual([]);
+      expect(say).toHaveBeenCalledExactlyOnceWith("Tuesday.");
       expect(action).not.toHaveBeenCalled();
     } finally {
       controller.abort();
