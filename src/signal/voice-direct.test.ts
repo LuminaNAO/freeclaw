@@ -51,6 +51,8 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON)(
         Buffer.alloc(40000),
         raw("What is two plus three?", 16000),
         Buffer.alloc(40000),
+        raw("interrupt", 16000),
+        Buffer.alloc(40000),
         raw("interactive mode off", 16000),
         Buffer.alloc(32000),
       ]);
@@ -90,15 +92,18 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON)(
           allowed: async () => true,
           transcribe: async (b) => {
             expect(b.length).toBeGreaterThan(8000);
-            return ["interactive mode on", "What is two plus three?", "interactive mode off"][
-              count++
-            ];
+            return [
+              "interactive mode on",
+              "What is two plus three?",
+              "interrupt",
+              "interactive mode off",
+            ][count++];
           },
           answer,
           synthesize,
         },
       });
-      await vi.waitFor(() => expect(count, JSON.stringify(fail.mock.calls)).toBe(3), {
+      await vi.waitFor(() => expect(count, JSON.stringify(fail.mock.calls)).toBe(4), {
         timeout: 20000,
       });
       await vi.waitFor(() => expect(log).toHaveBeenCalledWith("voice why=ack-ready"), {
@@ -113,8 +118,9 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON)(
       ]);
       expect(answer).toHaveBeenCalledTimes(1);
       expect(stop).toHaveBeenCalledWith(1);
-      expect(stop).toHaveBeenCalledWith(2);
-      expect(frame.mock.calls.every(([generation]) => [1, 2, 4].includes(generation))).toBe(true);
+      expect(stop).toHaveBeenCalledWith(0);
+      expect(stop).toHaveBeenCalledTimes(2);
+      expect(frame.mock.calls.every(([generation]) => [0, 2].includes(generation))).toBe(true);
       expect(frame.mock.calls.some(([generation]) => generation === 2)).toBe(true);
       expect(frame.mock.calls.length).toBeGreaterThan(0);
       expect(frame.mock.calls.length * 1920).toBeLessThan(speech.length);

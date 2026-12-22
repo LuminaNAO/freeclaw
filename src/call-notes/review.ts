@@ -3,6 +3,16 @@ import type { voiceNotes } from "./voice-notes.js";
 
 type Requests = ReturnType<ReturnType<typeof voiceNotes>["takeRequests"]>;
 
+// Visible summary is derived solely from public outcome categories. Never
+// publish tool arguments, results, speaker IDs or private model reasoning.
+export function agentNotes(requests: Requests) {
+  const confirmed = requests.filter((r) => r.action === "send-confirmed").length;
+  const uncertain = requests.filter((r) => r.action === "tool-uncertain").length;
+  const pending = requests.filter((r) => !r.action && r.reply !== "played").length;
+  const played = requests.filter((r) => r.reply === "played").length;
+  return `Agent notes: ${played} spoken replies; ${confirmed} confirmed sends.\nUnfinished work: ${pending} turns for review; ${uncertain} unverified actions (do not retry). Corrections and cancellations take precedence.`;
+}
+
 // One inbound turn has one sender. Never lend a group starter's authority to
 // another speaker, or combine speakers' authority in a single tool-capable run.
 export async function callReview(

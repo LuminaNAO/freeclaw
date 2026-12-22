@@ -8,7 +8,7 @@ import {
   type SpeakingMark,
 } from "./format.js";
 import { ensurePrivateDir, type CallRecorder, type StartCallRecorder } from "./recorder.js";
-import { callReview } from "./review.js";
+import { agentNotes, callReview } from "./review.js";
 import { transcribeCallTurns } from "./turns.js";
 import type {
   CallConversation,
@@ -427,7 +427,8 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
           if (await isConversationAllowed(call.conversation)) {
             return;
           }
-          const document = formatCallTranscriptDocument(transcript);
+          const requests = call.notes?.takeRequests() ?? [];
+          const document = `${formatCallTranscriptDocument(transcript).trimEnd()}\n\n${agentNotes(requests)}\n`;
           let published = false;
           try {
             if (!(await postTranscriptFile(call, { document, names, durationMs }))) {
@@ -444,7 +445,6 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
           if (active === call) {
             active = undefined;
           }
-          const requests = call.notes?.takeRequests() ?? [];
           const review = published
             ? await callReview(call.conversation, requests, document, isConversationAllowed)
             : {

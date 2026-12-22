@@ -63,12 +63,13 @@ export function voiceOps(params: {
   });
   const { agentId } = route;
   const fallback = resolveDefaultModelForAgent({ cfg, agentId });
-  const selected = settings.model
+  const choice = settings.model
     ? resolveModelRefFromString({ raw: settings.model, defaultProvider: fallback.provider })?.ref
     : fallback;
-  if (!selected) {
+  if (!choice) {
     throw new Error("invalid interactive model");
   }
+  const selected = choice;
   const agentDir = resolveAgentDir(cfg, agentId);
   const name = settings.name || resolveAgentIdentity(cfg, agentId)?.name || agentId;
   const kokoro = resolveTtsConfig(cfg).kokoro;

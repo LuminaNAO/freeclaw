@@ -150,7 +150,7 @@ it.each([false, true])(
       frames.length = 0;
       stages.delete("voice why=playback-complete");
       const pcm = audio(text);
-      session.interrupt();
+
       session.turn(pcm, at, at + pcm.length / 32);
       at += pcm.length / 32 + 1000;
       await session.drain();

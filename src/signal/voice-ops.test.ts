@@ -211,7 +211,6 @@ it.each(["direct", "group"] as const)(
         },
       );
       const say = (text: string) => {
-        session.interrupt();
         session.turn(Buffer.from(text), 0, 100);
       };
       try {
@@ -290,7 +289,7 @@ it.each(["direct", "group"] as const)(
         say("read after revocation");
         await vi.waitFor(() => expect(hits.length).toBe(11), { timeout: 5000 });
         expect(hits[10]).toContain("revoked");
-        await vi.waitFor(() => expect(stops).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(stops).toHaveBeenCalledTimes(1));
         revoked = false;
         say("interactive mode off");
         await vi.waitFor(() => expect(log).toHaveBeenCalledWith("voice why=goodbye-complete"));

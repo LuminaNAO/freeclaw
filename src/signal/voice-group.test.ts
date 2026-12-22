@@ -36,7 +36,7 @@ it.each([0, 1])("sole remote on/question/off: 32ms uncovered tail with byte %i",
         to = from + 960;
       const edge = { type: "speaking", aci: "remote", demuxId: 1 };
       group.observe({ ...edge, state: "start", agoMs: 100 }, from + 100);
-      session.interrupt();
+
       const pcm = Buffer.alloc(960 * 32, n);
       if (n === 2) {
         pcm.fill(0, 928 * 32);

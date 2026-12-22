@@ -139,6 +139,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   type Live = { speaker: string; text: string; seq: number };
   type Activation = {
     life: AbortController;
+    work: AbortController;
     boundary: number;
     queue: Live[];
     ready: boolean;
@@ -158,8 +159,16 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     port.stop(generation++);
     controller = new AbortController();
   }
+  const settling = new Set<Promise<void>>();
   function off() {
-    active?.life.abort();
+    const ending = active;
+    // Immediately revoke intake and the guard on every subsequent tool. Only
+    // the running step may report a receipt during the short drain window.
+    ending?.life.abort();
+    if (ending) {
+      const timer = setTimeout(() => ending.work.abort(), 1000);
+      timer.unref();
+    }
     active = undefined;
   }
   function close() {
@@ -320,11 +329,11 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
             }
           }
           ops.outcome?.(seq, "started");
-          await ops.answer(
+          const work = ops.answer(
             {
               speaker,
               text,
-              signal: a.life.signal,
+              signal: a.work.signal,
               activation: a.life.signal,
               action: (result) => ops.outcome?.(seq, result),
             },
@@ -352,6 +361,13 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
               flush(false);
             },
           );
+          const settled = work.then(
+            () => {},
+            () => {},
+          );
+          settling.add(settled);
+          void settled.then(() => settling.delete(settled));
+          await work;
           flush(true);
           accepting = false;
           await output;
@@ -638,6 +654,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         ops.log("voice why=mode-on");
         active = {
           life: new AbortController(),
+          work: new AbortController(),
           boundary: seq + 1,
           queue: [],
           busy: false,
@@ -668,6 +685,8 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
           return;
         }
         if (active.queue.length >= 16) {
+          candidate(seq, text);
+          interrupt();
           off();
           ops.log("voice why=queue-full");
           return;
@@ -700,7 +719,17 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     close,
     drain: async () => {
       await commands;
-      await Promise.resolve();
+      if (closed && settling.size) {
+        const timeout = new AbortController();
+        try {
+          await Promise.race([
+            Promise.all(settling),
+            delay(1050, undefined, { signal: timeout.signal }),
+          ]);
+        } finally {
+          timeout.abort();
+        }
+      }
     },
     turn: (pcm: Buffer, from: number, to: number) => {
       if (closed) {

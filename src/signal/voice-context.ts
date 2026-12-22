@@ -125,9 +125,15 @@ export function visibleSignalTurns(accountId: string, account?: string, uuid?: s
       timestamp,
       data,
     };
-    fs.appendFileSync(session.file, JSON.stringify(record) + "\n", {
-      flag: fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW,
-    });
+    const fd = fs.openSync(
+      session.file,
+      fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW,
+    );
+    try {
+      fs.writeFileSync(fd, JSON.stringify(record) + "\n");
+    } finally {
+      fs.closeSync(fd);
+    }
     return session.sessionId;
   }
   function read(key: string, target: string, storePath: string): string[] {

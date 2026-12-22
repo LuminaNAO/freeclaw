@@ -23,12 +23,10 @@ vi.mock("../call-notes/voice-worker.js", async () => {
           catchUp: async () => {},
           transcribe: async (pcm) => pcm.toString(),
           synthesize: async () => Buffer.alloc(1920),
-          answer: async ({ text, action, signal }, say) => {
+          answer: async ({ text, action }, say) => {
             if (text.includes("invoice")) {
               action?.("tool-uncertain");
-              await new Promise<void>((resolve) =>
-                signal.addEventListener("abort", () => resolve(), { once: true }),
-              );
+              await new Promise((resolve) => setTimeout(resolve, 150));
               return;
             }
             if (text.includes("minutes")) {
@@ -42,11 +40,11 @@ vi.mock("../call-notes/voice-worker.js", async () => {
         for (const text of [
           "interactive mode on",
           "send invoice",
+          "interrupt",
           "cancel that",
           "write minutes",
           "which color was chosen?",
         ]) {
-          session.interrupt();
           session.turn(Buffer.from(text), Date.now(), Date.now() + 5);
           await new Promise((resolve) => setTimeout(resolve, 95));
         }
