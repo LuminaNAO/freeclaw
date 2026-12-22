@@ -11,7 +11,15 @@ import { resolveSessionFilePath } from "../config/sessions/paths.js";
 
 // Only the Signal monitor and confirmed note delivery produce wire receipts.
 // Never infer delivery or sender identity from a model role or prompt envelope.
-export function visibleSignalTurns(accountId: string, account?: string, uuid?: string) {
+export function visibleSignalTurns(
+  accountId: string,
+  account?: string,
+  uuid?: string,
+  report?: (line: string) => void,
+) {
+  function skipped(reason: string) {
+    report?.(`voice why=history-skipped fault=${reason}`);
+  }
   function current(storePath: string, key: string) {
     const entry = resolveSessionStoreEntry({
       store: loadSessionStore(storePath, { skipCache: true }),
@@ -73,9 +81,11 @@ export function visibleSignalTurns(accountId: string, account?: string, uuid?: s
   ) {
     const session = current(storePath, key);
     if (!session || (expected && session.sessionId !== expected) || !text.trim()) {
+      skipped(!session ? "missing-session" : !text.trim() ? "empty" : "reset");
       return undefined;
     }
     if (sensitive(text) || sensitive(speaker) || (speaker === "assistant" && !receipt)) {
+      skipped(speaker === "assistant" && !receipt ? "missing-delivery" : "sensitive");
       return undefined;
     }
     const digest = scope(storePath, key, target, session.sessionId);
@@ -140,10 +150,17 @@ export function visibleSignalTurns(accountId: string, account?: string, uuid?: s
     try {
       const session = current(storePath, key);
       if (!session) {
+        skipped("missing-session");
         return [];
       }
       const digest = scope(storePath, key, target, session.sessionId);
       const rows = log(session);
+      const reasons = new Set<string>();
+      if (!rows.length) {
+        reasons.add("missing-log");
+      } else if (rows.length === 1) {
+        reasons.add("empty-log");
+      }
       const lines: string[] = [];
       const receipts = new Set<number>();
       const messages = new Map();
@@ -151,15 +168,21 @@ export function visibleSignalTurns(accountId: string, account?: string, uuid?: s
         if (row.type === "message") {
           messages.set(row.id, row.message);
         }
-        if (row.type !== "custom" || row.customType !== customType || row.data?.scope !== digest) {
+        if (row.type !== "custom" || row.customType !== customType) {
+          continue;
+        }
+        if (row.data?.scope !== digest) {
+          reasons.add("scope-mismatch");
           continue;
         }
         const { speaker, receipt, messageId, index } = row.data;
         if (typeof speaker !== "string" || sensitive(speaker)) {
+          reasons.add("invalid-speaker");
           continue;
         }
         if (receipt !== undefined || speaker === "assistant") {
           if (!Number.isSafeInteger(receipt) || receipt < 1 || receipts.has(receipt)) {
+            reasons.add(receipts.has(receipt) ? "duplicate-delivery" : "invalid-delivery");
             continue;
           }
           receipts.add(receipt);
@@ -172,6 +195,7 @@ export function visibleSignalTurns(accountId: string, account?: string, uuid?: s
             : undefined
           : row.data.text;
         if (typeof text !== "string" || sensitive(text)) {
+          reasons.add(typeof text !== "string" ? "invalid-reference" : "sensitive");
           continue;
         }
         lines.push(
@@ -181,8 +205,21 @@ export function visibleSignalTurns(accountId: string, account?: string, uuid?: s
           lines.shift();
         }
       }
+      if (!lines.length && rows.length > 1 && !reasons.size) {
+        reasons.add(messages.size ? "unverified-messages" : "no-wire-evidence");
+      }
+      reasons.forEach(skipped);
       return lines;
-    } catch {
+    } catch (error) {
+      skipped(
+        error instanceof SyntaxError
+          ? "malformed-log"
+          : error instanceof Error && error.message === "unsafe session"
+            ? "unsafe-log"
+            : error instanceof Error && error.message === "wrong session"
+              ? "session-mismatch"
+              : "read-failed",
+      );
       return [];
     }
   }
@@ -216,7 +253,7 @@ export function visibleSignalTurns(accountId: string, account?: string, uuid?: s
           timestamp,
         );
       } catch {
-        /* Never retry a send because indexing failed. */
+        skipped("notes-write-failed");
       }
     };
   }

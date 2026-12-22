@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import http from "node:http";
+import path from "node:path";
 import { describe, it, expect, vi } from "vitest";
 import {
   createEmbeddedPiRunnerTestWorkspace,
@@ -7,6 +8,8 @@ import {
 } from "../agents/test-helpers/pi-embedded-runner-e2e-fixtures.js";
 import { createVoiceSession } from "../call-notes/voice.js";
 import { resolveSignalInboundRoute } from "./inbound-route.js";
+import { createSignalEventHandler } from "./monitor/event-handler.js";
+import { createBaseSignalEventHandlerDeps } from "./monitor/event-handler.test-harness.js";
 import { visibleSignalTurns } from "./voice-context.js";
 import { voiceOps } from "./voice-ops.js";
 
@@ -324,6 +327,7 @@ async function summaryRig(
   replies: Reply[],
   visible: readonly string[] | ReturnType<typeof visibleSignalTurns>["read"],
   direct = false,
+  peer = "alice",
 ) {
   const ws = await createEmbeddedPiRunnerTestWorkspace("voice-summary-");
   const bodies: string[] = [];
@@ -363,7 +367,7 @@ async function summaryRig(
     accountId: "test",
     settings: { model: "cloudburst-deepseek-flash/deepseek-flash", name: "TestClaw" },
     conversation: direct
-      ? { kind: "direct", peer: { id: "alice" } }
+      ? { kind: "direct", peer: { id: peer } }
       : { kind: "group", groupId: "Z3JvdXA=" },
     log,
     fail: vi.fn(),
@@ -638,6 +642,111 @@ it.each([true, false])(
       expect(say).toHaveBeenCalledWith("Saffron.");
     } finally {
       second.abort();
+      await rig.close();
+    }
+  },
+  30000,
+);
+
+const peerId = "a1a1a1a1-0000-4000-8000-000000000001";
+vi.mock("../gateway/desktop-link/trust-graph.js", async (original) => ({
+  ...(await original<typeof import("../gateway/desktop-link/trust-graph.js")>()),
+  readSenderTrust: async () => 2,
+}));
+vi.mock("../auto-reply/dispatch.js", async (original) => ({
+  ...(await original<typeof import("../auto-reply/dispatch.js")>()),
+  dispatchInboundMessage: async () => ({
+    queuedFinal: false,
+    counts: { tool: 0, block: 0, final: 0 },
+  }),
+}));
+it.each([true, false])(
+  "projects actual inbound Signal traffic on first activation after restart (direct=%s)",
+  async (direct) => {
+    let monitor: ReturnType<typeof createSignalEventHandler>;
+    const rig = await summaryRig(
+      [
+        [{ role: "assistant", content: "The marker is indigo." }],
+        [{ role: "assistant", content: "Indigo." }],
+      ],
+      (...args) => monitor.visible!(...args),
+      direct,
+      peerId,
+    );
+    const controller = new AbortController();
+    try {
+      const groupId = direct ? undefined : "Z3JvdXA=";
+      const deps = createBaseSignalEventHandlerDeps({
+        voiceContext: true,
+        accountId: "test",
+        cfg: { session: { store: rig.store } },
+        historyLimit: 0,
+      });
+      deps.runtime.log = rig.log;
+      const key = resolveSignalInboundRoute({
+        cfg: deps.cfg,
+        accountId: "test",
+        isGroup: !direct,
+        groupId,
+        senderPeerId: `uuid:${peerId}`,
+      }).sessionKey;
+      await fs.writeFile(
+        rig.store,
+        JSON.stringify({ [key]: { sessionId: "existing", updatedAt: Date.now() } }),
+      );
+      const file = path.join(path.dirname(rig.store), "existing.jsonl");
+      await fs.writeFile(
+        file,
+        [
+          { type: "session", id: "existing", version: 3 },
+          {
+            type: "message",
+            id: "a",
+            message: { role: "user", content: "[Signal] unverified-old" },
+          },
+          { type: "message", id: "b", message: { role: "assistant", content: "unsent-private" } },
+        ]
+          .map((row) => JSON.stringify(row))
+          .join("\n") + "\n",
+      );
+      monitor = createSignalEventHandler(deps);
+      expect(
+        monitor.visible!(key, direct ? `uuid:${peerId}` : `group:${groupId}`, rig.store),
+      ).toEqual([]);
+      expect(rig.log).toHaveBeenCalledWith("voice why=history-skipped fault=unverified-messages");
+      await monitor({
+        event: "receive",
+        data: JSON.stringify({
+          envelope: {
+            sourceUuid: peerId,
+            timestamp: Date.now(),
+            dataMessage: {
+              message: "marker is indigo",
+              attachments: [],
+              ...(groupId ? { groupInfo: { groupId, groupName: "Fixture", type: "DELIVER" } } : {}),
+            },
+          },
+        }),
+      });
+      monitor = createSignalEventHandler(deps);
+      expect(await rig.ops.prepare!(controller.signal)).toBe(true);
+      await rig.ops.catchUp!(controller.signal, []);
+      const say = vi.fn();
+      await rig.ops.answer(
+        {
+          speaker: peerId,
+          signal: controller.signal,
+          activation: controller.signal,
+          text: "What is the marker?",
+        },
+        say,
+      );
+      expect(rig.bodies[0]).toContain("marker is indigo");
+      expect(rig.bodies[1]).toContain("indigo");
+      expect(rig.bodies.join("")).not.toMatch(/unverified-old|unsent-private/u);
+      expect(say).toHaveBeenCalledWith("Indigo.");
+    } finally {
+      controller.abort();
       await rig.close();
     }
   },

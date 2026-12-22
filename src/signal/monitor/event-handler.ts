@@ -153,7 +153,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
   }
   const trustGate = createSignalTrustGate(admission);
   const visible = deps.voiceContext
-    ? visibleSignalTurns(deps.accountId, deps.account, deps.accountUuid)
+    ? visibleSignalTurns(deps.accountId, deps.account, deps.accountUuid, (line) =>
+        deps.runtime.log?.(line),
+      )
     : undefined;
   type SignalInboundEntry = {
     senderName: string;
@@ -288,7 +290,12 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
       ? await createCallOutput(route.sessionKey).catch(() => undefined)
       : undefined;
     const onCallNoteSent = callOutput
-      ? await (visible ?? visibleSignalTurns(deps.accountId, deps.account, deps.accountUuid))
+      ? await (
+          visible ??
+          visibleSignalTurns(deps.accountId, deps.account, deps.accountUuid, (line) =>
+            deps.runtime.log?.(line),
+          )
+        )
           .bindNotes(storePath, route.sessionKey, entry.isGroup ? signalToRaw : entry.senderPeerId)
           .catch(() => undefined)
       : undefined;
@@ -423,7 +430,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
           receipt,
         );
       } catch {
-        logVerbose("signal: visible turn unavailable");
+        deps.runtime.log?.("voice why=history-skipped fault=write-failed");
         return undefined;
       }
     };
