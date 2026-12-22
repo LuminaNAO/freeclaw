@@ -19,6 +19,9 @@ def emit(event, **fields):
 
 
 STOP_FRAMES = 36
+# Silero can release before an unvoiced final consonant (notably /f/ in off).
+# Keep 192 ms of the already buffered debounce; no extra wait for commands.
+TRIM_FRAMES = STOP_FRAMES - 6
 
 
 class Segmenter(FrameProcessor):
@@ -52,9 +55,9 @@ class Segmenter(FrameProcessor):
                 self.turn.append(frame.audio)
             if state == VADState.QUIET:
                 if len(self.turn) <= 625:
-                    # Exclude the VAD stop debounce from both STT and attribution.
-                    emit('turn', first=self.index-len(self.turn), last=self.index-STOP_FRAMES,
-                         pcm=base64.b64encode(b''.join(self.turn[:-STOP_FRAMES])).decode('ascii'))
+                    # Use the same trailing frames for recognition, attribution and coverage.
+                    emit('turn', first=self.index-len(self.turn), last=self.index-TRIM_FRAMES,
+                         pcm=base64.b64encode(b''.join(self.turn[:-TRIM_FRAMES])).decode('ascii'))
                 else:
                     emit('discard')
                 self.turn = None
