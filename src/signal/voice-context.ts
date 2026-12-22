@@ -1,14 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 import { normalizeSignalMessagingTarget } from "../channels/plugins/normalize/signal.js";
 import {
   loadSessionStore,
   resolveSessionStoreEntry,
   updateSessionStore,
 } from "../config/sessions.js";
+import { resolveSessionFilePath } from "../config/sessions/paths.js";
 
-// A JSONL is not a delivery record. Persist only observed channel traffic next
-// to the private store. Hash the full scope, not just the folded routing key.
+// Only the Signal monitor and confirmed note delivery produce wire receipts.
+// Never infer delivery or sender identity from a model role or prompt envelope.
 export function visibleSignalTurns(accountId: string, account?: string, uuid?: string) {
   function current(storePath: string, key: string) {
     const entry = resolveSessionStoreEntry({
@@ -18,42 +20,47 @@ export function visibleSignalTurns(accountId: string, account?: string, uuid?: s
     if (!entry?.sessionId) {
       return undefined;
     }
-    const epoch = entry.signalVisibleEpoch;
-    return {
-      sessionId: entry.sessionId,
-      id: epoch?.sessionId === entry.sessionId ? epoch.id : entry.sessionId,
-    };
+    const dir = path.dirname(path.resolve(storePath));
+    const file = resolveSessionFilePath(entry.sessionId, entry, { sessionsDir: dir });
+    if (path.dirname(file) !== dir || !file.endsWith(".jsonl")) {
+      return undefined;
+    }
+    return { sessionId: entry.sessionId, file };
   }
-  function file(storePath: string, key: string, target: string) {
+  function scope(storePath: string, key: string, target: string, sessionId: string) {
     const chat = normalizeSignalMessagingTarget(target);
     if (!chat || !accountId || !key) {
       throw new Error("unknown scope");
     }
-    const digest = createHash("sha256")
-      .update(JSON.stringify([accountId, account, uuid, key, chat]))
+    return createHash("sha256")
+      .update(
+        JSON.stringify([path.resolve(storePath), accountId, account, uuid, key, chat, sessionId]),
+      )
       .digest("hex");
-    return `${storePath}.signal-visible-${digest}`;
   }
-  function load(path: string, id: string): string[] {
-    try {
-      const stat = fs.lstatSync(path);
-      if (!stat.isFile() || stat.size > 300000 || stat.mode & 0o077) {
-        return [];
-      }
-      const entry = JSON.parse(fs.readFileSync(path, "utf8"));
-      if (
-        entry.id === id &&
-        Array.isArray(entry.lines) &&
-        entry.lines.length <= 64 &&
-        entry.lines.every((line: unknown) => typeof line === "string") &&
-        entry.lines.join("").length <= 32000
-      ) {
-        return entry.lines;
-      }
-    } catch {
-      /* No proven traffic. Never fall back to the agent transcript. */
+  function log(session: { file: string; sessionId: string }) {
+    if (!fs.existsSync(session.file)) {
+      return [];
     }
-    return [];
+    const stat = fs.lstatSync(session.file);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 32 * 1024 * 1024) {
+      throw new Error("unsafe session");
+    }
+    const rows = fs
+      .readFileSync(session.file, "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((row) => JSON.parse(row));
+    if (rows[0]?.type !== "session" || rows[0].id !== session.sessionId) {
+      throw new Error("wrong session");
+    }
+    return rows;
+  }
+  const customType = "signal-wire-v1";
+  function sensitive(text: string) {
+    return /(?:^|\n)\s*\/|\b(?:password|passphrase|credential|api[ _-]?key|bearer|auth[ _-]?token|access[ _-]?token|pairing|one.time code|verification code|otp|secret|private key)\b|\bsk-[\w-]{12,}/iu.test(
+      text,
+    );
   }
   function append(
     storePath: string,
@@ -68,33 +75,107 @@ export function visibleSignalTurns(accountId: string, account?: string, uuid?: s
     if (!session || (expected && session.sessionId !== expected) || !text.trim()) {
       return undefined;
     }
-    const { id } = session;
-    const path = file(storePath, key, target);
-    const lines = load(path, id);
-    if (receipt && lines.some((line) => line.startsWith(`{"receipt":${receipt},`))) {
-      return session.sessionId;
+    if (sensitive(text) || sensitive(speaker) || (speaker === "assistant" && !receipt)) {
+      return undefined;
     }
-    const bounded =
-      receipt && text.length > 12000
-        ? `${text.slice(0, 6000)} … ${text.slice(-6000)}`
-        : text.slice(0, receipt ? 12000 : 4000);
-    lines.push(JSON.stringify({ receipt, speaker: speaker.slice(0, 256), text: bounded }));
-    while (lines.length > 64 || lines.join("").length > 32000) {
-      lines.shift();
+    const digest = scope(storePath, key, target, session.sessionId);
+    const rows = log(session);
+    const timestamp = new Date().toISOString();
+    if (!rows.length) {
+      fs.writeFileSync(
+        session.file,
+        JSON.stringify({
+          type: "session",
+          version: 3,
+          id: session.sessionId,
+          timestamp,
+          cwd: process.cwd(),
+        }) + "\n",
+        { mode: 0o600, flag: "wx" },
+      );
     }
-    const temp = `${path}.${randomUUID()}`;
-    try {
-      fs.writeFileSync(temp, JSON.stringify({ id, lines }), { mode: 0o600, flag: "wx" });
-      fs.renameSync(temp, path);
-    } finally {
-      fs.rmSync(temp, { force: true });
+    // Reference matching persisted message content where possible. The exact wire
+    // payload (e.g. an attachment absent from the model log) is otherwise authoritative.
+    let body: { text: string } | { messageId: string; index: number } = {
+      text: text.slice(0, receipt ? 12000 : 4000),
+    };
+    for (const row of rows.slice(-16).toReversed()) {
+      if (
+        row.type !== "message" ||
+        !row.id ||
+        row.message?.role !== (receipt ? "assistant" : "user")
+      ) {
+        continue;
+      }
+      const content = row.message.content;
+      const index = Array.isArray(content)
+        ? content.findIndex((part) => part.type === "text" && part.text === text)
+        : -1;
+      if (index >= 0) {
+        body = { messageId: row.id, index };
+        break;
+      }
     }
+    const data = { scope: digest, receipt, speaker: speaker.slice(0, 256), ...body };
+    const record = {
+      type: "custom",
+      customType,
+      id: randomUUID(),
+      parentId: rows.length > 1 ? rows.at(-1).id : null,
+      timestamp,
+      data,
+    };
+    fs.appendFileSync(session.file, JSON.stringify(record) + "\n", {
+      flag: fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW,
+    });
     return session.sessionId;
   }
-  function read(key: string, target: string, storePath: string) {
+  function read(key: string, target: string, storePath: string): string[] {
     try {
       const session = current(storePath, key);
-      return session ? load(file(storePath, key, target), session.id) : [];
+      if (!session) {
+        return [];
+      }
+      const digest = scope(storePath, key, target, session.sessionId);
+      const rows = log(session);
+      const lines: string[] = [];
+      const receipts = new Set<number>();
+      const messages = new Map();
+      for (const row of rows) {
+        if (row.type === "message") {
+          messages.set(row.id, row.message);
+        }
+        if (row.type !== "custom" || row.customType !== customType || row.data?.scope !== digest) {
+          continue;
+        }
+        const { speaker, receipt, messageId, index } = row.data;
+        if (typeof speaker !== "string" || sensitive(speaker)) {
+          continue;
+        }
+        if (receipt !== undefined || speaker === "assistant") {
+          if (!Number.isSafeInteger(receipt) || receipt < 1 || receipts.has(receipt)) {
+            continue;
+          }
+          receipts.add(receipt);
+        }
+        const message = messages.get(messageId);
+        const part = message?.content?.[index];
+        const text = messageId
+          ? part?.type === "text" && message.role === (receipt ? "assistant" : "user")
+            ? part.text
+            : undefined
+          : row.data.text;
+        if (typeof text !== "string" || sensitive(text)) {
+          continue;
+        }
+        lines.push(
+          JSON.stringify({ receipt, speaker, text: text.slice(0, receipt ? 12000 : 4000) }),
+        );
+        while (lines.length > 64 || lines.join("").length > 32000) {
+          lines.shift();
+        }
+      }
+      return lines;
     } catch {
       return [];
     }
@@ -102,7 +183,7 @@ export function visibleSignalTurns(accountId: string, account?: string, uuid?: s
   // A passive call may be the first traffic ever in this chat. Establish the reset
   // boundary before sending, never lazily on receipt of a late RPC response.
   async function bindNotes(storePath: string, key: string, target: string) {
-    file(storePath, key, target);
+    scope(storePath, key, target, "pending");
     const expected =
       current(storePath, key)?.sessionId ??
       (await updateSessionStore(storePath, (store) => {

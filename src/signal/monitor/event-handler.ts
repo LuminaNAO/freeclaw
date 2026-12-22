@@ -408,7 +408,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
     // Signal timestamp can be reported. Observation only; delivery is unchanged.
     let desktopRunId: string | undefined;
     let recordedSession: string | undefined;
-    const record = (speaker: string, text: string) => {
+    const record = (speaker: string, text: string, receipt?: number) => {
       if (!visible || entry.callTranscript) {
         return undefined;
       }
@@ -420,6 +420,7 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
           speaker,
           text,
           recordedSession,
+          receipt,
         );
       } catch {
         logVerbose("signal: visible turn unavailable");
@@ -457,10 +458,10 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
           : {}),
         ...(visible && visibleReply && !payload.isReasoning && !payload.isError
           ? {
-              onVisible: (text: string) => {
+              onVisible: (text: string, receipt: number) => {
                 recordUser();
                 if (recordedSession) {
-                  record("assistant", text);
+                  record("assistant", text, receipt);
                 }
               },
             }

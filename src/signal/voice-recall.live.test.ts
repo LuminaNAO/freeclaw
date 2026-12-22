@@ -100,18 +100,16 @@ it.each([false, true])(
       );
       const index = visibleSignalTurns("fixture");
       index.append(store, key, `uuid:${peer}`, "sender", "Let us plan the picnic for Friday.");
-      index.append(store, key, `uuid:${peer}`, "assistant", "What fruit should we bring?");
-      index.append(store, key, `uuid:${peer}`, "sender", "Please bring mango for our picnic.");
-      fs.writeFileSync(
+      index.append(
         store,
-        JSON.stringify({
-          [key]: {
-            sessionId: "rotated",
-            updatedAt: Date.now(),
-            signalVisibleEpoch: { sessionId: "rotated", id: "original" },
-          },
-        }),
+        key,
+        `uuid:${peer}`,
+        "assistant",
+        "What fruit should we bring?",
+        undefined,
+        1,
       );
+      index.append(store, key, `uuid:${peer}`, "sender", "Please bring mango for our picnic.");
     }
     const stages = new Set<string>();
     const log = (line: string) => {

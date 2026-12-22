@@ -559,7 +559,7 @@ describe("initSessionState reset policy", () => {
     vi.useRealTimers();
   });
 
-  it("keeps visible Signal DM history through automatic rotation but not explicit reset", async () => {
+  it("scopes Signal receipts to the current session after rotation or reset", async () => {
     const { visibleSignalTurns } = await import("../../signal/voice-context.js");
     const root = await makeCaseDir("signal-dm-epoch-");
     const store = path.join(root, "sessions.json");
@@ -577,11 +577,12 @@ describe("initSessionState reset policy", () => {
     const index = () => visibleSignalTurns("test");
     const marker = JSON.stringify({ speaker: "sender", text: "violet" });
     index().append(store, key, peer, "sender", "violet");
+    expect(index().read(key, peer, store)).toEqual([marker]);
     for (const day of [18, 19]) {
       vi.setSystemTime(new Date(2026, 0, day, 10));
       const rotated = await turn("call follow-up");
       expect(rotated.sessionId).not.toBe("before");
-      expect(index().read(key, peer, store)).toEqual([marker]);
+      expect(index().read(key, peer, store)).toEqual([]);
       expect(index().append(store, key, peer, "sender", "late", "before")).toBeUndefined();
     }
     const reset = await turn("/new");

@@ -400,7 +400,7 @@ export async function deliverReplies(params: {
   chunkMode: "length" | "newline";
   /** desktop-link §4 `delivered`: told the signal-cli timestamp of each successful send. */
   onCallNoteSent?: (timestamp: number, text: string) => void;
-  onVisible?: (text: string) => void;
+  onVisible?: (text: string, receipt: number) => void;
   onSent?: (messageTimestamp: number) => void;
 }) {
   const { replies, target, baseUrl, account, accountId, runtime, maxBytes, textLimit, chunkMode } =
@@ -412,7 +412,7 @@ export async function deliverReplies(params: {
     try {
       const result = await sendMessageSignal(...args);
       if (result?.timestamp && Number.isSafeInteger(result.timestamp) && result.timestamp > 0) {
-        params.onVisible?.(content);
+        params.onVisible?.(content, result.timestamp);
       }
       if (typeof result?.timestamp === "number" && Number.isFinite(result.timestamp)) {
         try {

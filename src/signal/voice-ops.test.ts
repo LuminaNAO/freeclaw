@@ -114,11 +114,14 @@ it.each(["direct", "group"] as const)(
           [key]: { sessionId: "existing", updatedAt: 1, summary: "private-summary" },
         }),
       );
-      await fs.writeFile(`${ws.tempRoot}/existing.jsonl`, "private-unsent");
+      await fs.writeFile(
+        `${ws.tempRoot}/existing.jsonl`,
+        ' {"type":"session","id":"existing"}\n{"type":"message","id":"private","message":{"role":"assistant","content":"private-unsent"}}\n',
+      );
       const before = visibleSignalTurns("test");
       const target = kind === "group" ? "group:Z3JvdXA=" : "signal:uuid:SPEAKER-2";
       before.append(store, key, target, "peer", "visible-context".repeat(110));
-      before.append(store, key, target, "assistant", "Which station for our picnic?");
+      before.append(store, key, target, "assistant", "Which station for our picnic?", undefined, 1);
       before.append(
         store,
         key,
@@ -126,7 +129,7 @@ it.each(["direct", "group"] as const)(
         "peer",
         `Meet at ${kind === "direct" ? "Oak" : "Elm"} Station.`,
       );
-      before.append(store, key, target, "assistant", "I will bring peaches.");
+      before.append(store, key, target, "assistant", "I will bring peaches.", undefined, 2);
       before.append(
         store,
         key,

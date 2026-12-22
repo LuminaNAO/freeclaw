@@ -30,8 +30,6 @@ export type SessionEntry = {
   lastHeartbeatText?: string;
   /** Timestamp (ms) when lastHeartbeatText was delivered. */
   lastHeartbeatSentAt?: number;
-  /** Signal visible-turn continuity only; invalid if the transcript was explicitly replaced. */
-  signalVisibleEpoch?: { sessionId: string; id: string };
   sessionId: string;
   updatedAt: number;
   sessionFile?: string;

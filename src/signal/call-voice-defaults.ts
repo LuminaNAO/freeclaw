@@ -25,6 +25,7 @@ export function callVoiceDefaults(
   const { dir, python, scripts } = paths(env);
   const settings = {
     name: notes.interactive?.name,
+    model: notes.interactive?.model,
     python: notes.interactive?.python ?? python,
     worker: notes.interactive?.worker ?? (scripts ? path.join(scripts, "call-voice.py") : ""),
   };

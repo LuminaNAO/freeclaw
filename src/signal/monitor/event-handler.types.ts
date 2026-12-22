@@ -144,7 +144,7 @@ export type SignalEventHandlerDeps = {
     textLimit: number;
     /** desktop-link §4 `delivered`: told the Signal timestamp of each successful send. */
     onCallNoteSent?: (timestamp: number, text: string) => void;
-    onVisible?: (text: string) => void;
+    onVisible?: (text: string, receipt: number) => void;
     onSent?: (messageTimestamp: number) => void;
   }) => Promise<void>;
   resolveSignalReactionTargets: (reaction: SignalReactionMessage) => SignalReactionTarget[];
