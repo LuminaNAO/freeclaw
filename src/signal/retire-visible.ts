@@ -3,6 +3,7 @@ import path from "node:path";
 import type { OpenClawConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveStorePath } from "../config/sessions/paths.js";
+import { attestExistingMessages } from "./upgrade-wire.js";
 
 // Inspect only exact siblings of known stores. Don't follow even a parent link.
 function entries(dir: string) {
@@ -52,6 +53,14 @@ export function retireVisibleSidecars(cfg: OpenClawConfig, env: NodeJS.ProcessEn
       const target = path.join(dir, file.name);
       const stat = fs.lstatSync(target);
       if (stat.isFile() && stat.nlink === 1 && !stores.has(target)) {
+        const digest = file.name.slice(base.length);
+        if (digest.length === 64) {
+          try {
+            attestExistingMessages(store, target, digest);
+          } catch {
+            /* Malformed or unavailable evidence cannot authorize an import. */
+          }
+        }
         fs.unlinkSync(target);
       }
     }

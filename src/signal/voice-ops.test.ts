@@ -678,9 +678,14 @@ vi.mock("../auto-reply/dispatch.js", async (original) => ({
     return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
   },
 }));
-it.each([true, false])(
-  "recalls fresh Signal traffic with zero legacy files on first activation after restart (direct=%s)",
-  async (direct) => {
+it.each([
+  [true, false],
+  [false, false],
+  [true, true],
+  [false, true],
+])(
+  "recalls verified Signal traffic on first activation after restart (direct=%s legacy=%s)",
+  async (direct, legacy) => {
     let monitor: ReturnType<typeof createSignalEventHandler>;
     const rig = await summaryRig(
       [
@@ -720,7 +725,10 @@ it.each([true, false])(
           {
             type: "message",
             id: "a",
-            message: { role: "user", content: "[Signal] unverified-old" },
+            message: {
+              role: "user",
+              content: legacy ? "[Signal] marker is indigo" : "[Signal] unverified-old",
+            },
           },
           { type: "message", id: "b", message: { role: "assistant", content: "unsent-private" } },
         ]
@@ -737,33 +745,53 @@ it.each([true, false])(
           name.includes("signal-visible"),
         );
       expect(await sidecars()).toEqual([]);
+      if (legacy) {
+        const digest = createHash("sha256")
+          .update(JSON.stringify(["test", null, null, key, direct ? peerId : `group:${groupId}`]))
+          .digest("hex");
+        await fs.writeFile(
+          `${rig.store}.signal-visible-${digest}`,
+          JSON.stringify({
+            id: "existing",
+            lines: [
+              JSON.stringify({ speaker: `uuid:${peerId}`, text: "marker is indigo" }),
+              JSON.stringify({ speaker: "assistant", text: "unsent-private" }),
+            ],
+          }),
+          { mode: 0o600 },
+        );
+      }
       retireVisibleSidecars(deps.cfg, { OPENCLAW_STATE_DIR: path.dirname(rig.store) });
-      await monitor({
-        event: "receive",
-        data: JSON.stringify({
-          envelope: {
-            sourceUuid: peerId,
-            timestamp: Date.now(),
-            dataMessage: {
-              message: "marker is indigo",
-              attachments: [],
-              ...(groupId ? { groupInfo: { groupId, groupName: "Fixture", type: "DELIVER" } } : {}),
+      if (!legacy) {
+        await monitor({
+          event: "receive",
+          data: JSON.stringify({
+            envelope: {
+              sourceUuid: peerId,
+              timestamp: Date.now(),
+              dataMessage: {
+                message: "marker is indigo",
+                attachments: [],
+                ...(groupId
+                  ? { groupInfo: { groupId, groupName: "Fixture", type: "DELIVER" } }
+                  : {}),
+              },
             },
-          },
-        }),
-      });
+          }),
+        });
+      }
       const raw = await fs.readFile(file, "utf8");
       expect(raw.match(/marker is indigo/g)).toHaveLength(1);
       const receipt = JSON.parse(raw.trimEnd().split("\n").at(-1)!);
       expect(receipt.data).toMatchObject({
-        messageId: "fresh",
+        messageId: legacy ? "a" : "fresh",
         hash: createHash("sha256").update("marker is indigo").digest("hex"),
       });
       expect(receipt.data.text).toBeUndefined();
       expect(await sidecars()).toEqual([]);
       retireVisibleSidecars(deps.cfg, { OPENCLAW_STATE_DIR: path.dirname(rig.store) });
       monitor = createSignalEventHandler(deps);
-      expect(await rig.ops.prepare!(controller.signal)).toBe(true);
+      expect(await rig.ops.prepare!(controller.signal)).toBe(legacy ? true : "partial");
       await rig.ops.catchUp!(controller.signal, []);
       const say = vi.fn();
       await rig.ops.answer(

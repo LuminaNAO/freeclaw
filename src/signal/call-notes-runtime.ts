@@ -156,7 +156,12 @@ export function startSignalCallNotes(params: {
    * allowFrom or groupPolicy / groupAllowFrom, and the trust gate), the same check that decides
    * whether the transcript reaches the session. No call allow list (operator, 13 Dec 2026).
    */
-  visible?: (key: string, chat: string, storePath: string) => readonly string[];
+  visible?: (
+    key: string,
+    chat: string,
+    storePath: string,
+    partial?: () => void,
+  ) => readonly string[];
   checkCallConversation: (conversation: CallConversation) => Promise<CallConversationAccess>;
   injectCallTranscript: (p: {
     peer: CallNotesPeer;

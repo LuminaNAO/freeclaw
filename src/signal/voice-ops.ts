@@ -46,7 +46,12 @@ export function voiceOps(params: {
   synthesis?: { python: string; companion: string };
   portal?: ReturnType<typeof speechPortal>;
   transcribe: (filePath: string) => Promise<CallNotesTranscription>;
-  visible?: (key: string, chat: string, storePath: string) => readonly string[];
+  visible?: (
+    key: string,
+    chat: string,
+    storePath: string,
+    partial?: () => void,
+  ) => readonly string[];
   allowed: VoiceOps["allowed"];
   log: VoiceOps["log"];
   fail: VoiceOps["fail"];
@@ -230,11 +235,15 @@ export function voiceOps(params: {
         () => void cleanup().catch(() => params.log("voice why=cleanup-failed")),
         { once: true },
       );
+      let partial = false;
       const lines =
         params.visible?.(
           route.sessionKey,
           conversation.kind === "direct" ? `uuid:${conversation.peer.id}` : target,
           resolveStorePath(cfg.session?.store, { agentId }),
+          () => {
+            partial = true;
+          },
         ) ?? [];
       sessions.set(signal, session);
       if (!lines.length) {
@@ -251,7 +260,7 @@ export function voiceOps(params: {
         await cleanup();
         throw err;
       }
-      return true;
+      return partial ? "partial" : true;
     },
     catchUp: async (signal, history) => {
       const session = sessions.get(signal);

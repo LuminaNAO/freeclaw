@@ -8,7 +8,7 @@ import {
   updateSessionStore,
 } from "../config/sessions.js";
 import { resolveSessionFilePath } from "../config/sessions/paths.js";
-import { wireHash, wireReference } from "./wire-reference.js";
+import { upgradeScope, wireHash, wireReference } from "./wire-reference.js";
 
 // Only the Signal monitor and confirmed note delivery produce wire receipts.
 // Never infer delivery or sender identity from a model role or prompt envelope.
@@ -144,7 +144,7 @@ export function visibleSignalTurns(
     }
     return session.sessionId;
   }
-  function read(key: string, target: string, storePath: string): string[] {
+  function read(key: string, target: string, storePath: string, partial?: () => void): string[] {
     try {
       const session = current(storePath, key);
       if (!session) {
@@ -153,6 +153,14 @@ export function visibleSignalTurns(
       }
       const digest = scope(storePath, key, target, session.sessionId);
       const rows = log(session);
+      const priorScope = upgradeScope(
+        path.resolve(storePath),
+        key,
+        session.sessionId,
+        wireHash(
+          JSON.stringify([accountId, account, uuid, key, normalizeSignalMessagingTarget(target)]),
+        ),
+      );
       const reasons = new Set<string>();
       if (!rows.length) {
         reasons.add("missing-log");
@@ -162,14 +170,18 @@ export function visibleSignalTurns(
       const lines: string[] = [];
       const receipts = new Set<number>();
       const messages = new Map();
+      const unverified = new Set<string>();
       for (const row of rows) {
         if (row.type === "message") {
           messages.set(row.id, row.message);
+          if (row.message?.role === "user") {
+            unverified.add(row.id);
+          }
         }
         if (row.type !== "custom" || row.customType !== customType) {
           continue;
         }
-        if (row.data?.scope !== digest) {
+        if (row.data?.scope !== digest && row.data?.scope !== priorScope) {
           reasons.add("scope-mismatch");
           continue;
         }
@@ -208,6 +220,9 @@ export function visibleSignalTurns(
           reasons.add(typeof text !== "string" ? "invalid-reference" : "sensitive");
           continue;
         }
+        if (messageId) {
+          unverified.delete(messageId);
+        }
         lines.push(
           JSON.stringify({ receipt, speaker, text: text.slice(0, receipt ? 12000 : 4000) }),
         );
@@ -217,6 +232,10 @@ export function visibleSignalTurns(
       }
       if (!lines.length && rows.length > 1 && !reasons.size) {
         reasons.add(messages.size ? "unverified-messages" : "no-wire-evidence");
+      }
+      if (lines.length && unverified.size) {
+        reasons.add("unverified-messages");
+        partial?.();
       }
       reasons.forEach(skipped);
       return lines;

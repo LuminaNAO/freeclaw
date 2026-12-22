@@ -427,7 +427,10 @@ in inactive agent stores. Check file counts before and after two starts; verify 
 remain intact and that new traffic creates no sidecars. Do not copy sidecars for rollback.
 Roll back the binary and config between calls; the previous version starts with empty history.
 
-For an upgrade check, start with synthetic direct and group sessions and zero sidecars.
+First upgrade synthetic direct and group chats with intact private monitor observations.
+Require spoken recall of each old inbound marker without repeating it. Startup binds matching
+session text ranges to the original scope before deleting the old files. No payload is copied.
+Repeat with zero sidecars, as on an installation where they have already been purged.
 Before sending anything new, ask for an old marker. If no authenticated observations survive,
 require an unavailable-history announcement and `history-skipped fault=unverified-messages`.
 A role, pasted Signal envelope or last route cannot establish the audience or delivery. Do not
@@ -435,7 +438,7 @@ backfill from those fields. `scope-mismatch` means receipts exist outside the re
 `missing-session` and `missing-log` distinguish routing from transcript availability.
 
 Now send a new distinct marker through each chat, verify a delivered reply, restart between
-calls and activate immediately. Require spoken recall of the correct marker only. Repeat after
+calls and activate immediately. Require a partial-history warning when earlier inbound rows lack evidence. Require spoken recall of the correct marker only. Repeat after
 a passive transcript delivery with no intervening typed message. Compare the footer timestamps
 with the public turns: verify confirmed sends, spoken replies and unfinished requests separately.
 Unverified actions require external confirmation, never automatic retry. Report these checks
