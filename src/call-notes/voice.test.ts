@@ -350,7 +350,9 @@ it("never promotes ambient inactive group requests and accepts named speech with
   await t.say("please send the invoices");
   await t.say("Alex, could you write this down?");
   await t.say("Sam, reconcile those invoices tomorrow");
-  expect(t.request.mock.calls).toEqual([[2, "alice", "Sam, reconcile those invoices tomorrow"]]);
+  expect(t.request.mock.calls).toEqual([
+    [2, "alice", "Sam, reconcile those invoices tomorrow", expect.any(Number)],
+  ]);
   t.session.close();
 });
 it("keeps named corrections during quiet for review without answering", async () => {
@@ -358,7 +360,12 @@ it("keeps named corrections during quiet for review without answering", async ()
   await t.say("interactive mode on");
   await t.say("please stay quiet");
   await t.say("Sam, cancel the invoice");
-  expect(t.request).toHaveBeenCalledWith(expect.any(Number), "alice", "Sam, cancel the invoice");
+  expect(t.request).toHaveBeenCalledWith(
+    expect.any(Number),
+    "alice",
+    "Sam, cancel the invoice",
+    expect.any(Number),
+  );
   expect(t.answer).not.toHaveBeenCalled();
   t.session.close();
 });
@@ -427,7 +434,12 @@ it("prepare failure logs the stage, says so truthfully, stays off and keeps note
   expect(t.catchUp).not.toHaveBeenCalled();
   await t.say("Sam, is anyone there?");
   expect(t.answer).not.toHaveBeenCalled();
-  expect(t.request).toHaveBeenCalledWith(expect.any(Number), "alice", "Sam, is anyone there?");
+  expect(t.request).toHaveBeenCalledWith(
+    expect.any(Number),
+    "alice",
+    "Sam, is anyone there?",
+    expect.any(Number),
+  );
   expect(t.transcribe).toHaveBeenCalledTimes(2);
   expect(t.fail).not.toHaveBeenCalled();
   t.session.close();
@@ -509,7 +521,12 @@ it("off during activation cancels cleanly with no late listening line or failure
   expect(logs(t).some((m) => /context-failed|why=ready/u.test(m))).toBe(false);
   await t.say("Sam, anything?");
   expect(t.answer).not.toHaveBeenCalled();
-  expect(t.request).toHaveBeenCalledWith(expect.any(Number), "alice", "Sam, anything?");
+  expect(t.request).toHaveBeenCalledWith(
+    expect.any(Number),
+    "alice",
+    "Sam, anything?",
+    expect.any(Number),
+  );
   t.session.close();
 });
 it("the spoken failure line cannot re-trigger activation through echo", async () => {
@@ -644,6 +661,7 @@ it("keeps listening and retains verified requests when the configured voice reje
     expect.any(Number),
     "alice",
     "Sam please send the minutes",
+    expect.any(Number),
   );
   expect(t.human).toHaveBeenCalledTimes(3);
   expect(t.played).not.toHaveBeenCalled();

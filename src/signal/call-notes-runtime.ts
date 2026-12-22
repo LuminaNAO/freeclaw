@@ -442,6 +442,7 @@ export function startSignalCallNotes(params: {
                   ...ops,
                   hangup,
                   request: notes.request,
+                  observeAnswer: notes.observeAnswer,
                   outcome: notes.outcome,
                   human: notes.human,
                   played: (at, pcm, text) =>

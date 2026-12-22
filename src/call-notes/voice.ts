@@ -35,6 +35,7 @@ export type VoiceOps = {
   transcribe: (pcm: Buffer, signal: AbortSignal, rate?: number) => Promise<string>;
   prepare?: (signal: AbortSignal) => Promise<boolean | void>;
   catchUp?: (signal: AbortSignal, history: readonly string[]) => Promise<void> | void;
+  observeAnswer?: (seq: number, from: number) => void;
   request?: (seq: number, speaker: string, text: string, from: number) => void;
   hangup?: () => void;
   outcome?: (seq: number, result: VoiceOutcome) => void;
@@ -140,7 +141,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   const lifetime = new AbortController();
   let commands = Promise.resolve();
   let controller = new AbortController();
-  type Live = { speaker: string; text: string; seq: number };
+  type Live = { speaker: string; text: string; seq: number; from: number };
   type Activation = {
     life: AbortController;
     work: AbortController;
@@ -267,7 +268,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     a.busy = true;
     try {
       while (a === active && !pending && a.queue.length) {
-        const { speaker, text, seq } = a.queue.shift()!;
+        const { speaker, text, seq, from } = a.queue.shift()!;
         const signal = controller.signal,
           id = generation;
 
@@ -332,6 +333,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
               }
             }
           }
+          ops.observeAnswer?.(seq, from);
           ops.outcome?.(seq, "started");
           const work = ops.answer(
             {
@@ -700,14 +702,14 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
             normalized,
           )
         ) {
-          active.fragment = { speaker, text, seq };
+          active.fragment = { speaker, text, seq, from };
           return;
         }
         const fragment = active.fragment;
         active.fragment = undefined;
         const speech = fragment?.speaker === speaker ? `${fragment.text} ${text}` : text;
         candidate(seq, speech);
-        active.queue.push({ speaker, text: speech, seq });
+        active.queue.push({ speaker, text: speech, seq, from });
       }
     } catch {
       if (!signal.aborted && stage === "transcription") {

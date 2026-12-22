@@ -74,6 +74,7 @@ for (const kind of ["direct", "group"] as const) {
           played,
           human,
           request: notes.request,
+          observeAnswer: notes.observeAnswer,
           outcome: notes.outcome,
         },
       );
@@ -161,4 +162,16 @@ it("links work and outstanding requests to public speech without copying private
   expect(footer).toContain("[1:05] action unverified; confirm externally, do not retry");
   expect(footer).toContain("[1:11] review request (interrupted)");
   expect(footer).not.toMatch(/private|secret/u);
+});
+
+it("reports unnamed group playback without authorizing a follow-up", async () => {
+  const notes = voiceNotes(1000, () => "fixture");
+  notes.observeAnswer(2, 7000);
+  notes.outcome(2, "played");
+  const ledger = notes.takeRequests();
+  expect(agentNotes(ledger)).toContain("[0:06] reply spoken");
+  const allowed = vi.fn();
+  const review = await callReview({ kind: "group", groupId: "fixture" }, ledger, "", allowed);
+  expect(allowed).not.toHaveBeenCalled();
+  expect(review.readOnly).toBe(true);
 });

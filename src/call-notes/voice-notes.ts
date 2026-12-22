@@ -32,6 +32,7 @@ export function voiceNotes(
     {
       speaker: string;
       text: string;
+      observationOnly?: boolean;
       startMs?: number;
       reply: VoiceOutcome | "pending";
       action?: "tool-uncertain" | "send-confirmed";
@@ -44,6 +45,19 @@ export function voiceNotes(
         text,
         reply: "pending",
         startMs: from === undefined ? undefined : at(from),
+      });
+    }
+  }
+  // Playback is public evidence, not permission to promote a quote or an
+  // unnamed group turn to a follow-up request.
+  function observeAnswer(seq: number, from: number) {
+    if (!requests.has(seq)) {
+      requests.set(seq, {
+        speaker: "",
+        text: "",
+        observationOnly: true,
+        reply: "started",
+        startMs: at(from),
       });
     }
   }
@@ -236,6 +250,7 @@ export function voiceNotes(
   }
   return {
     request,
+    observeAnswer,
     outcome,
     takeRequests,
     human,

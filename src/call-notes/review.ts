@@ -21,7 +21,7 @@ export function agentNotes(requests: Requests) {
     }
     if (item.action === "tool-uncertain") {
       pending.push(`${ref} action unverified; confirm externally, do not retry`);
-    } else if (!item.action && item.reply !== "played") {
+    } else if (!item.observationOnly && !item.action && item.reply !== "played") {
       pending.push(
         `${ref} review request (${item.reply === "started" ? "reply incomplete" : item.reply})`,
       );
@@ -38,6 +38,8 @@ export async function callReview(
   document: string,
   allowed: (conversation: CallConversation) => Promise<string | undefined>,
 ) {
+  const observedAction = requests.some((item) => item.observationOnly && item.action);
+  requests = requests.filter((item) => !item.observationOnly);
   const speakers = new Map<string, CallConversation>();
   for (const { speaker } of requests) {
     if (speakers.has(speaker) || (origin.kind === "direct" && speaker !== origin.peer.id)) {
@@ -61,6 +63,7 @@ export async function callReview(
   );
   const oversized = Buffer.byteLength(data) > 64000;
   const readOnly =
+    observedAction ||
     !single ||
     oversized ||
     lines.some((item) => item.action !== undefined || item.reply === "suppressed") ||

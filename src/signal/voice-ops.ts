@@ -355,7 +355,17 @@ export function voiceOps(params: {
           }
           signal.throwIfAborted();
           activation.throwIfAborted();
-          if (tool) {
+          if (
+            tool &&
+            ![
+              "read",
+              "memory_search",
+              "memory_get",
+              "web_search",
+              "web_fetch",
+              "session_status",
+            ].includes(tool)
+          ) {
             attempts++;
             action?.("tool-uncertain");
           }
