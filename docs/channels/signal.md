@@ -427,6 +427,20 @@ in inactive agent stores. Check file counts before and after two starts; verify 
 remain intact and that new traffic creates no sidecars. Do not copy sidecars for rollback.
 Roll back the binary and config between calls; the previous version starts with empty history.
 
+For an upgrade check, use synthetic direct and group sessions. Before sending anything new,
+activate and ask for an old marker. Record a failed legacy recall separately: `history-skipped
+fault=unverified-messages` means the log has model messages but no authenticated wire evidence.
+A role, pasted Signal envelope or last route cannot establish the audience or delivery. Do not
+backfill from those fields. `scope-mismatch` means receipts exist outside the requested scope;
+`missing-session` and `missing-log` distinguish routing from transcript availability.
+
+Now send a new distinct marker through each chat, verify a delivered reply, restart between
+calls and activate immediately. Require spoken recall of the correct marker only. Repeat after
+a passive transcript delivery with no intervening typed message. Compare the footer timestamps
+with the public turns: verify confirmed sends, spoken replies and unfinished requests separately.
+Unverified actions require external confirmation, never automatic retry. Report these checks
+separately from the pre-upgrade result. Never attach session files to a report.
+
 Ordinary speech queues without cutting playback. Say “stop speaking” to cut the current reply, not work or future replies. “Interrupt” is ordinary speech.
 “Just listen” silences replies; “stop listening” restores them for new turns. Quoted controls,
 help questions and playback echoes are not commands. “Hang up the call” disconnects even in passive mode.
