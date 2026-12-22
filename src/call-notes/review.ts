@@ -22,6 +22,15 @@ export function agentNotes(requests: Requests) {
     if (item.action === "tool-uncertain") {
       pending.push(`${ref} action unverified; confirm externally, do not retry`);
     } else if (!item.observationOnly && !item.action && item.reply !== "played") {
+      // Passive facts remain in the chronological ledger, not the public task list.
+      if (
+        item.reply === "pending" &&
+        !/\?|\b(?:please|(?:can|could|will|would) you)\b|^(?:send|tell|remind|check|find|write|book|schedule|call|look up|what|when|where|why|how|who)\b/iu.test(
+          item.text,
+        )
+      ) {
+        continue;
+      }
       pending.push(
         `${ref} review request (${item.reply === "started" ? "reply incomplete" : item.reply})`,
       );

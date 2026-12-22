@@ -434,7 +434,10 @@ Repeat with zero sidecars, as on an installation where they have already been pu
 Before sending anything new, ask for an old marker. If no authenticated observations survive,
 require an unavailable-history announcement and `history-skipped fault=unverified-messages`.
 A role, pasted Signal envelope or last route cannot establish the audience or delivery. Do not
-backfill from those fields. `scope-mismatch` means receipts exist outside the requested scope;
+backfill from those fields. Pre-cycles messages whose only evidence was already purged
+cannot be recovered. Do not recreate caches. Chats written on cycles must still be recalled
+on the first call, without a partial-history warning if all inbound rows have receipts.
+Verify a requested in-call send reaches only the originating DM or exact group, once. `scope-mismatch` means receipts exist outside the requested scope;
 `missing-session` and `missing-log` distinguish routing from transcript availability.
 
 Now send a new distinct marker through each chat, verify a delivered reply, restart between

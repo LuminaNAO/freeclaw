@@ -192,3 +192,13 @@ it("grounds review in completed playback, not inferred answers", async () => {
   expect(review.text).toContain('"emitted":["I do not know."]');
   expect(review.text).not.toContain("Tuesday");
 });
+
+it("keeps passive facts out of unfinished work without dropping outstanding requests", () => {
+  const notes = voiceNotes(1000, () => "fixture");
+  notes.request(1, "alice", "The locker color is purple.", 2000);
+  notes.request(2, "alice", "The locker number is 7.", 3000);
+  notes.request(3, "alice", "Please check the schedule.", 4000);
+  const footer = agentNotes(notes.takeRequests());
+  expect(footer).toContain("[0:03] review request (pending)");
+  expect(footer).not.toMatch(/0:0[12]/u);
+});

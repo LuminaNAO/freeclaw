@@ -171,18 +171,31 @@ export function visibleSignalTurns(
       const receipts = new Set<number>();
       const messages = new Map();
       const unverified = new Set<string>();
+      // Cycles appended the scoped wire text before the runner persisted its
+      // user envelope. Consume it once, on the next user row only. Never project
+      // the envelope itself or use a later receipt to clear an older gap.
+      let inbound: string | undefined;
       for (const row of rows) {
         if (row.type === "message") {
           messages.set(row.id, row.message);
           // The runner stores our own review prompts as user rows. Never
           // infer this from a prompt prefix that a sender could reproduce.
           if (row.message?.role === "user" && row.message.provenance?.kind !== "internal_system") {
-            unverified.add(row.id);
+            const content = row.message.content;
+            const body = typeof content === "string" ? content : content?.at?.(-1)?.text;
+            if (
+              !inbound ||
+              !(body === inbound || (typeof body === "string" && body.endsWith(`\n\n${inbound}`)))
+            ) {
+              unverified.add(row.id);
+            }
+            inbound = undefined;
           }
         }
         if (row.type !== "custom" || row.customType !== customType) {
           continue;
         }
+        inbound = undefined;
         if (row.data?.scope !== digest && row.data?.scope !== priorScope) {
           reasons.add("scope-mismatch");
           continue;
@@ -224,6 +237,8 @@ export function visibleSignalTurns(
         }
         if (messageId) {
           unverified.delete(messageId);
+        } else if (!receipt) {
+          inbound = text;
         }
         lines.push(
           JSON.stringify({ receipt, speaker, text: text.slice(0, receipt ? 12000 : 4000) }),

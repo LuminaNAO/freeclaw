@@ -16,7 +16,7 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
   const activation = new AbortController();
   try {
     const store = path.join(root, "sessions.json");
-    const key = "agent:main:signal:group:fixture";
+    const key = "agent:main:signal:group:FiXture=";
     const original = JSON.stringify({
       [key]: { sessionId: "original", updatedAt: 1, execAsk: "always", execSecurity: "deny" },
     });
@@ -32,7 +32,7 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
       root,
       settings: {},
       accountId: "test",
-      conversation: { kind: "group", groupId: "fixture", startedBy: { id: "owner" } },
+      conversation: { kind: "group", groupId: "FiXture=", startedBy: { id: "owner" } },
       visible: () => ["chat marker"],
       log: vi.fn(),
       fail: vi.fn(),
@@ -68,8 +68,8 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
       senderIsOwner: false,
       senderId: "uuid:member",
       agentAccountId: "test",
-      groupId: "fixture",
-      messageTo: "group:fixture",
+      groupId: "FiXture=",
+      messageTo: "group:FiXture=",
       sessionId: first.sessionId,
       sessionFile: first.sessionFile,
       disableMessageTool: false,
@@ -100,15 +100,69 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
     });
     expect(await ask("What's in the report?")).toEqual([["It covers costs."]]);
     expect(await ask("Explain the document")).toEqual([["summary"]]);
+    const delivered = vi.fn();
+    for (const destination of [
+      { target: "signal:alice" },
+      { to: "group:fixture=" },
+      { channelId: "group:FiXture%3D" },
+      { target: "group:FiXture=", to: "signal:alice" },
+      { target: "group:FiXture%3D" },
+    ]) {
+      run.mockImplementationOnce(async (params) => {
+        await expect(
+          params.singlePassToolGuard!("message", { action: "send", ...destination }).then(
+            delivered,
+          ),
+        ).rejects.toThrow("scoped");
+        await params.onBlockReply?.({ text: "Sent." });
+        return { meta: {}, payloads: [{ text: "Sent." }], didSendViaMessagingTool: true };
+      });
+      expect(await ask("Send to this chat")).toEqual([["I couldn’t verify delivery."]]);
+    }
+    expect(delivered).not.toHaveBeenCalled();
+    expect(action).not.toHaveBeenCalled();
     run.mockImplementationOnce(async (params) => {
+      await params.singlePassToolGuard!("message", { action: "send", target: "group:FiXture=" });
+      return {
+        meta: {},
+        payloads: [],
+        didSendViaMessagingTool: true,
+        messagingToolSentTargets: [{ tool: "message", provider: "signal", to: "group:FiXture%3D" }],
+      };
+    });
+    expect(await ask("Send to this chat")).toEqual([["I couldn’t verify delivery."]]);
+    expect(action.mock.calls).toEqual([["tool-uncertain"]]);
+    action.mockClear();
+    run.mockImplementationOnce(async (params) => {
+      const input = { action: "send", message: "booked" };
+      await params.singlePassToolGuard!("message", input);
+      expect(input).toHaveProperty("target", params.currentChannelId);
+      return {
+        meta: {},
+        payloads: [],
+        didSendViaMessagingTool: true,
+        messagingToolSentTexts: ["booked"],
+      };
+    });
+    expect(await ask("Send to this chat")).toEqual([["Sent."]]);
+    action.mockClear();
+    run.mockImplementationOnce(async (params) => {
+      await expect(
+        params.singlePassToolGuard!("message", { action: "send", target: "signal:alice" }),
+      ).rejects.toThrow("scoped");
       await params.singlePassToolGuard!("message", {
         action: "send",
         channel: "signal",
         accountId: "test",
-        target: "fixture",
+        target: "group:FiXture=",
       });
       await params.onBlockReply?.({ text: "Private body" });
-      return { meta: {}, payloads: [{ text: "Private body" }], didSendViaMessagingTool: true };
+      return {
+        meta: {},
+        payloads: [{ text: "Private body" }],
+        didSendViaMessagingTool: true,
+        messagingToolSentTargets: [{ tool: "message", provider: "signal", to: "group:FiXture=" }],
+      };
     });
     expect(await ask("Could you let the family know we're running late?")).toEqual([["Sent."]]);
     expect(action.mock.calls).toEqual([["tool-uncertain"], ["send-confirmed"]]);

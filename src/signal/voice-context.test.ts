@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { SessionManager } from "@mariozechner/pi-coding-agent";
-import { it, expect } from "vitest";
+import { it, expect, vi } from "vitest";
 import { prepareSessionManagerForRun } from "../agents/pi-embedded-runner/session-manager-init.js";
 import { visibleSignalTurns } from "./voice-context.js";
 it("isolates monitor accounts, exact group targets and session resets without reading private JSONL", () => {
@@ -175,5 +175,40 @@ it("projects only exact observed ranges and rejects changed references", () => {
     expect(scope.read(key, "group:Ab", store)).toHaveLength(1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("matches a cycles text receipt to one following enveloped user turn, never a duplicate or another scope", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cycles-text-"));
+  try {
+    const store = path.join(root, "sessions.json");
+    const key = "agent:test:signal:group:ab";
+    fs.writeFileSync(store, JSON.stringify({ [key]: { sessionId: "current", updatedAt: 1 } }));
+    const visible = visibleSignalTurns("test");
+    const file = path.join(root, "current.jsonl");
+    const user = (id: string) =>
+      fs.appendFileSync(
+        file,
+        JSON.stringify({
+          type: "message",
+          id,
+          message: {
+            role: "user",
+            content: [{ type: "text", text: "hidden envelope\n\nfruit is mango" }],
+          },
+        }) + "\n",
+      );
+    visible.append(store, key, "group:Ab", "Alice", "fruit is mango");
+    user("first");
+    const partial = vi.fn();
+    const expected = [JSON.stringify({ speaker: "Alice", text: "fruit is mango" })];
+    expect(visible.read(key, "group:Ab", store, partial)).toEqual(expected);
+    expect(partial).not.toHaveBeenCalled();
+    visible.append(store, key, "group:ab", "Alice", "fruit is mango");
+    user("duplicate");
+    expect(visible.read(key, "group:Ab", store, partial)).toEqual(expected);
+    expect(partial).toHaveBeenCalledOnce();
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
