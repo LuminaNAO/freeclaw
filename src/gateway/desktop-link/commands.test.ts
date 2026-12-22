@@ -39,6 +39,7 @@ vi.mock("../session-utils.js", () => ({
   },
 }));
 
+const { readDesktopSessionStatus } = await import("./session-status.js");
 const { runDesktopCommand, DESKTOP_COMMAND_BUSY_TEXT } = await import("./commands.js");
 const { enqueueCommandInLane } = await import("../../process/command-queue.js");
 const { peekSystemEvents, resetSystemEventsForTest } = await import("../../infra/system-events.js");
@@ -151,6 +152,90 @@ describe("desktop commands (desktop-link §8)", () => {
     expect(mocks.compact).not.toHaveBeenCalled();
     expect(mocks.sendSignal).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["removed provider", "retired", "old", {}, "wide", 1_000_000],
+    ["changed ID", "local", "old", {}, "wide", 1_000_000],
+    ["stale window", "local", "wide", {}, "wide", 1_000_000],
+    [
+      "disallowed pin",
+      "local",
+      "old",
+      { providerOverride: "local", modelOverride: "old" },
+      "wide",
+      1_000_000,
+    ],
+    [
+      "valid pin",
+      "retired",
+      "old",
+      { providerOverride: "local", modelOverride: "small" },
+      "small",
+      200_000,
+    ],
+    ["session cap", "retired", "old", { contextLimit: 400_000 }, "wide", 400_000],
+    ["agent cap", "retired", "old", {}, "wide", 500_000],
+  ] as const)(
+    "keeps live and command status aligned: %s",
+    async (scenario, modelProvider, model, overrides, expected, limit) => {
+      const key = GROUP.replace("agent:main:", "agent:other:");
+      setup(
+        {
+          [key]: {
+            modelProvider,
+            model,
+            contextTokens: 200_000,
+            totalTokens: 250_000,
+            totalTokensFresh: true,
+            ...overrides,
+          },
+        },
+        {
+          agents: {
+            defaults: {
+              model: { primary: "local/small" },
+              models: { "local/wide": { alias: "wide" }, "local/small": { alias: "small" } },
+              contextTokens: scenario === "agent cap" ? 500_000 : undefined,
+            },
+            list: [{ id: "main" }, { id: "other", model: "local/wide" }],
+          },
+          models: {
+            providers: {
+              local: {
+                baseUrl: "https://example.invalid",
+                models: ["small", "wide"].map((id) => ({
+                  id,
+                  name: id,
+                  contextWindow: id === "wide" ? 1_000_000 : 200_000,
+                  reasoning: false,
+                  input: ["text"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  maxTokens: 4096,
+                })),
+              },
+            },
+          },
+        },
+      );
+      const { cfg, store } = mocks.loaded!;
+      const before = structuredClone(store);
+      const fields = {
+        model: `local/${expected}`,
+        modelAlias: expected,
+        contextUsed: 250_000,
+        contextLimit: limit,
+      };
+      expect(readDesktopSessionStatus(key, cfg, store[key])).toMatchObject(fields);
+      const res = await runDesktopCommand({ sessionKey: key, command: "status", signalId: A });
+      expect(res.status).toMatchObject(fields);
+      expect(res.text).toContain(`Model: local/${expected}`);
+      expect(res.text).toContain(
+        `Context: 250k/${limit === 1_000_000 ? "1.0m" : `${limit / 1000}k`}`,
+      );
+      expect(store).toEqual(before);
+      expect(JSON.parse(fs.readFileSync(storePath, "utf8"))).toEqual(before);
+    },
+  );
 
   it("status returns the /status data structured and as one plain block", async () => {
     setup({

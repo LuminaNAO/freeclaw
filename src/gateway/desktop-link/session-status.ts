@@ -1,3 +1,4 @@
+import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import { modelKey, parseModelRef, resolveThinkingDefault } from "../../agents/model-selection.js";
 import { getFollowupQueueDepth } from "../../auto-reply/reply/queue/enqueue.js";
@@ -6,7 +7,7 @@ import type { OpenClawConfig } from "../../config/config.js";
 import { resolveFreshSessionTotalTokens } from "../../config/sessions/types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { resolveSessionContextWindowSummary } from "../../sessions/context-limit-summary.js";
-import { resolveSessionModelRef } from "../session-utils.js";
+import { resolveEffectiveSessionModel } from "../../sessions/effective-model.js";
 import type { DesktopStoredStatus } from "./protocol.js";
 
 /**
@@ -43,7 +44,12 @@ export function readDesktopSessionStatus(
   entry?: SessionEntry,
 ): DesktopStoredStatus {
   try {
-    const ref = resolveSessionModelRef(cfg, entry, undefined);
+    const ref = resolveEffectiveSessionModel({
+      cfg,
+      entry,
+      sessionKey,
+      agentId: resolveSessionAgentId({ config: cfg, sessionKey }),
+    });
     const thinking =
       entry?.thinkingLevel ??
       resolveThinkingDefault({ cfg, provider: ref.provider, model: ref.model });

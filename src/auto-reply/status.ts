@@ -1,17 +1,13 @@
 import fs from "node:fs";
-import { resolveContextTokensForModel } from "../agents/context.js";
-import { DEFAULT_CONTEXT_TOKENS, DEFAULT_MODEL, DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { resolveSessionAgentId } from "../agents/agent-scope.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { resolveModelAuthMode } from "../agents/model-auth.js";
 import {
   buildModelAliasIndex,
-  resolveConfiguredModelRef,
+  type ModelRef,
   resolveModelRefFromString,
 } from "../agents/model-selection.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox.js";
-import {
-  applySessionContextLimitToTokens,
-  normalizeSessionContextLimit,
-} from "../agents/session-context-limit.js";
 import type { SkillCommandSpec } from "../agents/skills.js";
 import { derivePromptTokens, normalizeUsage, type UsageLike } from "../agents/usage.js";
 import { resolveChannelModelOverride } from "../channels/model-overrides.js";
@@ -30,6 +26,7 @@ import type { MediaUnderstandingDecision } from "../media-understanding/types.js
 import { listPluginCommands } from "../plugins/commands.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import { resolveSessionContextWindowSummary } from "../sessions/context-limit-summary.js";
+import { resolveEffectiveSessionModel } from "../sessions/effective-model.js";
 import {
   getTtsMaxLength,
   getTtsProvider,
@@ -74,6 +71,7 @@ type QueueStatus = {
 type StatusArgs = {
   config?: OpenClawConfig;
   agent: AgentConfig;
+  effectiveModel?: ModelRef;
   agentId?: string;
   sessionEntry?: SessionEntry;
   sessionKey?: string;
@@ -417,34 +415,23 @@ const formatVoiceModeLine = (
 export function buildStatusMessage(args: StatusArgs): string {
   const now = args.now ?? Date.now();
   const entry = args.sessionEntry;
-  const selectionConfig = {
+  const contextConfig: OpenClawConfig = {
+    ...args.config,
     agents: {
-      defaults: args.agent ?? {},
+      ...args.config?.agents,
+      defaults: { ...args.config?.agents?.defaults, ...args.agent },
     },
-  } as OpenClawConfig;
-  const contextConfig = args.config
-    ? ({
-        ...args.config,
-        agents: {
-          ...args.config.agents,
-          defaults: {
-            ...args.config.agents?.defaults,
-            ...args.agent,
-          },
-        },
-      } as OpenClawConfig)
-    : ({
-        agents: {
-          defaults: args.agent ?? {},
-        },
-      } as OpenClawConfig);
-  const resolved = resolveConfiguredModelRef({
-    cfg: selectionConfig,
-    defaultProvider: DEFAULT_PROVIDER,
-    defaultModel: DEFAULT_MODEL,
-  });
-  const selectedProvider = entry?.providerOverride ?? resolved.provider ?? DEFAULT_PROVIDER;
-  const selectedModel = entry?.modelOverride ?? resolved.model ?? DEFAULT_MODEL;
+  };
+  const { provider: selectedProvider, model: selectedModel } =
+    args.effectiveModel ??
+    resolveEffectiveSessionModel({
+      cfg: contextConfig,
+      entry,
+      sessionKey: args.sessionKey ?? "",
+      agentId:
+        args.agentId ??
+        resolveSessionAgentId({ config: contextConfig, sessionKey: args.sessionKey }),
+    });
   const modelRefs = resolveSelectedAndActiveModel({
     selectedProvider,
     selectedModel,
@@ -452,14 +439,14 @@ export function buildStatusMessage(args: StatusArgs): string {
   });
   let activeProvider = modelRefs.active.provider;
   let activeModel = modelRefs.active.model;
-  let contextTokens =
-    resolveContextTokensForModel({
-      cfg: contextConfig,
-      provider: activeProvider,
-      model: activeModel,
-      contextTokensOverride: entry?.contextTokens ?? args.agent?.contextTokens,
-      fallbackContextTokens: DEFAULT_CONTEXT_TOKENS,
-    }) ?? DEFAULT_CONTEXT_TOKENS;
+  // Last-run metadata still describes usage and fallback, not the next turn's window.
+  const summary = resolveSessionContextWindowSummary({
+    cfg: contextConfig,
+    provider: selectedProvider,
+    model: selectedModel,
+    entry,
+  });
+  const contextTokens = summary.tokens;
 
   let inputTokens = entry?.inputTokens;
   let outputTokens = entry?.outputTokens;
@@ -495,14 +482,6 @@ export function buildStatusMessage(args: StatusArgs): string {
           activeModel = logUsage.model;
         }
       }
-      if (!contextTokens && logUsage.model) {
-        contextTokens =
-          resolveContextTokensForModel({
-            cfg: contextConfig,
-            model: logUsage.model,
-            fallbackContextTokens: contextTokens ?? undefined,
-          }) ?? contextTokens;
-      }
       if (!inputTokens || inputTokens === 0) {
         inputTokens = logUsage.input;
       }
@@ -514,19 +493,10 @@ export function buildStatusMessage(args: StatusArgs): string {
 
   // Session context limit ARCH §1.2/§3.2: the session's own limit can only lower the window;
   // when it is the lowest, say so next to the model's own window.
-  let contextLimitNote = "";
-  if (normalizeSessionContextLimit(entry?.contextLimit) !== undefined) {
-    contextTokens = applySessionContextLimitToTokens(contextTokens, entry?.contextLimit);
-    const summary = resolveSessionContextWindowSummary({
-      cfg: args.config ?? contextConfig,
-      provider: activeProvider,
-      model: activeModel,
-      entry,
-    });
-    if (summary.source === "sessionContextLimit" && contextTokens === summary.tokens) {
-      contextLimitNote = ` (limit; model ${formatTokenCount(summary.modelTokens)})`;
-    }
-  }
+  const contextLimitNote =
+    summary.source === "sessionContextLimit"
+      ? ` (limit; model ${formatTokenCount(summary.modelTokens)})`
+      : "";
 
   const thinkLevel =
     args.resolvedThink ?? args.sessionEntry?.thinkingLevel ?? args.agent?.thinkingDefault ?? "off";

@@ -11,7 +11,6 @@ import {
   resolveMainSessionAlias,
 } from "../../agents/tools/sessions-helpers.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import { toAgentModelListLike } from "../../config/model-input.js";
 import type { SessionEntry, SessionScope } from "../../config/sessions.js";
 import { logVerbose } from "../../globals.js";
 import {
@@ -60,7 +59,6 @@ export async function buildStatusReply(params: {
     storePath,
     provider,
     model,
-    contextTokens,
     resolvedThinkLevel,
     resolvedFastMode,
     resolvedVerboseLevel,
@@ -173,17 +171,8 @@ export async function buildStatusReply(params: {
     }).enabled;
   const statusText = buildStatusMessage({
     config: cfg,
-    agent: {
-      ...agentDefaults,
-      model: {
-        ...toAgentModelListLike(agentDefaults.model),
-        primary: `${provider}/${model}`,
-      },
-      contextTokens,
-      thinkingDefault: agentDefaults.thinkingDefault,
-      verboseDefault: agentDefaults.verboseDefault,
-      elevatedDefault: agentDefaults.elevatedDefault,
-    },
+    agent: agentDefaults,
+    effectiveModel: { provider, model },
     agentId: statusAgentId,
     sessionEntry,
     sessionKey,

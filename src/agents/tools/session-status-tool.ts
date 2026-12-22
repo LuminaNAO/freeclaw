@@ -27,6 +27,7 @@ import {
   parseContextLimitValue,
   setSessionContextLimit,
 } from "../../sessions/context-limit.js";
+import { resolveEffectiveSessionModel } from "../../sessions/effective-model.js";
 import { applyModelOverrideToSessionEntry } from "../../sessions/model-overrides.js";
 import { resolvePreferredSessionKeyForSessionIdMatches } from "../../sessions/session-id-resolution.js";
 import { resolveAgentDir } from "../agent-scope.js";
@@ -405,7 +406,14 @@ export function createSessionStatusTool(opts?: {
       }
 
       const agentDir = resolveAgentDir(cfg, agentId);
-      const providerForCard = resolved.entry.providerOverride?.trim() || configured.provider;
+      const effectiveModel = resolveEffectiveSessionModel({
+        cfg: modelConfig,
+        agentId,
+        entry: resolved.entry,
+        sessionKey: resolved.key,
+        store,
+      });
+      const providerForCard = effectiveModel.provider;
       const usageProvider = resolveUsageProviderId(providerForCard);
       let usageLine: string | undefined;
       if (usageProvider) {
@@ -458,18 +466,10 @@ export function createSessionStatusTool(opts?: {
         ? `🕒 Time: ${userTime} (${userTimezone})`
         : `🕒 Time zone: ${userTimezone}`;
 
-      const agentDefaults = cfg.agents?.defaults ?? {};
-      const defaultLabel = `${configured.provider}/${configured.model}`;
-      const agentModel =
-        typeof agentDefaults.model === "object" && agentDefaults.model
-          ? { ...agentDefaults.model, primary: defaultLabel }
-          : { primary: defaultLabel };
       const statusText = buildStatusMessage({
-        config: cfg,
-        agent: {
-          ...agentDefaults,
-          model: agentModel,
-        },
+        config: modelConfig,
+        agent: modelConfig.agents?.defaults ?? {},
+        effectiveModel,
         agentId,
         sessionEntry: resolved.entry,
         sessionKey: resolved.key,

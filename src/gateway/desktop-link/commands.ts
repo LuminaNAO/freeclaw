@@ -23,11 +23,10 @@ import type { MsgContext } from "../../auto-reply/templating.js";
 import { normalizeThinkLevel } from "../../auto-reply/thinking.js";
 import { readCollaborationStatus } from "../../collaboration/manager.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import { toAgentModelListLike } from "../../config/model-input.js";
 import { resolveFreshSessionTotalTokens, type SessionEntry } from "../../config/sessions.js";
-import { resolveSessionCompactionModel } from "../../infra/heartbeat-compaction.js";
 import { getQueueSize } from "../../process/command-queue.js";
 import { resolveSessionContextWindowSummary } from "../../sessions/context-limit-summary.js";
+import { resolveEffectiveSessionModel } from "../../sessions/effective-model.js";
 import { loadSessionEntry } from "../session-utils.js";
 import type { DesktopCollaborationStatus } from "./protocol.js";
 import { parseDesktopSessionTarget } from "./scope.js";
@@ -148,7 +147,7 @@ function authorizeAsHuman(params: {
 }
 
 function sessionModel(session: LoadedSession) {
-  return resolveSessionCompactionModel({
+  return resolveEffectiveSessionModel({
     cfg: session.cfg,
     agentId: session.agentId,
     sessionKey: session.sessionKey,
@@ -234,14 +233,8 @@ function runStatus(session: LoadedSession, signalId: string): DesktopCommandResu
   const isGroup = parseDesktopSessionTarget(sessionKey)?.kind === "group";
   const statusText = buildStatusMessage({
     config: cfg,
-    agent: {
-      ...agentDefaults,
-      model: {
-        ...toAgentModelListLike(agentDefaults.model),
-        primary: `${model.provider}/${model.model}`,
-      },
-      contextTokens: window.tokens,
-    },
+    agent: agentDefaults,
+    effectiveModel: model,
     agentId: session.agentId,
     sessionEntry: entry,
     sessionKey,

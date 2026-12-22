@@ -1,23 +1,9 @@
-/**
- * Heartbeat session compaction (docs/design/heartbeat-compaction.md §2).
- *
- * Before a heartbeat turn, compact the heartbeat session when its context is above the
- * threshold (§3), on the session's own model (§2.2, never heartbeat.model), only when the
- * session is idle and the gateway is not draining. Quiet: one log line, nothing sent to any chat.
- */
 import crypto from "node:crypto";
 import path from "node:path";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { resolveContextTokensForModel } from "../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../agents/defaults.js";
-import {
-  buildAllowedModelSet,
-  buildModelAliasIndex,
-  modelKey,
-  resolveDefaultModelForAgent,
-  resolveModelRefFromString,
-  resolveThinkingDefault,
-} from "../agents/model-selection.js";
+import { resolveThinkingDefault } from "../agents/model-selection.js";
 import {
   compactEmbeddedPiSession,
   isEmbeddedPiRunActive,
@@ -35,7 +21,6 @@ import {
   resolveMemoryFlushSettings,
 } from "../auto-reply/reply/memory-flush.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
-import { resolveChannelModelOverride } from "../channels/model-overrides.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {
   loadSessionStore,
@@ -47,7 +32,14 @@ import {
 import type { AgentDefaultsConfig } from "../config/types.agent-defaults.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getQueueSize } from "../process/command-queue.js";
-import { resolveThreadParentSessionKey } from "../sessions/session-key-utils.js";
+/**
+ * Heartbeat session compaction (docs/design/heartbeat-compaction.md §2).
+ *
+ * Before a heartbeat turn, compact the heartbeat session when its context is above the
+ * threshold (§3), on the session's own model (§2.2, never heartbeat.model), only when the
+ * session is idle and the gateway is not draining. Quiet: one log line, nothing sent to any chat.
+ */
+import { resolveEffectiveSessionModel as resolveSessionCompactionModel } from "../sessions/effective-model.js";
 import { formatErrorMessage } from "./errors.js";
 import { resolveHeartbeatCompactionThreshold } from "./heartbeat-compaction-threshold.js";
 import { isGatewayDraining } from "./session-stack.js";
@@ -56,6 +48,7 @@ const log = createSubsystemLogger("gateway/heartbeat");
 
 type HeartbeatConfig = AgentDefaultsConfig["heartbeat"];
 
+export { resolveSessionCompactionModel };
 export type SessionCompactionModel = { provider: string; model: string };
 
 export type HeartbeatCompactionOutcome =
@@ -101,86 +94,6 @@ export function isHeartbeatNothingToCompactPending(params: {
   }
   const regrowth = params.threshold * HEARTBEAT_NOTHING_TO_COMPACT_REGROWTH_SHARE;
   return params.tokens < record.tokens + regrowth;
-}
-
-/**
- * §2.2: the session's own model, i.e. the model a normal message to that session would run on:
- * the session's stored model override (or its parent's), else the channel model override, else
- * the agent default. A stored override outside the model allowlist falls through to the channel
- * override, then the agent default.
- *
- * This is the ONE resolver for the heartbeat compaction model, its threshold window (§3) and the
- * `openclaw status` line. It deliberately takes no heartbeat config: heartbeat.model (and any other
- * per-turn or per-job model) only picks the model of the heartbeat turn, never the compaction model.
- */
-export function resolveSessionCompactionModel(params: {
-  cfg: OpenClawConfig;
-  agentId: string;
-  sessionKey: string;
-  entry?: SessionEntry;
-  store?: Record<string, SessionEntry | undefined>;
-}): SessionCompactionModel {
-  const { cfg, agentId, entry } = params;
-  const defaults = resolveDefaultModelForAgent({ cfg, agentId });
-  const defaultProvider = defaults.provider;
-
-  const stored = resolveStoredOverride(entry, params.store, params.sessionKey);
-  if (stored) {
-    const provider = stored.provider || defaultProvider;
-    const allowlist = cfg.agents?.defaults?.models ?? {};
-    const allowed =
-      Object.keys(allowlist).length === 0 ||
-      buildAllowedModelSet({
-        cfg,
-        catalog: [],
-        defaultProvider,
-        defaultModel: defaults.model,
-        agentId,
-      }).allowedKeys.has(modelKey(provider, stored.model));
-    if (allowed) {
-      return { provider, model: stored.model };
-    }
-  }
-
-  const channelOverride = resolveChannelModelOverride({
-    cfg,
-    channel: entry?.channel ?? entry?.origin?.provider ?? entry?.lastChannel,
-    groupId: entry?.groupId,
-    groupChannel: entry?.groupChannel,
-    groupSubject: entry?.subject,
-    // A thread session inherits its parent group's channel override, like a normal message.
-    parentSessionKey: resolveThreadParentSessionKey(params.sessionKey),
-  });
-  if (channelOverride) {
-    const resolved = resolveModelRefFromString({
-      raw: channelOverride.model,
-      defaultProvider,
-      aliasIndex: buildModelAliasIndex({ cfg, defaultProvider }),
-    });
-    if (resolved) {
-      return { provider: resolved.ref.provider, model: resolved.ref.model };
-    }
-  }
-
-  return { provider: defaults.provider, model: defaults.model };
-}
-
-function resolveStoredOverride(
-  entry: SessionEntry | undefined,
-  store: Record<string, SessionEntry | undefined> | undefined,
-  sessionKey: string,
-): { provider?: string; model: string } | null {
-  const direct = entry?.modelOverride?.trim();
-  if (direct) {
-    return { provider: entry?.providerOverride?.trim() || undefined, model: direct };
-  }
-  const parentKey = resolveThreadParentSessionKey(sessionKey);
-  const parent = parentKey && parentKey !== sessionKey ? store?.[parentKey] : undefined;
-  const parentModel = parent?.modelOverride?.trim();
-  if (parentModel) {
-    return { provider: parent?.providerOverride?.trim() || undefined, model: parentModel };
-  }
-  return null;
 }
 
 /** W: the max context window of the given model (capped by agents.defaults.contextTokens). */
