@@ -53,7 +53,7 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON).each(["direct", "group"])(
         Buffer.alloc(40000),
         raw("What is two plus three?", 16000),
         Buffer.alloc(40000),
-        raw("interrupt", 16000),
+        raw("stop speaking", 16000),
         Buffer.alloc(40000),
         raw("interactive mode off", 16000),
         Buffer.alloc(32000),
@@ -117,7 +117,7 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON).each(["direct", "group"])(
             return [
               "interactive mode on",
               "What is two plus three?",
-              "interrupt",
+              "stop speaking",
               "interactive mode off",
             ][count++];
           },

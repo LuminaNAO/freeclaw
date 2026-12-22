@@ -427,7 +427,7 @@ in inactive agent stores. Check file counts before and after two starts; verify 
 remain intact and that new traffic creates no sidecars. Do not copy sidecars for rollback.
 Roll back the binary and config between calls; the previous version starts with empty history.
 
-Ordinary speech queues without cutting playback. Say “interrupt” to stop speech, not work.
+Ordinary speech queues without cutting playback. Say “stop speaking” to cut the current reply, not work or future replies. “Interrupt” is ordinary speech.
 “Just listen” silences replies; “stop listening” restores them for new turns. Quoted controls,
 help questions and playback echoes are not commands. “Hang up the call” disconnects even in passive mode.
 Call history is untrusted context, not a sequence of prompts. Tool checks use the current
@@ -454,7 +454,7 @@ First verify the actual TestClaw `messages.tts.kokoro.voice` (including any blen
 2. Alternate authorised speakers. Try an allowed fixture read, a denied action and an approval-
    gated harmless action. Deny, then separately allow once through normal approvals. Revoke
    while pending; check no execution or retry. Try overlap, denied members and device changes.
-3. Interrupt a long answer, turn off during loading, reactivate, then hang up mid-sentence.
+3. Say “stop speaking” during a long answer, turn off during loading, reactivate, then hang up mid-sentence.
    Compare received audio to one chronological transcript in the originating chat: both
    announcements, interrupted prefix only, final words and no duplicate replies. Timing measures
    frames emitted to the private transport, not remote receipt. Check timestamped `why=` stages,
@@ -467,7 +467,7 @@ First verify the actual TestClaw `messages.tts.kokoro.voice` (including any blen
    fixture DM and written report. Verify actual delivery once, no report readout or automatic echo.
    Ask “Summarize our written direct messages before this call.” Check two distinct written facts
    aloud, no group label or call-only marker. Say “Okay, interactive mode off”. Listen for one
-   “Goodbye”, then repeat off (silence). Speak a new note. Reactivate, turn off and interrupt
+   “Goodbye”, then repeat off (silence). Speak a new note. Reactivate, turn off and say “stop speaking” during
    the farewell. Verify only the emitted prefix and continued notes. Check five noisy pauses and a quiet final
    phrase against the recording. Verify a pending request beside a long transcript executes once.
 
@@ -475,7 +475,7 @@ First verify the actual TestClaw `messages.tts.kokoro.voice` (including any blen
    active, the other after a final off. Place unique markers before, between and after activations.
    Turn off during a delayed harmless send and again during preparation, reactivating immediately.
    Check each fresh briefing, permission denial and history recall. During long playback try noise,
-   ordinary speech, “how do I interrupt?”, then “interrupt”. Record activation-to-ready and
+   ordinary speech, “interrupt”, “how do I stop speaking?”, then “stop speaking”. Record activation-to-ready and
    end-of-keyword-to-last-frame milliseconds, noting group attribution settlement. Check exactly
    one send receipt, no stale speech, one chronological document with Agent notes and Unfinished
    work and one originating runner review **at disconnect only**. Repeat with a busy runner.

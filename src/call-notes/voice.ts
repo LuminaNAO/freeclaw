@@ -76,7 +76,11 @@ export function voiceControls(name: string) {
       effect: "silence interactive speech while continuing notes",
     },
     { id: "talk", phrases: ["stop listening"], effect: "leave quiet mode and answer new speech" },
-    { id: "cut", phrases: ["interrupt"], effect: "cut speech only, not work" },
+    {
+      id: "cut",
+      phrases: ["stop speaking"],
+      effect: "cut current speech only, not work or future replies",
+    },
   ] as const;
 }
 export function voiceBrief(name: string) {
@@ -111,7 +115,7 @@ function control(text: string, name: string) {
         if (name && final.replaceAll(" ", "") === words(phrase).replaceAll(" ", "")) {
           return id;
         }
-      } else if (id === "on" || id === "off" || id === "cut") {
+      } else if (id === "on" || id === "off") {
         if (` ${line} `.includes(` ${phrase} `)) {
           return id;
         }

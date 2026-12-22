@@ -40,7 +40,7 @@ vi.mock("../call-notes/voice-worker.js", async () => {
         for (const text of [
           "interactive mode on",
           "send invoice",
-          "interrupt",
+          "stop speaking",
           "cancel that",
           "write minutes",
           "which color was chosen?",

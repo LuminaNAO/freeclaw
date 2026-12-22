@@ -152,7 +152,7 @@ it("barge-in flushes playback immediately and invalidates late clauses", async (
   await t.say("tell me a story");
   expect(t.frame.mock.calls.length).toBeGreaterThan(1);
   const count = t.frame.mock.calls.length;
-  await t.say("interrupt");
+  await t.say("stop speaking");
   expect(t.stop).toHaveBeenLastCalledWith(0);
   expect(t.answer.mock.calls[0]?.[0].signal.aborted).toBe(false);
   finish();
@@ -277,7 +277,7 @@ it("discards late lookahead audio and never starts a third synthesis after barge
   );
   await t.say("tell me more");
   expect(t.synthesize).toHaveBeenCalledTimes(4);
-  await t.say("interrupt");
+  await t.say("stop speaking");
   const count = t.frame.mock.calls.length;
   late.resolve(Buffer.alloc(1920, 2));
   await delay(60);
@@ -546,7 +546,7 @@ it("barge-in records only emitted goodbye audio without a complete text", async 
   t.frame.mockClear();
   t.synthesize.mockResolvedValueOnce(Buffer.alloc(96000, 2));
   await t.say("interactive mode off");
-  await t.say("interrupt");
+  await t.say("stop speaking");
   await t.say("Next note");
   const partial = t.played.mock.calls.at(-1)!;
   expect(partial[2]).toBeUndefined();
