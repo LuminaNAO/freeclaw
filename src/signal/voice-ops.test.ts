@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
@@ -10,6 +11,7 @@ import { createVoiceSession } from "../call-notes/voice.js";
 import { resolveSignalInboundRoute } from "./inbound-route.js";
 import { createSignalEventHandler } from "./monitor/event-handler.js";
 import { createBaseSignalEventHandlerDeps } from "./monitor/event-handler.test-harness.js";
+import { retireVisibleSidecars } from "./retire-visible.js";
 import { visibleSignalTurns } from "./voice-context.js";
 import { voiceOps } from "./voice-ops.js";
 
@@ -660,9 +662,14 @@ vi.mock("../auto-reply/dispatch.js", async (original) => ({
     counts: { tool: 0, block: 0, final: 0 },
   }),
 }));
-it.each([true, false])(
-  "projects actual inbound Signal traffic on first activation after restart (direct=%s)",
-  async (direct) => {
+it.each([
+  [true, true],
+  [true, false],
+  [false, true],
+  [false, false],
+])(
+  "projects observed Signal traffic on first activation after restart (direct=%s upgrade=%s)",
+  async (direct, upgrade) => {
     let monitor: ReturnType<typeof createSignalEventHandler>;
     const rig = await summaryRig(
       [
@@ -702,7 +709,7 @@ it.each([true, false])(
           {
             type: "message",
             id: "a",
-            message: { role: "user", content: "[Signal] unverified-old" },
+            message: { role: "user", content: "[Signal] unverified-old\nmarker is indigo" },
           },
           { type: "message", id: "b", message: { role: "assistant", content: "unsent-private" } },
         ]
@@ -714,20 +721,52 @@ it.each([true, false])(
         monitor.visible!(key, direct ? `uuid:${peerId}` : `group:${groupId}`, rig.store),
       ).toEqual([]);
       expect(rig.log).toHaveBeenCalledWith("voice why=history-skipped fault=unverified-messages");
-      await monitor({
-        event: "receive",
-        data: JSON.stringify({
-          envelope: {
-            sourceUuid: peerId,
-            timestamp: Date.now(),
-            dataMessage: {
-              message: "marker is indigo",
-              attachments: [],
-              ...(groupId ? { groupInfo: { groupId, groupName: "Fixture", type: "DELIVER" } } : {}),
+      if (upgrade) {
+        const digest = createHash("sha256")
+          .update(JSON.stringify(["test", null, null, key, direct ? peerId : `group:${groupId}`]))
+          .digest("hex");
+        const sidecar = `${rig.store}.signal-visible-${digest}`;
+        await fs.writeFile(
+          sidecar,
+          JSON.stringify({
+            id: "existing",
+            lines: [
+              JSON.stringify({ speaker: `uuid:${peerId}`, text: "marker is indigo" }),
+              JSON.stringify({ speaker: "assistant", text: "unsent-private" }),
+            ],
+          }),
+          { mode: 0o600 },
+        );
+        for (let i = 0; i < 2; i++) {
+          retireVisibleSidecars(deps.cfg, { OPENCLAW_STATE_DIR: path.dirname(rig.store) });
+        }
+        await expect(fs.stat(sidecar)).rejects.toMatchObject({ code: "ENOENT" });
+        expect((await fs.readFile(file, "utf8")).match(/marker is indigo/g)).toHaveLength(1);
+        expect(
+          monitor.visible!(
+            key,
+            direct ? "uuid:other" : `group:${groupId?.toLowerCase()}`,
+            rig.store,
+          ),
+        ).toEqual([]);
+      } else {
+        await monitor({
+          event: "receive",
+          data: JSON.stringify({
+            envelope: {
+              sourceUuid: peerId,
+              timestamp: Date.now(),
+              dataMessage: {
+                message: "marker is indigo",
+                attachments: [],
+                ...(groupId
+                  ? { groupInfo: { groupId, groupName: "Fixture", type: "DELIVER" } }
+                  : {}),
+              },
             },
-          },
-        }),
-      });
+          }),
+        });
+      }
       monitor = createSignalEventHandler(deps);
       expect(await rig.ops.prepare!(controller.signal)).toBe(true);
       await rig.ops.catchUp!(controller.signal, []);
