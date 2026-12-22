@@ -1,0 +1,150 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { it, expect, vi } from "vitest";
+import { agentNotes, callReview } from "./review.js";
+import { voiceNotes } from "./voice-notes.js";
+import {
+  createVoiceSession,
+  voiceBrief,
+  voiceControls,
+  modeCommand,
+  type VoiceOps,
+} from "./voice.js";
+
+it("keeps renamed control examples and the agent briefing in sync", () => {
+  const name = "River";
+  for (const { id, phrases, effect } of voiceControls(name)) {
+    expect(voiceBrief(name)).toContain(effect);
+    for (const phrase of phrases) {
+      expect(voiceBrief(name)).toContain(phrase);
+      if (id === "on" || id === "off") {
+        expect(modeCommand(phrase, name)).toBe(id);
+      }
+    }
+  }
+  expect(modeCommand("hey Sam interactive mode", name)).toBeUndefined();
+  expect(voiceBrief(name)).not.toContain("resume");
+});
+for (const kind of ["direct", "group"] as const) {
+  it.each([true, false])(
+    `${kind} reconciles three activations, end active=%s`,
+    async (endActive) => {
+      const notes = voiceNotes(0, (id) => id);
+      const log = vi.fn(),
+        stop = vi.fn(),
+        frame = vi.fn(),
+        played = vi.fn(),
+        human = vi.fn();
+      let release!: () => void, finish!: () => void;
+      const preparation = new Promise<void>((r) => {
+        release = r;
+      });
+      const tool = new Promise<void>((r) => {
+        finish = r;
+      });
+      const prepare = vi
+        .fn()
+        .mockResolvedValueOnce(true)
+        .mockReturnValueOnce(preparation)
+        .mockResolvedValueOnce(true);
+      const catchUp = vi.fn();
+      const answer = vi.fn<VoiceOps["answer"]>(async (q, say) => {
+        if (q.text.includes("send")) {
+          q.action?.("tool-uncertain");
+          await tool;
+          q.action?.("send-confirmed");
+          say("Stale.");
+          return;
+        }
+        say("Fresh.");
+      });
+      let speaker = "alice";
+      const session = createVoiceSession(
+        { speaker: () => speaker, settleMs: 0, frame, stop },
+        {
+          name: "River",
+          conversationKind: kind,
+          log,
+          fail: vi.fn(),
+          allowed: async (id) => id === "alice",
+          transcribe: async (b) => b.toString(),
+          synthesize: async (line) => Buffer.alloc(line === "Fresh." ? 96000 : 1920),
+          answer,
+          prepare,
+          catchUp,
+          played,
+          human,
+          request: notes.request,
+          outcome: notes.outcome,
+        },
+      );
+      const say = async (text: string) => {
+        session.turn(Buffer.from(text), 1, 2);
+        await session.drain();
+      };
+      await say("before violet");
+      await say("interactive mode on");
+      await say("River send fixture");
+      await vi.waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
+      await say("interactive mode off");
+      await say("between orange");
+      await say("interactive mode on");
+      await say("River pending draft");
+      await say("interactive mode off");
+      await say("interactive mode on");
+      await say("River last question");
+      release();
+      finish();
+      await vi.waitFor(() =>
+        expect(played.mock.calls.filter((c) => c[2] === "I’m listening")).toHaveLength(2),
+      );
+      expect(prepare).toHaveBeenCalledTimes(3);
+      expect(catchUp.mock.calls.at(-1)?.[1].join()).toMatch(
+        /before violet.*between orange.*pending draft/u,
+      );
+      expect(answer).toHaveBeenCalledTimes(2);
+      const work = answer.mock.calls[1][0];
+      expect(work.activation.aborted).toBe(false);
+      stop.mockClear();
+      speaker = "denied";
+      await say("interrupt");
+      speaker = "alice";
+      await say("How do I interrupt?");
+      await say("“interrupt”");
+      await say("ordinary speech");
+      await delay(40);
+      expect(stop).not.toHaveBeenCalled();
+      const start = performance.now();
+      await say("interrupt");
+      expect(performance.now() - start).toBeLessThan(100);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(work.signal.aborted).toBe(false);
+      await say("just listen");
+      await say("resume");
+      await say("stop listening");
+      if (!endActive) {
+        await say("interactive mode off");
+      }
+      await say("after green");
+      session.close();
+      await session.drain();
+      expect(human.mock.calls.at(-1)?.[3]).toBe("after green");
+      expect(played.mock.calls.map((c) => c[2])).not.toContain("Stale.");
+      const ledger = notes.takeRequests();
+      expect(ledger.filter((r) => r.action === "send-confirmed")).toHaveLength(1);
+      expect(agentNotes(ledger)).toContain("1 confirmed sends");
+      expect(agentNotes(ledger)).not.toContain("fixture");
+      const review = await callReview(
+        kind === "direct"
+          ? { kind, peer: { id: "alice" } }
+          : { kind, groupId: "fixture", startedBy: { id: "alice" } },
+        ledger,
+        "document",
+        async () => undefined,
+      );
+      expect(review.readOnly).toBe(true);
+      expect(review.text.match(/River send fixture/gu)).toHaveLength(1);
+      expect(review.text).toContain("River pending draft");
+      expect(notes.takeRequests()).toEqual([]);
+    },
+  );
+}
