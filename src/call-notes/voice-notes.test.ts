@@ -322,23 +322,30 @@ it("recovers loud speech through the loudness fallback when the VAD cannot start
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-it("does not decode a trailing consonant alone as a second caller turn", async () => {
-  const { dir, file } = quietTailCall();
-  try {
-    const wav = fs.readFileSync(file);
-    wav.fill(0, 44 + 1080 * 96);
-    fs.writeFileSync(file, wav);
-    const notes = voiceNotes(
-      0,
-      () => "Caller",
-      () => ({ detect: async () => true, close: () => {} }),
-    );
-    notes.human(0, 1000, "peer", "When is the launch?");
-    const asr = vi.fn(async () => ({ text: "Much." }));
-    const result = await notes.finish(file, [], true, asr);
-    expect(result.text).toBe("When is the launch?");
-    expect(asr).not.toHaveBeenCalled();
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
+it.each([0, 2])(
+  "does not decode a trailing consonant alone as a second caller turn (noise amplitude %i)",
+  async (noise) => {
+    const { dir, file } = quietTailCall();
+    try {
+      const wav = fs.readFileSync(file);
+      wav.fill(0, 44 + 1080 * 96);
+      // Simulate 400 ms of low residual noise after the last consonant.
+      for (let i = 44 + 1080 * 96; i < 44 + 1480 * 96; i += 2) {
+        wav.writeInt16LE(Math.round(noise * Math.sin(i / 7)), i);
+      }
+      fs.writeFileSync(file, wav);
+      const notes = voiceNotes(
+        0,
+        () => "Caller",
+        () => ({ detect: async () => true, close: () => {} }),
+      );
+      notes.human(0, 1000, "peer", "When is the launch?");
+      const asr = vi.fn(async () => ({ text: "Much." }));
+      const result = await notes.finish(file, [], true, asr);
+      expect(result.text).toBe("When is the launch?");
+      expect(asr).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

@@ -16,6 +16,7 @@ import { readWavInfo, readWavRms, wavDurationMs, writeWavSegment } from "./wav.j
 // sent to the recogniser nor labelled as a gap.
 const SPEECH_RMS = 100;
 const SPEECH_WINDOWS = 5;
+const TAIL_NOISE_RMS = 3; // ~-81 dBFS on signed 16-bit PCM, well below quiet speech.
 
 // All times are relative to the independent recorder, never ASR completion time.
 export function voiceNotes(
@@ -206,13 +207,13 @@ export function voiceNotes(
               }
               // A clipped final consonant can spill past a live ASR boundary.
               // Do not independently decode a boundary-only burst followed by
-              // digital silence. Keep quiet and later speech eligible for VAD.
+              // near-silence. Keep quiet and later speech eligible for VAD.
               if (
                 startMs === start &&
                 start > 0 &&
                 covered.some((turn) => turn.end === start && turn.end > turn.start) &&
                 levels.length > SPEECH_WINDOWS &&
-                levels.slice(SPEECH_WINDOWS).every((p) => p.rms === 0)
+                levels.slice(SPEECH_WINDOWS).every((p) => p.rms <= TAIL_NOISE_RMS)
               ) {
                 continue;
               }
