@@ -120,7 +120,8 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
       expect(await ask("Send to this chat")).toEqual([["I couldn’t verify delivery."]]);
     }
     expect(delivered).not.toHaveBeenCalled();
-    expect(action).not.toHaveBeenCalled();
+    expect(action.mock.calls).toEqual(Array(5).fill(["send-refused"]));
+    action.mockClear();
     run.mockImplementationOnce(async (params) => {
       await params.singlePassToolGuard!("message", { action: "send", target: "group:FiXture=" });
       return {
@@ -131,7 +132,7 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
       };
     });
     expect(await ask("Send to this chat")).toEqual([["I couldn’t verify delivery."]]);
-    expect(action.mock.calls).toEqual([["tool-uncertain"]]);
+    expect(action.mock.calls).toEqual([["send-refused"], ["tool-uncertain"]]);
     action.mockClear();
     run.mockImplementationOnce(async (params) => {
       const input = { action: "send", message: "booked" };
@@ -165,7 +166,7 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
       };
     });
     expect(await ask("Could you let the family know we're running late?")).toEqual([["Sent."]]);
-    expect(action.mock.calls).toEqual([["tool-uncertain"], ["send-confirmed"]]);
+    expect(action.mock.calls).toEqual([["send-refused"], ["tool-uncertain"], ["send-confirmed"]]);
     action.mockClear();
     const next = new AbortController();
     await ops.prepare!(next.signal);
@@ -186,7 +187,7 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
       },
       spoken,
     );
-    expect(action.mock.calls).toEqual([["tool-uncertain"]]);
+    expect(action.mock.calls).toEqual([["send-refused"], ["tool-uncertain"]]);
     const fresh = run.mock.calls.at(-1)![0];
     expect(fresh.sessionId).not.toBe(first.sessionId);
     expect(JSON.parse(fresh.prompt)).toEqual({

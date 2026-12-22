@@ -575,6 +575,7 @@ describe("signal call notes over a fake signal-cli socket daemon", () => {
   it("empty transcript: the no speech detected line", async () => {
     const h = await startHarness({ scenario: "empty", sttMode: "empty" });
     try {
+      await waitFor(() => replyMock.mock.calls.length > 0);
       await waitFor(() => h.sends().length >= 1);
       expect(h.sends()[0]?.message).toMatch(/^Call notes \(0:0\d\): transcript attached\.$/);
       await waitFor(() => !fs.existsSync(path.join(h.audioRoot, CALL_ID)));

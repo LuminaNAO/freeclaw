@@ -20,9 +20,10 @@ export type VoiceOutcome =
   | "interrupted"
   | "suppressed"
   | "tool-uncertain"
-  | "send-confirmed";
+  | "send-confirmed"
+  | "send-refused";
 export type VoiceQuestion = {
-  action?: (outcome: "tool-uncertain" | "send-confirmed") => void;
+  action?: (outcome: "tool-uncertain" | "send-confirmed" | "send-refused") => void;
   activation: AbortSignal;
   speaker: string;
   text: string;

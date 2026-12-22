@@ -158,10 +158,14 @@ it("links work and outstanding requests to public speech without copying private
   notes.outcome(1, "tool-uncertain");
   notes.request(2, "private", "secret", 72000);
   notes.outcome(2, "interrupted");
+  notes.request(3, "private", "secret", 75000);
+  notes.outcome(3, "send-refused");
+  notes.outcome(3, "played");
   const footer = agentNotes(notes.takeRequests());
   expect(footer).toContain("[1:05] reply spoken");
   expect(footer).toContain("[1:05] action unverified; confirm externally, do not retry");
   expect(footer).toContain("[1:11] review request (interrupted)");
+  expect(footer).toContain("[1:14] send refused; not delivered, do not retry");
   expect(footer).not.toMatch(/private|secret/u);
 });
 

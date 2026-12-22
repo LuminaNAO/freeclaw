@@ -36,7 +36,7 @@ export function voiceNotes(
       observationOnly?: boolean;
       startMs?: number;
       reply: VoiceOutcome | "pending";
-      action?: "tool-uncertain" | "send-confirmed";
+      action?: "tool-uncertain" | "send-confirmed" | "send-refused";
     }
   >();
   function request(seq: number, speaker: string, text: string, from?: number) {
@@ -73,7 +73,7 @@ export function voiceNotes(
     if (!item) {
       return;
     }
-    if (result === "tool-uncertain" || result === "send-confirmed") {
+    if (result === "send-refused" || result === "tool-uncertain" || result === "send-confirmed") {
       item.action = result;
     } else {
       item.reply = result;
@@ -202,6 +202,18 @@ export function voiceNotes(
             try {
               const levels = loudness(startMs, endMs);
               if (!levels.some((p) => p.rms > 0)) {
+                continue;
+              }
+              // A clipped final consonant can spill past a live ASR boundary.
+              // Do not independently decode a boundary-only burst followed by
+              // digital silence. Keep quiet and later speech eligible for VAD.
+              if (
+                startMs === start &&
+                start > 0 &&
+                covered.some((turn) => turn.end === start && turn.end > turn.start) &&
+                levels.length > SPEECH_WINDOWS &&
+                levels.slice(SPEECH_WINDOWS).every((p) => p.rms === 0)
+              ) {
                 continue;
               }
               const loud = levels.filter((p) => p.rms >= SPEECH_RMS).length >= SPEECH_WINDOWS;

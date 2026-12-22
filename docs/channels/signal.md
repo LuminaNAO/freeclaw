@@ -484,7 +484,7 @@ First verify the actual TestClaw `messages.tts.kokoro.voice` (including any blen
 
 4. Try an unknown slash command, trust 1 direct and group calls, then trust 2 and 3 pairing.
    Check private operator alert only at zero. Pause mid-thought, say “just listen”, then “stop listening”, request a
-   fixture DM and written report. Verify actual delivery once, no report readout or automatic echo.
+   fixture message and written report in the originating chat. Verify a group-to-DM send is refused and listed under unfinished work. Verify actual delivery once, no report readout or automatic echo.
    Ask “Summarize our written direct messages before this call.” Check two distinct written facts
    aloud, no group label or call-only marker. Say “Okay, interactive mode off”. Listen for one
    “Goodbye”, then repeat off (silence). Speak a new note. Reactivate, turn off and say “stop speaking” during
