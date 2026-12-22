@@ -158,7 +158,9 @@ if(b.length){let c=b.subarray(0,640);b=b.subarray(640);if(c.length<640)c=Buffer.
         const c0 = of().length;
         await delay(300);
         const oldKeywordCuts = of().length === c0;
+        const interrupts = count("interrupt");
         const cutEnd = await speak("Stop speaking.");
+        expect(count("interrupt"), `cut recognition: ${heard.at(-1)}`).toBe(interrupts + 1);
         await delay(500);
         const c1 = of().length;
         await delay(500);
@@ -170,6 +172,7 @@ if(b.length){let c=b.subarray(0,640);b=b.subarray(640);if(c.length<640)c=Buffer.
         expect(stopped).toBe(true);
         if (cycle < 3) {
           await speak("Okay, interactive mode off.");
+          expect(heard.at(-1), "off recognition").toMatch(/mode off/iu);
           await vi.waitFor(() => expect(count("goodbye-complete")).toBe(cycle), { timeout: 10000 });
           const c = frames.length;
           await speak("This is an ordinary note.");
