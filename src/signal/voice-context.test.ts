@@ -133,3 +133,47 @@ it("keeps delivered notes through the real first assistant flush", async () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("projects only exact observed ranges and rejects changed references", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wire-range-"));
+  try {
+    const store = path.join(dir, "sessions.json"),
+      file = path.join(dir, "current.jsonl"),
+      key = "agent:main:signal:group:ab";
+    fs.writeFileSync(store, JSON.stringify({ [key]: { sessionId: "current", updatedAt: 1 } }));
+    fs.writeFileSync(
+      file,
+      [
+        { type: "session", id: "current" },
+        {
+          type: "message",
+          id: "m",
+          message: {
+            role: "user",
+            content: [{ type: "text", text: "hidden prefix: visible blue; internal suffix" }],
+          },
+        },
+        {
+          type: "message",
+          id: "r",
+          message: { role: "assistant", content: "unsent prefix: delivered gold" },
+        },
+      ]
+        .map((row) => JSON.stringify(row))
+        .join("\n") + "\n",
+    );
+    const scope = visibleSignalTurns("test");
+    scope.append(store, key, "group:Ab", "peer", "visible blue");
+    scope.append(store, key, "group:Ab", "assistant", "delivered gold", undefined, 12);
+    expect(scope.read(key, "group:Ab", store).map((line) => JSON.parse(line).text)).toEqual([
+      "visible blue",
+      "delivered gold",
+    ]);
+    const raw = fs.readFileSync(file, "utf8");
+    expect(raw.match(/visible blue/g)).toHaveLength(1);
+    fs.writeFileSync(file, raw.replace("visible blue", "private data"));
+    expect(scope.read(key, "group:Ab", store)).toHaveLength(1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -812,7 +812,8 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
     const agentPeers = createSignalAgentPeers({ accountId: accountInfo.accountId, runtime });
 
     const handleEvent = createSignalEventHandler({
-      voiceContext: callNotesActive,
+      // Persist scoped channel evidence even before calls are enabled.
+      voiceContext: true,
       runtime,
 
       agentPeers,

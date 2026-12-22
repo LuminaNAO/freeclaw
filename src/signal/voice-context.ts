@@ -8,6 +8,7 @@ import {
   updateSessionStore,
 } from "../config/sessions.js";
 import { resolveSessionFilePath } from "../config/sessions/paths.js";
+import { wireHash, wireReference } from "./wire-reference.js";
 
 // Only the Signal monitor and confirmed note delivery produce wire receipts.
 // Never infer delivery or sender identity from a model role or prompt envelope.
@@ -117,12 +118,9 @@ export function visibleSignalTurns(
       ) {
         continue;
       }
-      const content = row.message.content;
-      const index = Array.isArray(content)
-        ? content.findIndex((part) => part.type === "text" && part.text === text)
-        : -1;
-      if (index >= 0) {
-        body = { messageId: row.id, index };
+      const reference = wireReference(row.message, text, Boolean(receipt));
+      if (reference) {
+        body = { messageId: row.id, ...reference };
         break;
       }
     }
@@ -188,12 +186,24 @@ export function visibleSignalTurns(
           receipts.add(receipt);
         }
         const message = messages.get(messageId);
-        const part = message?.content?.[index];
-        const text = messageId
+        const content = message?.content;
+        const part =
+          typeof content === "string" && index === 0
+            ? { type: "text", text: content }
+            : content?.[index];
+        let text = messageId
           ? part?.type === "text" && message.role === (receipt ? "assistant" : "user")
             ? part.text
             : undefined
           : row.data.text;
+        if (messageId && row.data.hash !== undefined && typeof text === "string") {
+          const { offset, length, hash } = row.data;
+          text = text.slice(offset, offset + length);
+          if (wireHash(text) !== hash) {
+            reasons.add("reference-changed");
+            continue;
+          }
+        }
         if (typeof text !== "string" || sensitive(text)) {
           reasons.add(typeof text !== "string" ? "invalid-reference" : "sensitive");
           continue;
