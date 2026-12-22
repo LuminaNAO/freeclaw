@@ -836,3 +836,39 @@ it.each([
   },
   30000,
 );
+
+it.each([true, false])(
+  "provides a live clock without no_action and speaks once on a silent question (direct=%s)",
+  async (direct) => {
+    const rig = await summaryRig(
+      [[{ role: "assistant", content: "NO_REPLY" }], [{ role: "assistant", content: "NO_REPLY" }]],
+      [],
+      direct,
+    );
+    const controller = new AbortController();
+    try {
+      const signal = controller.signal;
+      await rig.ops.prepare!(signal);
+      await rig.ops.catchUp!(signal, []);
+      const say = vi.fn(),
+        action = vi.fn();
+      const turn = { signal, activation: signal, speaker: "alice", action };
+      await rig.ops.answer({ ...turn, text: "What time is it?" }, say);
+      expect(rig.bodies[0]).toContain("Current local date and time for this turn:");
+      expect(rig.bodies[0]).not.toContain("run session_status");
+      expect(
+        JSON.parse(rig.bodies[0]).tools?.map(
+          (t: { function: { name: string } }) => t.function.name,
+        ) ?? [],
+      ).not.toContain("no_action");
+      expect(say).toHaveBeenCalledExactlyOnceWith("I couldn’t answer that just now.");
+      await rig.ops.answer({ ...turn, text: "I was thinking about" }, say);
+      expect(say).toHaveBeenCalledTimes(1);
+      expect(action).not.toHaveBeenCalled();
+    } finally {
+      controller.abort();
+      await rig.close();
+    }
+  },
+  30000,
+);

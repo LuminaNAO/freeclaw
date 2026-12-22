@@ -1658,11 +1658,13 @@ export async function runEmbeddedAttempt(
                 silentReplyReason ??= reason;
               }
             : undefined,
-          // collaboration-mode §1: `no_action` is always offered and ends the run like `no_reply`.
-          onNoAction: () => {
-            silentReplyRequested = true;
-            silentReplyReason ??= "no_action";
-          },
+          // Collaboration silence is not a live call control.
+          onNoAction: params.liveVoice
+            ? undefined
+            : () => {
+                silentReplyRequested = true;
+                silentReplyReason ??= "no_action";
+              },
         });
     const guard = params.singlePassToolGuard;
     // Never mutate plugin-owned tool objects. Claim before dispatch, including
