@@ -24,6 +24,7 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
     let allowed = true;
     const ops = voiceOps({
       cfg: {
+        agents: { defaults: { model: { primary: "fixture/normal" } } },
         session: { store },
         commands: { ownerAllowFrom: ["uuid:owner"] },
         messages: { tts: { kokoro: { enabled: true, scriptPath: "/unused" } } },
@@ -59,7 +60,7 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
     }
     const [first, second] = run.mock.calls.map(([params]) => params);
     for (const turn of [first, second]) {
-      expect(`${turn.provider}/${turn.model}`).toBe("cloudburst-deepseek-flash/deepseek-flash");
+      expect(`${turn.provider}/${turn.model}`).toBe("fixture/normal");
     }
     expect(first.senderIsOwner).toBe(true);
     expect(second).toMatchObject({

@@ -6,12 +6,16 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { resolveAgentIdentity } from "../agents/identity.js";
+import {
+  resolveDefaultModelForAgent,
+  resolveModelRefFromString,
+} from "../agents/model-selection.js";
 import type { RunEmbeddedPiAgentParams } from "../agents/pi-embedded-runner/run/params.js";
 import { stripThinkingTagsFromText } from "../agents/pi-embedded-utils.js";
 import { resolveCommandAuthorization } from "../auto-reply/command-auth.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import type { CallConversation, CallNotesTranscription } from "../call-notes/types.js";
-import type { VoiceOps } from "../call-notes/voice.js";
+import { voiceBrief, type VoiceOps } from "../call-notes/voice.js";
 import { wavHeader } from "../call-notes/wav.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {
@@ -58,6 +62,13 @@ export function voiceOps(params: {
       conversation.kind === "direct" ? `uuid:${conversation.peer.id}` : `group:${groupId}`,
   });
   const { agentId } = route;
+  const fallback = resolveDefaultModelForAgent({ cfg, agentId });
+  const selected = settings.model
+    ? resolveModelRefFromString({ raw: settings.model, defaultProvider: fallback.provider })?.ref
+    : fallback;
+  if (!selected) {
+    throw new Error("invalid interactive model");
+  }
   const agentDir = resolveAgentDir(cfg, agentId);
   const name = settings.name || resolveAgentIdentity(cfg, agentId)?.name || agentId;
   const kokoro = resolveTtsConfig(cfg).kokoro;
@@ -106,8 +117,8 @@ export function voiceOps(params: {
       agentDir,
       config: cfg,
       workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
-      provider: "cloudburst-deepseek-flash",
-      model: "deepseek-flash",
+      provider: selected.provider,
+      model: selected.model,
       pinModel: true,
       sessionId: id,
       sessionFile,
@@ -262,8 +273,8 @@ export function voiceOps(params: {
           role: "assistant",
           content: [{ type: "text", text: "Context noted as untrusted background only." }],
           api: "openai-completions",
-          provider: "cloudburst-deepseek-flash",
-          model: "deepseek-flash",
+          provider: selected.provider,
+          model: selected.model,
           usage: {
             input: 0,
             output: 0,
@@ -387,8 +398,8 @@ export function voiceOps(params: {
           agentDir,
           workspaceDir,
           config: cfg,
-          provider: "cloudburst-deepseek-flash",
-          model: "deepseek-flash",
+          provider: selected.provider,
+          model: selected.model,
           pinModel: true,
           sessionId: id,
           runId: randomUUID(),
@@ -412,6 +423,8 @@ export function voiceOps(params: {
           abortSignal: signal,
           timeoutMs: 45000,
           extraSystemPrompt:
+            voiceBrief(name) +
+            " " +
             (conversation.kind === "direct"
               ? "This is a one-to-one call. visibleChat is the written Signal DM between you and the caller, not a group. "
               : "This is a group call. visibleChat is the written Signal group conversation for this group only. ") +

@@ -126,7 +126,7 @@ it.each([false, true])(
       accountId: "fixture",
       visible: visibleSignalTurns("fixture").read,
       conversation: { kind: "direct", peer: { id: peer } },
-      settings: { name: "TestClaw" },
+      settings: { model: "cloudburst-deepseek-flash/deepseek-flash", name: "TestClaw" },
       log,
       fail: () => log("failed"),
       allowed: async (id) => id === peer,

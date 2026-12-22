@@ -40,6 +40,7 @@ export type SignalCallNotesConfig = {
   speechPortal?: string;
   /** Optional overrides for the automatic listener. */
   interactive?: {
+    model?: string;
     python?: string;
     worker?: string;
     /** @deprecated Ignored; accepted for migration only. */

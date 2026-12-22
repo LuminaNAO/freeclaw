@@ -139,7 +139,11 @@ it.each(["direct", "group"] as const)(
       const ops = voiceOps({
         root: ws.tempRoot,
         accountId: "test",
-        settings: { name: "TestClaw", classifierModel: "upstream/small" },
+        settings: {
+          model: "cloudburst-deepseek-flash/deepseek-flash",
+          name: "TestClaw",
+          classifierModel: "upstream/small",
+        },
         conversation:
           kind === "direct"
             ? { kind, peer: { id: "speaker-2" } }
@@ -355,7 +359,7 @@ async function summaryRig(
   const ops = voiceOps({
     root: ws.tempRoot,
     accountId: "test",
-    settings: { name: "TestClaw" },
+    settings: { model: "cloudburst-deepseek-flash/deepseek-flash", name: "TestClaw" },
     conversation: direct
       ? { kind: "direct", peer: { id: "alice" } }
       : { kind: "group", groupId: "Z3JvdXA=" },

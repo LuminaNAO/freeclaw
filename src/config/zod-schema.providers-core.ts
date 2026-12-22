@@ -1026,6 +1026,7 @@ export const SignalCallNotesSchema = z
         stripLegacyVoiceSwitch,
         z
           .object({
+            model: z.string().trim().min(1).optional(),
             python: z.string().optional(),
             worker: z.string().optional(),
             classifierModel: z.string().trim().min(1).optional(),
