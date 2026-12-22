@@ -411,22 +411,28 @@ and removed on validated write. Keep existing worker, Python, name, portal, tunn
 settings. No `interactive` block is required. Verify both a fresh configuration and an upgrade
 from false with the call checks below. Roll back between calls using the saved version and config.
 
-Before enabling TestClaw, the operator must provision `cloudburst-deepseek-flash/deepseek-flash`.
-Verify that exact provider/model on direct and group voice turns only. No alias or chat-model
-fallback is used. Confirm the normal chat model and routing before and after a call; do not
-change agent defaults, routing or swarm roles. Provider failure must not stop recording. Keep `call-voice-tts.py` beside the worker for warm offline Kokoro.
+Both summaries and live answers use the routed agent’s default model unless
+`callNotes.interactive.model` names an explicit `provider/model`. Check both with a fixture
+provider. Ordinary chat routing is unchanged. Keep `call-voice-tts.py` beside the worker for offline Kokoro.
 Pipecat reads only the remote monitor. STT runs even before activation. Configured providers
 may receive audio or text. Once active **all authorised speech**, not just named questions,
 goes to the agent. Keep turns under 20 seconds. Unknown or overlapping group speakers cannot
 activate or use tools. Off stops the agent, not recording. An active-to-off transition speaks one interruptible “Goodbye”.
 
-Chat context is a private restart-safe index of inbound turns and successful reply text observed
-by the armed account monitor in the current session (64 entries / 32k characters per chat, mode 0600
-`sessions.json.signal-visible-*` beside the session store). No raw
-session logs, hidden tools, other chats or pre-monitor backfill. Session reset clears eligibility.
+Each activation projects up to 64 observed Signal messages from the current originating
+session log. Only inbound chat and confirmed deliveries carry eligible wire receipts. A new
+session, including rotation, starts empty. Missing history is announced. At gateway startup
+legacy `sessions.json.signal-visible-<digest>` files are permanently removed, including those
+in inactive agent stores. Check file counts before and after two starts; verify session files
+remain intact and that new traffic creates no sidecars. Do not copy sidecars for rollback.
+Roll back the binary and config between calls; the previous version starts with empty history.
+
+Ordinary speech queues without cutting playback. Say “interrupt” to stop speech, not work.
+“Just listen” silences replies; “stop listening” restores them for new turns. Quoted controls,
+help questions and playback echoes are not commands. “Hang up the call” disconnects even in passive mode.
 Call history is untrusted context, not a sequence of prompts. Tool checks use the current
 speaker; explicit sends use the ordinary message tool, without elevated execution or automatic retry.
-Two isolated tool-free Flash runs summarize visible chat (if available) and prior call speech before
+Two isolated tool-free model runs summarize visible chat (if available) and prior call speech before
 readiness. Only current speech enters each later prompt. Provider replay includes the seeded summaries and bounded excerpts as untrusted background.
 Pending explicit requests from attributable live speech can be handed off separately from attachments;
 recovered text and already dispatched requests are not retried. Restrictive session exec
@@ -457,13 +463,24 @@ First verify the actual TestClaw `messages.tts.kokoro.voice` (including any blen
    for incomplete recovery. Do not deploy until live alignment and policy checks pass.
 
 4. Try an unknown slash command, trust 1 direct and group calls, then trust 2 and 3 pairing.
-   Check private operator alert only at zero. Pause mid-thought, ask for quiet, resume, request a
+   Check private operator alert only at zero. Pause mid-thought, say “just listen”, then “stop listening”, request a
    fixture DM and written report. Verify actual delivery once, no report readout or automatic echo.
    Ask “Summarize our written direct messages before this call.” Check two distinct written facts
    aloud, no group label or call-only marker. Say “Okay, interactive mode off”. Listen for one
    “Goodbye”, then repeat off (silence). Speak a new note. Reactivate, turn off and interrupt
    the farewell. Verify only the emitted prefix and continued notes. Check five noisy pauses and a quiet final
    phrase against the recording. Verify a pending request beside a long transcript executes once.
+
+5. On **both direct and group** TestClaw fixtures, repeat on/off/on/off/on twice. End one
+   active, the other after a final off. Place unique markers before, between and after activations.
+   Turn off during a delayed harmless send and again during preparation, reactivating immediately.
+   Check each fresh briefing, permission denial and history recall. During long playback try noise,
+   ordinary speech, “how do I interrupt?”, then “interrupt”. Record activation-to-ready and
+   end-of-keyword-to-last-frame milliseconds, noting group attribution settlement. Check exactly
+   one send receipt, no stale speech, one chronological document with Agent notes and Unfinished
+   work and one originating runner review **at disconnect only**. Repeat with a busy runner.
+   Record SHA, fixture kind, final mode, timings, counts, access outcomes and pass/fail only;
+   never attach audio, text, credentials or user IDs to the evidence report.
 
 ## The Signal call kit (install)
 

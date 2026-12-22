@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { startVoiceWorker } from "../call-notes/voice-worker.js";
 import { directVoice } from "./voice-direct.js";
+import { groupVoice } from "./voice-group.js";
 
 it("plays only to the private direct input and rejects stopped frames", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "voice-"));
@@ -33,10 +34,11 @@ it("plays only to the private direct input and rejects stopped frames", async ()
   }
 });
 
-it.skipIf(!process.env.CALL_VOICE_PYTHON)(
-  "real Pipecat speech starts playback and spoken interruption stops it",
-  async () => {
+it.skipIf(!process.env.CALL_VOICE_PYTHON).each(["direct", "group"])(
+  "%s real Pipecat speech starts playback and spoken interruption stops it",
+  async (kind) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "voice-"));
+    let group: ReturnType<typeof groupVoice> | undefined;
     let close: (() => void) | undefined;
     try {
       const raw = (line: string, rate: number) =>
@@ -79,12 +81,32 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON)(
         }
         return text === "Five." ? speech : speech.subarray(0, 1920);
       });
+      if (kind === "group") {
+        group = groupVoice({
+          members: new Set(["peer"]),
+          self: "self",
+          rpc: async () => {},
+          send: (msg) => {
+            if (msg.type === "voiceAudio") {
+              frame(msg.generation);
+            }
+            if (msg.type === "voiceStop") {
+              stop(msg.generation);
+            }
+            return true;
+          },
+          error: fail,
+        });
+        group.observe({ type: "participants", participants: [{ aci: "peer", demuxId: 1 }] }, 10);
+        group.observe({ type: "voiceReady" }, 20);
+        group.observe({ type: "speaking", state: "start", aci: "peer", demuxId: 1, agoMs: 0 }, 30);
+      }
       close = startVoiceWorker({
         python: process.env.CALL_VOICE_PYTHON!,
         worker: path.resolve("scripts/call-voice.py"),
         captureCommand: capture,
         outputDevice: "signal_output_1",
-        port: { frame, stop, speaker: () => "peer", settleMs: 0 },
+        port: group?.port ?? { frame, stop, speaker: () => "peer", settleMs: 0 },
         ops: {
           name: "Sam",
           fail,
@@ -106,7 +128,7 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON)(
       await vi.waitFor(() => expect(count, JSON.stringify(fail.mock.calls)).toBe(4), {
         timeout: 20000,
       });
-      await vi.waitFor(() => expect(log).toHaveBeenCalledWith("voice why=ack-ready"), {
+      await vi.waitFor(() => expect(log).toHaveBeenCalledWith("voice why=goodbye-complete"), {
         timeout: 8000,
       });
       expect(log).toHaveBeenCalledWith("voice why=mode-off");
@@ -127,6 +149,7 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON)(
       expect(fail).not.toHaveBeenCalled();
     } finally {
       close?.();
+      group?.close();
       fs.rmSync(root, { recursive: true, force: true });
     }
   },
