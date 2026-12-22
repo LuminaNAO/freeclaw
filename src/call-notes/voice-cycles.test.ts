@@ -75,6 +75,7 @@ for (const kind of ["direct", "group"] as const) {
           human,
           request: notes.request,
           observeAnswer: notes.observeAnswer,
+          emittedClause: notes.emittedClause,
           outcome: notes.outcome,
         },
       );
@@ -174,4 +175,20 @@ it("reports unnamed group playback without authorizing a follow-up", async () =>
   const review = await callReview({ kind: "group", groupId: "fixture" }, ledger, "", allowed);
   expect(allowed).not.toHaveBeenCalled();
   expect(review.readOnly).toBe(true);
+});
+
+it("grounds review in completed playback, not inferred answers", async () => {
+  const notes = voiceNotes(0, () => "Caller");
+  notes.request(1, "alice", "What day?", 1000);
+  notes.emittedClause(1, "I do not know.");
+  notes.outcome(1, "played");
+  const review = await callReview(
+    { kind: "direct", peer: { id: "alice" } },
+    notes.takeRequests(),
+    "Tuesday",
+    async () => undefined,
+  );
+  expect(review.readOnly).toBe(true);
+  expect(review.text).toContain('"emitted":["I do not know."]');
+  expect(review.text).not.toContain("Tuesday");
 });

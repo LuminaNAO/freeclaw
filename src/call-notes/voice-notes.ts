@@ -32,6 +32,7 @@ export function voiceNotes(
     {
       speaker: string;
       text: string;
+      emitted?: string[];
       observationOnly?: boolean;
       startMs?: number;
       reply: VoiceOutcome | "pending";
@@ -59,6 +60,12 @@ export function voiceNotes(
         reply: "started",
         startMs: at(from),
       });
+    }
+  }
+  function emittedClause(seq: number, text: string) {
+    const item = requests.get(seq);
+    if (item) {
+      (item.emitted ??= []).push(text);
     }
   }
   function outcome(seq: number, result: VoiceOutcome) {
@@ -250,6 +257,7 @@ export function voiceNotes(
   }
   return {
     request,
+    emittedClause,
     observeAnswer,
     outcome,
     takeRequests,

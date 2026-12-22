@@ -35,6 +35,7 @@ export type VoiceOps = {
   transcribe: (pcm: Buffer, signal: AbortSignal, rate?: number) => Promise<string>;
   prepare?: (signal: AbortSignal) => Promise<boolean | void | "partial">;
   catchUp?: (signal: AbortSignal, history: readonly string[]) => Promise<void> | void;
+  emittedClause?: (seq: number, text: string) => void;
   observeAnswer?: (seq: number, from: number) => void;
   request?: (seq: number, speaker: string, text: string, from: number) => void;
   hangup?: () => void;
@@ -309,6 +310,8 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
 
                   release();
                 });
+                signal.throwIfAborted();
+                ops.emittedClause?.(seq, part);
                 previousEnd = Date.now();
               } catch {
                 if (!signal.aborted) {
