@@ -333,6 +333,8 @@ export async function startGatewayServer(
     );
   }
 
+  const { retireVisibleSidecars } = await import("../signal/retire-visible.js");
+  retireVisibleSidecars(configSnapshot.config);
   const autoEnable = applyPluginAutoEnable({ config: configSnapshot.config, env: process.env });
   if (autoEnable.changes.length > 0) {
     try {
