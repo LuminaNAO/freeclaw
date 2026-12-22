@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { SessionManager } from "@mariozechner/pi-coding-agent";
 import { it, expect } from "vitest";
+import { prepareSessionManagerForRun } from "../agents/pi-embedded-runner/session-manager-init.js";
 import { visibleSignalTurns } from "./voice-context.js";
 it("isolates monitor accounts, exact group targets and session resets without reading private JSONL", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "visible-"));
@@ -81,6 +83,52 @@ it("binds a transcript-only conversation before sending and rejects unknown, dup
     fs.writeFileSync(store, JSON.stringify({ [key]: { sessionId: "reset", updatedAt: 1 } }));
     sent(22, "late");
     expect(scope.read(key, target, store)).toEqual([]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("keeps delivered notes through the real first assistant flush", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "notes-flush-"));
+  try {
+    const store = path.join(root, "sessions.json");
+    const key = "agent:main:signal:group:ab";
+    const target = "group:Ab";
+    const scope = visibleSignalTurns("test");
+    const sent = await scope.bindNotes(store, key, target);
+    sent(123, "delivered saffron");
+    const sessionId = JSON.parse(fs.readFileSync(store, "utf8"))[key].sessionId;
+    const sessionFile = path.join(root, `${sessionId}.jsonl`);
+    const sessionManager = SessionManager.open(sessionFile);
+    await prepareSessionManagerForRun({
+      sessionManager,
+      sessionFile,
+      sessionId,
+      hadSessionFile: true,
+      cwd: root,
+    });
+    sessionManager.appendMessage({ role: "user", content: "hidden review", timestamp: 1 });
+    sessionManager.appendMessage({
+      role: "assistant",
+      content: [{ type: "text", text: "unsent" }],
+      timestamp: 2,
+      api: "openai-completions",
+      provider: "fixture",
+      model: "fixture",
+      stopReason: "stop",
+      usage: {
+        input: 1,
+        output: 1,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 2,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+    });
+    const lines = visibleSignalTurns("test").read(key, target, store);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("delivered saffron");
+    expect(lines[0]).not.toMatch(/hidden|unsent/u);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -44,10 +44,26 @@ export async function prepareSessionManagerForRun(params: {
   if (params.hadSessionFile && header && !hasAssistant) {
     // Reset file so the first assistant flush includes header+user+assistant in order.
     await fs.writeFile(params.sessionFile, "", "utf-8");
+    const receipts = sm.fileEntries.filter(
+      (row): row is { type: "custom"; customType: string; id: string } =>
+        row.type === "custom" &&
+        "customType" in row &&
+        row.customType === "signal-wire-v1" &&
+        "id" in row &&
+        typeof row.id === "string",
+    );
     sm.fileEntries = [header];
     sm.byId?.clear?.();
     sm.labelsById?.clear?.();
     sm.leafId = null;
+    // Keep transport receipts across the first assistant flush. Unlike pending
+    // prompts these are committed external events, not abandoned run state.
+    for (const row of receipts) {
+      const entry = { ...row, parentId: sm.leafId };
+      sm.fileEntries.push(entry);
+      sm.byId?.set(row.id, entry);
+      sm.leafId = row.id;
+    }
     sm.flushed = false;
   }
 }
