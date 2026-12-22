@@ -272,13 +272,17 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
       ensurePrivateDir(deps.audioRoot);
       ensurePrivateDir(callDir(call.callId));
       call.filePath = filePath;
+      // The WAV already accumulates samples during the recorder's 150 ms
+      // liveness check. Dating it from readiness shifts live coverage earlier
+      // in the file, leaving the end of each word exposed to recovery ASR.
+      const recordingStartedAt = now();
       const recorder = await deps.startRecorder({
         outputDeviceName: call.outputDevice,
         filePath,
         log: deps.log,
       });
       call.recorder = recorder;
-      call.connectedAt = now();
+      call.connectedAt = recordingStartedAt;
       deps.log(`${tag(call.source)}: recording call ${call.callId}`);
       if (active !== call || call.finishing) {
         // Ended while the recorder was starting.

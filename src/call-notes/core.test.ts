@@ -980,3 +980,52 @@ it.each([true, false])(
     expect(t.posts).toEqual([]);
   },
 );
+
+it.each(["direct", "group"])(
+  "aligns %s repeated control tails with WAV start before recorder readiness",
+  async (kind) => {
+    const epoch = 1700000000000;
+    let now = epoch;
+    const recorder = fakeRecorder(12);
+    const t = setup({
+      now: () => now,
+      startRecorder: async (params) => {
+        const capture = await recorder.start(params);
+        const wav = wavBytes(12);
+        // Each last 150 ms is loud enough for recovery to misread as a separate word.
+        for (const end of [2000, 4000, 6000, 8000, 10000]) {
+          wav.fill(4, 44 + (end - 150) * 96, 44 + end * 96);
+        }
+        fs.writeFileSync(params.filePath, wav);
+        now += 150; // parec startup liveness check, while audio is already recording
+        return capture;
+      },
+      startVoice: ({ notes }) => {
+        for (const end of [2000, 4000, 6000, 8000, 10000]) {
+          notes.human(
+            epoch + end - 1000,
+            epoch + end,
+            PEER,
+            end % 4000 ? "interactive mode on" : "interactive mode off",
+          );
+        }
+        return () => {};
+      },
+    });
+    const sink = t.core.attach(fakeSource(kind).source);
+    sink(offered("42", kind === "direct" ? direct() : group()));
+    sink({ type: "connected", callId: "42" });
+    await t.core.idle();
+    now = epoch + 12000;
+    sink({ type: "ended", callId: "42" });
+    await t.core.idle();
+    expect(t.transcribe).not.toHaveBeenCalled();
+    expect(t.files[0].body.match(/interactive mode (?:on|off)/gu)).toEqual([
+      "interactive mode on",
+      "interactive mode off",
+      "interactive mode on",
+      "interactive mode off",
+      "interactive mode on",
+    ]);
+  },
+);
