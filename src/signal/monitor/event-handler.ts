@@ -305,6 +305,9 @@ export function createSignalEventHandler(deps: SignalEventHandlerDeps) {
         : undefined,
       Body: combinedBody,
       BodyForAgent: entry.bodyText,
+      InputProvenance: entry.callTranscript
+        ? { kind: "internal_system", sourceChannel: "signal", sourceTool: "call-review" }
+        : undefined,
       InboundHistory: inboundHistory,
       RawBody: entry.callTranscript ? entry.commandBody : entry.bodyText,
       CommandBody: entry.commandBody,

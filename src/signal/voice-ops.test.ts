@@ -668,9 +668,10 @@ vi.mock("../auto-reply/dispatch.js", async (original) => ({
       path.join(path.dirname(cfg.session!.store!), "existing.jsonl"),
       JSON.stringify({
         type: "message",
-        id: "fresh",
+        id: ctx.InputProvenance ? "review" : "fresh",
         message: {
           role: "user",
+          provenance: ctx.InputProvenance,
           content: [{ type: "text", text: `private prefix: ${ctx.RawBody} private suffix` }],
         },
       }) + "\n",
@@ -691,6 +692,7 @@ it.each([
       [
         [{ role: "assistant", content: "The marker is indigo." }],
         [{ role: "assistant", content: "Indigo." }],
+        [{ role: "assistant", content: "Still indigo." }],
       ],
       (...args) => monitor.visible!(...args),
       direct,
@@ -809,6 +811,24 @@ it.each([
         /unverified-old|unsent-private|private prefix|private suffix/u,
       );
       expect(say).toHaveBeenCalledWith("Indigo.");
+      controller.abort();
+      const review = { text: "hidden review", readOnly: true };
+      expect(
+        await (groupId
+          ? monitor.injectGroupCallTranscript({ ...review, groupId, starter: { uuid: peerId } })
+          : monitor.injectCallTranscript({ ...review, peer: { uuid: peerId } })),
+      ).toBe(true);
+      const row = JSON.parse((await fs.readFile(file, "utf8")).trimEnd().split("\n").at(-1)!);
+      expect(row.message.provenance.kind).toBe("internal_system");
+      monitor = createSignalEventHandler(deps);
+      const second = new AbortController();
+      try {
+        expect(await rig.ops.prepare!(second.signal)).toBe(legacy ? true : "partial");
+        expect(rig.bodies.at(-1)).toContain("marker is indigo");
+        expect(rig.bodies.at(-1)).not.toContain("hidden review");
+      } finally {
+        second.abort();
+      }
     } finally {
       controller.abort();
       await rig.close();

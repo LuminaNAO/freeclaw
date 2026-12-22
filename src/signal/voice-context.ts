@@ -174,7 +174,9 @@ export function visibleSignalTurns(
       for (const row of rows) {
         if (row.type === "message") {
           messages.set(row.id, row.message);
-          if (row.message?.role === "user") {
+          // The runner stores our own review prompts as user rows. Never
+          // infer this from a prompt prefix that a sender could reproduce.
+          if (row.message?.role === "user" && row.message.provenance?.kind !== "internal_system") {
             unverified.add(row.id);
           }
         }
