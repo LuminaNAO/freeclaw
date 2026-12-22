@@ -32,13 +32,19 @@ export function voiceNotes(
     {
       speaker: string;
       text: string;
+      startMs?: number;
       reply: VoiceOutcome | "pending";
       action?: "tool-uncertain" | "send-confirmed";
     }
   >();
-  function request(seq: number, speaker: string, text: string) {
+  function request(seq: number, speaker: string, text: string, from?: number) {
     if (!requests.has(seq)) {
-      requests.set(seq, { speaker, text, reply: "pending" });
+      requests.set(seq, {
+        speaker,
+        text,
+        reply: "pending",
+        startMs: from === undefined ? undefined : at(from),
+      });
     }
   }
   function outcome(seq: number, result: VoiceOutcome) {

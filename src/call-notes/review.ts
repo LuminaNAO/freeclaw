@@ -1,3 +1,4 @@
+import { formatCallDuration } from "./format.js";
 import type { CallConversation } from "./types.js";
 import type { voiceNotes } from "./voice-notes.js";
 
@@ -6,11 +7,27 @@ type Requests = ReturnType<ReturnType<typeof voiceNotes>["takeRequests"]>;
 // Visible summary is derived solely from public outcome categories. Never
 // publish tool arguments, results, speaker IDs or private model reasoning.
 export function agentNotes(requests: Requests) {
-  const confirmed = requests.filter((r) => r.action === "send-confirmed").length;
-  const uncertain = requests.filter((r) => r.action === "tool-uncertain").length;
-  const pending = requests.filter((r) => !r.action && r.reply !== "played").length;
-  const played = requests.filter((r) => r.reply === "played").length;
-  return `Agent notes: ${played} spoken replies; ${confirmed} confirmed sends.\nUnfinished work: ${pending} turns for review; ${uncertain} unverified actions (do not retry). Corrections and cancellations take precedence.`;
+  const done: string[] = [];
+  const pending: string[] = [];
+  for (const [i, item] of requests.entries()) {
+    // Link to public speech rather than copying possibly sensitive request text.
+    const ref =
+      item.startMs === undefined ? `Turn ${i + 1}` : `[${formatCallDuration(item.startMs)}]`;
+    if (item.action === "send-confirmed") {
+      done.push(`${ref} message delivered`);
+    }
+    if (item.reply === "played") {
+      done.push(`${ref} reply spoken`);
+    }
+    if (item.action === "tool-uncertain") {
+      pending.push(`${ref} action unverified; confirm externally, do not retry`);
+    } else if (!item.action && item.reply !== "played") {
+      pending.push(
+        `${ref} review request (${item.reply === "started" ? "reply incomplete" : item.reply})`,
+      );
+    }
+  }
+  return `Agent notes: ${done.join("; ") || "No confirmed sends or spoken replies"}.\nUnfinished work: ${pending.join("; ") || "No outstanding turns recorded"}. Corrections and cancellations take precedence.`;
 }
 
 // One inbound turn has one sender. Never lend a group starter's authority to

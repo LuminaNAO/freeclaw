@@ -131,7 +131,7 @@ for (const kind of ["direct", "group"] as const) {
       expect(played.mock.calls.map((c) => c[2])).not.toContain("Stale.");
       const ledger = notes.takeRequests();
       expect(ledger.filter((r) => r.action === "send-confirmed")).toHaveLength(1);
-      expect(agentNotes(ledger)).toContain("1 confirmed sends");
+      expect(agentNotes(ledger)).toMatch(/\[\d+:\d{2}\] message delivered/u);
       expect(agentNotes(ledger)).not.toContain("fixture");
       const review = await callReview(
         kind === "direct"
@@ -148,3 +148,17 @@ for (const kind of ["direct", "group"] as const) {
     },
   );
 }
+
+it("links work and outstanding requests to public speech without copying private data", () => {
+  const notes = voiceNotes(1000, () => "fixture");
+  notes.request(1, "private", "secret", 66000);
+  notes.outcome(1, "played");
+  notes.outcome(1, "tool-uncertain");
+  notes.request(2, "private", "secret", 72000);
+  notes.outcome(2, "interrupted");
+  const footer = agentNotes(notes.takeRequests());
+  expect(footer).toContain("[1:05] reply spoken");
+  expect(footer).toContain("[1:05] action unverified; confirm externally, do not retry");
+  expect(footer).toContain("[1:11] review request (interrupted)");
+  expect(footer).not.toMatch(/private|secret/u);
+});

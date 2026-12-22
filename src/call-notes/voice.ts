@@ -35,7 +35,7 @@ export type VoiceOps = {
   transcribe: (pcm: Buffer, signal: AbortSignal, rate?: number) => Promise<string>;
   prepare?: (signal: AbortSignal) => Promise<boolean | void>;
   catchUp?: (signal: AbortSignal, history: readonly string[]) => Promise<void> | void;
-  request?: (seq: number, speaker: string, text: string) => void;
+  request?: (seq: number, speaker: string, text: string, from: number) => void;
   hangup?: () => void;
   outcome?: (seq: number, result: VoiceOutcome) => void;
   human?: (from: number, to: number, speaker: string, text: string) => void;
@@ -603,7 +603,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
           return;
         }
         addressed.add(speaker);
-        ops.request?.(seq, speaker, speech);
+        ops.request?.(seq, speaker, speech, from);
       };
       if (mode === "off") {
         const goodbye = active && !closed;
