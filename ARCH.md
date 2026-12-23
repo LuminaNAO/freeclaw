@@ -77,9 +77,11 @@ Controls: one definition list drives both recognition and the briefing the agent
 5. "Interactive mode on" and "interactive mode off" work anywhere in a sentence, whatever other words are in it. Off
    wins if both occur. The phrase may span consecutive segments of one speaker. While passive, an utterance that is
    only "interactive mode", or "hey <name> interactive mode", also turns it on.
-6. "Just listen" silences replies, "stop listening" ends that. "Stop speaking" cuts the current speech only, and is the
-   only thing that cuts it. "Hang up the call" hangs up. No other aliases or word filters. Only guard: ignore a command
-   that is the echo of what the agent is saying at that moment.
+6. "Stop speaking" and "stop talking" mean the same: cut everything being said or about to be said, while the person is
+   still speaking, without waiting for a pause. "Just listen" silences replies; "start talking" or "continue talking"
+   ends that and replaces "stop listening". "Just listen" and "interactive mode off" also cut mid-sentence. "Hang up the
+   call" hangs up. Commands work anywhere in a sentence, also when only mentioned: operators know the keywords, so add
+   no filter for that. Only guard: ignore a command that is the echo of what the agent is saying at that moment.
 7. On and off work repeatedly in one call.
 
 Conversation
@@ -102,6 +104,14 @@ After the call
 14. That same transcript prompts the originating session exactly once. The agent treats what was said as if the
     speakers had typed it in the chat: it acts on requests and answers questions, under their ordinary permissions. It
     skips what the notes list as done. No ledger that hides requests, no read-only mode, no "do not act" wrapper.
+
+Timing
+15. Live audio stays live for the whole call. Its timestamps match when the words were spoken, so labels are right and no
+    line appears twice in the transcript. Fix the cause; do not hide it by removing duplicates or shifting times.
+
+Ordinary voice replies
+16. Audio made by the agent's own speech tool is delivered on Signal as a voice note, exactly like automatic voice
+    replies.
 
 ### Acceptance
 
