@@ -72,23 +72,36 @@ Listening
    end a turn. Fragments of one turn reach the agent as one message. Always have a finite silence fallback.
 4. Quiet trailing words must survive. Pipecat's default volume cutoff (min_volume 0.6) is a suspect for the lost "on".
 
-Controls: one definition list drives both recognition and the briefing the agent gets at activation 5. "Interactive mode on" and "interactive mode off" work anywhere in a sentence, whatever other words are in it. Off
-wins if both occur. The phrase may span consecutive segments of one speaker. While passive, an utterance that is
-only "interactive mode", or "hey <name> interactive mode", also turns it on. 6. "Just listen" silences replies, "stop listening" ends that. "Stop speaking" cuts the current speech only, and is the
-only thing that cuts it. "Hang up the call" hangs up. No other aliases or word filters. Only guard: ignore a command
-that is the echo of what the agent is saying at that moment. 7. On and off work repeatedly in one call.
+Controls: one definition list drives both recognition and the briefing the agent gets at activation
 
-Conversation 8. On: say "Interactive mode enabled, building context". Seed one disposable session, once, with the last 32 messages
-of the originating chat session and the call transcript so far. Pass them directly, with no summary model runs. Then
-say "I'm listening". Later turns carry only the new speech. Speech during loading is kept. 9. The model is the agent's default unless the interactive model is configured. Nothing hard-coded. 10. Same tools, permissions and approvals as an ordinary session of that chat for that speaker, including messaging
-other chats and reading sessions. No voice-only tool guard. The trust graph is the only gate (call level 2); no
-enable switch. 11. Speech is continuous, in whole sentences, and never reads out markdown. The agent has the current date and time the
-way ordinary sessions do; no calendar or question regexes and no retry model. 12. Off says "Goodbye". Off or hangup lets the current step finish quickly, starts nothing new, and hands over.
+5. "Interactive mode on" and "interactive mode off" work anywhere in a sentence, whatever other words are in it. Off
+   wins if both occur. The phrase may span consecutive segments of one speaker. While passive, an utterance that is
+   only "interactive mode", or "hey <name> interactive mode", also turns it on.
+6. "Just listen" silences replies, "stop listening" ends that. "Stop speaking" cuts the current speech only, and is the
+   only thing that cuts it. "Hang up the call" hangs up. No other aliases or word filters. Only guard: ignore a command
+   that is the echo of what the agent is saying at that moment.
+7. On and off work repeatedly in one call.
 
-After the call 13. One chronological transcript of the whole call, agent speech included, is posted whether or not interactive mode
-was used. It ends with short agent notes: what was done, what is unfinished. 14. That same transcript prompts the originating session exactly once. The agent treats what was said as if the
-speakers had typed it in the chat: it acts on requests and answers questions, under their ordinary permissions. It
-skips what the notes list as done. No ledger that hides requests, no read-only mode, no "do not act" wrapper.
+Conversation
+
+8. On: say "Interactive mode enabled, building context". Seed one disposable session, once, with the last 32 messages
+   of the originating chat session and the call transcript so far. Pass them directly, with no summary model runs. Then
+   say "I'm listening". Later turns carry only the new speech. Speech during loading is kept.
+9. The model is the agent's default unless the interactive model is configured. Nothing hard-coded.
+10. Same tools, permissions and approvals as an ordinary session of that chat for that speaker, including messaging
+    other chats and reading sessions. No voice-only tool guard. The trust graph is the only gate (call level 2); no
+    enable switch.
+11. Speech is continuous, in whole sentences, and never reads out markdown. The agent has the current date and time the
+    way ordinary sessions do; no calendar or question regexes and no retry model.
+12. Off says "Goodbye". Off or hangup lets the current step finish quickly, starts nothing new, and hands over.
+
+After the call
+
+13. One chronological transcript of the whole call, agent speech included, is posted whether or not interactive mode
+    was used. It ends with short agent notes: what was done, what is unfinished.
+14. That same transcript prompts the originating session exactly once. The agent treats what was said as if the
+    speakers had typed it in the chat: it acts on requests and answers questions, under their ordinary permissions. It
+    skips what the notes list as done. No ledger that hides requests, no read-only mode, no "do not act" wrapper.
 
 ### Acceptance
 
