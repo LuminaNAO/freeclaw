@@ -224,43 +224,6 @@ describe("exec approvals", () => {
     }
   });
 
-  it.each([true, false])(
-    "rechecks the live caller after approval without creating a chat turn (revoked=%s)",
-    async (revoked) => {
-      const run = vi.fn(),
-        agent = vi.fn();
-      mockAcceptedApprovalFlow({
-        onAgent: agent,
-        onNodeInvoke: (params) => {
-          const { command } = params as { command: string };
-          if (command === "system.run.prepare") {
-            return buildPreparedSystemRunPayload(params);
-          }
-          if (command === "system.run") {
-            run();
-            return { payload: { success: true, stdout: "ok" } };
-          }
-          return undefined;
-        },
-      });
-      const approvalGuard = vi.fn(async () => {
-        if (revoked) {
-          throw new Error("revoked");
-        }
-      });
-      const tool = createExecTool({
-        host: "node",
-        ask: "always",
-        approvalGuard,
-        sessionKey: "agent:main:signal:group:fixture:voice:test",
-      });
-      const result = await tool.execute("fixture", { command: "echo fixture" });
-      expect(result.details.status).toBe("approval-pending");
-      await vi.waitFor(() => expect(approvalGuard).toHaveBeenCalledTimes(1));
-      expect(run).toHaveBeenCalledTimes(revoked ? 0 : 1);
-      expect(agent).not.toHaveBeenCalled();
-    },
-  );
   it("reuses approval id as the node runId", async () => {
     let invokeParams: unknown;
     let agentParams: unknown;

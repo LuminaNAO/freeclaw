@@ -62,10 +62,6 @@ export type RunEmbeddedPiAgentParams = {
   hasRepliedRef?: { value: boolean };
   /** Require explicit message tool targets (no implicit last-route sends). */
   requireExplicitMessageTarget?: boolean;
-  /** Require the exact supplied provider and model, independent of routing hooks. */
-  pinModel?: boolean;
-  /** Non-replayable turn: recheck the principal immediately before every tool. */
-  singlePassToolGuard?: (tool?: string, input?: unknown) => Promise<void>;
   /** If true, omit the message tool from the tool list. */
   disableMessageTool?: boolean;
   /**
@@ -89,10 +85,8 @@ export type RunEmbeddedPiAgentParams = {
   clientTools?: ClientToolDefinition[];
   /** Disable built-in tools for this run (LLM-only mode). */
   disableTools?: boolean;
-  /** Tool-free Signal activation data pass, not a conversational reply. */
-  voiceSummary?: boolean;
-  /** Isolated voice session with an initial user/assistant activation pair. */
-  liveVoice?: boolean;
+  /** Call session: its opening context must outlive the chat's history limit. */
+  unlimitedHistory?: boolean;
   provider?: string;
   model?: string;
   authProfileId?: string;

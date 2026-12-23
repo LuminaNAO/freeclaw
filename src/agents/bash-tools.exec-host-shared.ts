@@ -59,7 +59,6 @@ export type RegisteredExecApprovalRequestContext = {
 };
 
 export type ExecApprovalFollowupTarget = {
-  suppressFollowup?: boolean;
   approvalId: string;
   sessionKey?: string;
   turnSourceChannel?: string;
@@ -289,7 +288,6 @@ export function buildExecApprovalFollowupTarget(
   params: ExecApprovalFollowupTarget,
 ): ExecApprovalFollowupTarget {
   return {
-    ...(params.suppressFollowup ? { suppressFollowup: true } : {}),
     approvalId: params.approvalId,
     sessionKey: params.sessionKey,
     turnSourceChannel: params.turnSourceChannel,
@@ -318,9 +316,6 @@ export async function sendExecApprovalFollowupResult(
   target: ExecApprovalFollowupTarget,
   resultText: string,
 ): Promise<void> {
-  if (target.suppressFollowup) {
-    return;
-  }
   await sendExecApprovalFollowup({
     approvalId: target.approvalId,
     sessionKey: target.sessionKey,

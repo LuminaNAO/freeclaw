@@ -407,11 +407,11 @@ export async function runEmbeddedPiAgent(
           );
         }
       }
-      if (!params.pinModel && modelResolveOverride?.providerOverride) {
+      if (modelResolveOverride?.providerOverride) {
         provider = modelResolveOverride.providerOverride;
         log.info(`[hooks] provider overridden to ${provider}`);
       }
-      if (!params.pinModel && modelResolveOverride?.modelOverride) {
+      if (modelResolveOverride?.modelOverride) {
         modelId = modelResolveOverride.modelOverride;
         log.info(`[hooks] model overridden to ${modelId}`);
       }
@@ -428,10 +428,6 @@ export async function runEmbeddedPiAgent(
           provider,
           model: modelId,
         });
-      }
-
-      if (params.pinModel && (model.provider !== params.provider || model.id !== params.model)) {
-        throw new Error("Unexpected pinned model resolution");
       }
 
       // Session context limit ARCH §1.2/§3.1: read fresh each run, so a change applies on the
@@ -917,9 +913,6 @@ export async function runEmbeddedPiAgent(
         // Hoisted so the retry-limit error path can use the most recent API total.
         let lastTurnTotal: number | undefined;
         while (true) {
-          if (params.singlePassToolGuard && runLoopIterations > 0) {
-            throw new Error("non-replayable turn");
-          }
           if (runLoopIterations >= MAX_RUN_LOOP_ITERATIONS) {
             const message =
               `Exceeded retry limit after ${runLoopIterations} attempts ` +
@@ -965,7 +958,6 @@ export async function runEmbeddedPiAgent(
             (onWatchdogArmed, setupAbortSignal) =>
               runWithProviderRetryBudget(providerRetryBudget, () =>
                 runEmbeddedAttempt({
-                  singlePassToolGuard: params.singlePassToolGuard,
                   onWatchdogArmed,
                   setupAbortSignal,
                   sessionId: params.sessionId,
@@ -996,15 +988,14 @@ export async function runEmbeddedPiAgent(
                   workspaceDir: resolvedWorkspace,
                   agentDir,
                   config: params.config,
-                  contextEngine: params.singlePassToolGuard ? undefined : contextEngine,
+                  contextEngine,
                   contextTokenBudget: ctxInfo.tokens,
                   sessionContextLimit,
                   skillsSnapshot: params.skillsSnapshot,
                   prompt,
                   images: params.images,
                   disableTools: params.disableTools,
-                  voiceSummary: params.voiceSummary,
-                  liveVoice: params.liveVoice,
+                  unlimitedHistory: params.unlimitedHistory,
                   disableMessageTool: params.disableMessageTool,
                   provider,
                   modelId,

@@ -53,7 +53,6 @@ export type ProcessGatewayAllowlistParams = {
   turnSourceThreadId?: string | number;
   scopeKey?: string;
   warnings: string[];
-  approvalGuard?: () => Promise<void>;
   notifySessionKey?: string;
   approvalRunningNoticeMs: number;
   maxOutput: number;
@@ -172,7 +171,6 @@ export async function processGatewayAllowlist(
     const effectiveTimeout =
       typeof params.timeoutSec === "number" ? params.timeoutSec : params.defaultTimeoutSec;
     const followupTarget = buildExecApprovalFollowupTarget({
-      suppressFollowup: Boolean(params.approvalGuard),
       approvalId,
       sessionKey: params.notifySessionKey,
       turnSourceChannel: params.turnSourceChannel,
@@ -193,14 +191,6 @@ export async function processGatewayAllowlist(
       });
       if (decision === undefined) {
         return;
-      }
-      // The caller can lose access or hang up while the approval is pending.
-      if (params.approvalGuard) {
-        try {
-          await params.approvalGuard();
-        } catch {
-          return;
-        }
       }
 
       const {

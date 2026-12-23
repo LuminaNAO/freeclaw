@@ -1523,7 +1523,7 @@ export async function runEmbeddedAttempt(
           sessionLabel,
           warn: (message) => log.warn(message),
         }),
-        contextMode: params.voiceSummary ? "lightweight" : params.bootstrapContextMode,
+        contextMode: params.bootstrapContextMode,
         runKind: params.bootstrapContextRunKind,
       });
     const bootstrapMaxChars = resolveBootstrapMaxChars(params.config);
@@ -1592,14 +1592,13 @@ export async function runEmbeddedAttempt(
     // Set by the tool-result context guard when it is over the prune trigger
     // with nothing left to prune — run.ts escalates to compaction once per run.
     let pruneExhausted = false;
-    const configuredTools = params.disableTools
+    const toolsRaw = params.disableTools
       ? []
       : createOpenClawCodingTools({
           agentId: sessionAgentId,
           exec: {
             ...params.execOverrides,
             elevated: params.bashElevated,
-            approvalGuard: params.singlePassToolGuard,
           },
           sandbox,
           messageProvider: params.messageChannel ?? params.messageProvider,
@@ -1658,38 +1657,12 @@ export async function runEmbeddedAttempt(
                 silentReplyReason ??= reason;
               }
             : undefined,
-          // Collaboration silence is not a live call control.
-          onNoAction: params.liveVoice
-            ? undefined
-            : () => {
-                silentReplyRequested = true;
-                silentReplyReason ??= "no_action";
-              },
+          // collaboration-mode §1: `no_action` is always offered and ends the run like `no_reply`.
+          onNoAction: () => {
+            silentReplyRequested = true;
+            silentReplyReason ??= "no_action";
+          },
         });
-    // Live call playback owns synthesis. The attachment TTS tool instead
-    // instructs the model to end the turn silently after generating a file.
-    const baseTools = params.liveVoice
-      ? configuredTools.filter((tool) => tool.name !== "tts")
-      : configuredTools;
-    const guard = params.singlePassToolGuard;
-    // Never mutate plugin-owned tool objects. Claim before dispatch, including
-    // failed/ambiguous executions: a repeated provider event cannot run twice.
-    const claimed = new Set<string>();
-    const toolsRaw = guard
-      ? baseTools.map((tool) => {
-          const execute: typeof tool.execute = async (...args) => {
-            await guard(tool.name, args[1]);
-            const fingerprint = JSON.stringify([tool.name, args[1]]);
-            if (claimed.has(args[0]) || claimed.has(fingerprint)) {
-              throw new Error("duplicate tool request");
-            }
-            claimed.add(args[0]);
-            claimed.add(fingerprint);
-            return tool.execute(...args);
-          };
-          return { ...tool, execute };
-        })
-      : baseTools;
     const toolsEnabled = supportsModelTools(params.model);
     const tools = sanitizeToolsForGoogle({
       tools: toolsEnabled ? toolsRaw : [],
@@ -1825,48 +1798,42 @@ export async function runEmbeddedAttempt(
       ? resolveHeartbeatPrompt(params.config?.agents?.defaults?.heartbeat?.prompt)
       : undefined;
 
-    // Data extraction must not inherit workspace instructions or chat silence policy.
-    const appendPrompt =
-      params.voiceSummary && params.disableTools && params.extraSystemPrompt
-        ? params.extraSystemPrompt
-        : buildEmbeddedSystemPrompt({
-            workspaceDir: effectiveWorkspace,
-            defaultThinkLevel: params.thinkLevel,
-            reasoningLevel: params.reasoningLevel ?? "off",
-            extraSystemPrompt: extraSystemPromptWithGroupMemory,
-            liveVoice: params.liveVoice,
-            ownerNumbers: params.ownerNumbers,
-            ownerDisplay: ownerDisplay.ownerDisplay,
-            ownerDisplaySecret: ownerDisplay.ownerDisplaySecret,
-            reasoningTagHint,
-            heartbeatPrompt: noReplyToolOffered
-              ? applyNoReplyToolWording(heartbeatPromptText)
-              : heartbeatPromptText,
-            skillsPrompt,
-            docsPath: docsPath ?? undefined,
-            ttsHint,
-            workspaceNotes,
-            reactionGuidance,
-            promptMode,
-            runtimeInfo,
-            messageToolHints,
-            sandboxInfo,
-            tools,
-            modelAliasLines: buildModelAliasLines(params.config),
-            userTimezone,
-            userTime,
-            userTimeFormat,
-            contextFiles,
-            bootstrapTruncationWarningLines: bootstrapPromptWarning.lines,
-            memoryCitationsMode: params.config?.memory?.citations,
-            // no-reply-tool §5/§6: teach the tool only when it is really in this run's tool list.
-            silentReplyPromptMode:
-              surfaceSilentReplyMode === "none" ? "none" : noReplyToolOffered ? "tool" : "generic",
-            blockStreaming:
-              params.blockStreaming ?? resolveDefaultPromptBlockStreaming(params.config),
-            // Focus section state (focus-mode ARCH §7.5): read fresh every turn.
-            focus: resolveFocusPromptState(params.sessionKey),
-          });
+    const appendPrompt = buildEmbeddedSystemPrompt({
+      workspaceDir: effectiveWorkspace,
+      defaultThinkLevel: params.thinkLevel,
+      reasoningLevel: params.reasoningLevel ?? "off",
+      extraSystemPrompt: extraSystemPromptWithGroupMemory,
+      ownerNumbers: params.ownerNumbers,
+      ownerDisplay: ownerDisplay.ownerDisplay,
+      ownerDisplaySecret: ownerDisplay.ownerDisplaySecret,
+      reasoningTagHint,
+      heartbeatPrompt: noReplyToolOffered
+        ? applyNoReplyToolWording(heartbeatPromptText)
+        : heartbeatPromptText,
+      skillsPrompt,
+      docsPath: docsPath ?? undefined,
+      ttsHint,
+      workspaceNotes,
+      reactionGuidance,
+      promptMode,
+      runtimeInfo,
+      messageToolHints,
+      sandboxInfo,
+      tools,
+      modelAliasLines: buildModelAliasLines(params.config),
+      userTimezone,
+      userTime,
+      userTimeFormat,
+      contextFiles,
+      bootstrapTruncationWarningLines: bootstrapPromptWarning.lines,
+      memoryCitationsMode: params.config?.memory?.citations,
+      // no-reply-tool §5/§6: teach the tool only when it is really in this run's tool list.
+      silentReplyPromptMode:
+        surfaceSilentReplyMode === "none" ? "none" : noReplyToolOffered ? "tool" : "generic",
+      blockStreaming: params.blockStreaming ?? resolveDefaultPromptBlockStreaming(params.config),
+      // Focus section state (focus-mode ARCH §7.5): read fresh every turn.
+      focus: resolveFocusPromptState(params.sessionKey),
+    });
     const systemPromptReport = buildSystemPromptReport({
       source: "run",
       generatedAt: Date.now(),
@@ -1961,12 +1928,6 @@ export async function runEmbeddedAttempt(
         agentDir,
         cfg: params.config,
       });
-      if (guard) {
-        settingsManager.applyOverrides({
-          retry: { enabled: false },
-          compaction: { enabled: false },
-        });
-      }
       applyPiAutoCompactionGuard({
         settingsManager,
         contextEngineInfo: params.contextEngine?.info,
@@ -2333,25 +2294,8 @@ export async function runEmbeddedAttempt(
       }
 
       try {
-        // A shared call may change speakers between turns. Do not expose raw
-        // private tool results, tool calls or reasoning to a later principal.
-        const messages = guard
-          ? activeSession.messages.flatMap<AgentMessage>((message) => {
-              if (message.role === "user") {
-                return [message];
-              }
-              if (message.role !== "assistant" || message.stopReason !== "stop") {
-                return [];
-              }
-              const content = message.content.filter((block) => block.type === "text");
-              return content.length ? [{ ...message, content }] : [];
-            })
-          : activeSession.messages;
-        if (guard) {
-          activeSession.agent.replaceMessages(messages);
-        }
         const prior = await sanitizeSessionHistory({
-          messages,
+          messages: activeSession.messages,
           modelApi: params.model.api,
           modelId: params.modelId,
           provider: params.provider,
@@ -2368,17 +2312,12 @@ export async function runEmbeddedAttempt(
         const validated = transcriptPolicy.validateAnthropicTurns
           ? validateAnthropicTurns(validatedGemini)
           : validatedGemini;
-        // The activation pair is background, not a live DM/group turn. Keep it
-        // once in its original role, and still limit the actual conversation.
-        const seed =
-          params.liveVoice && validated[0]?.role === "user" && validated[1]?.role === "assistant"
-            ? validated.slice(0, 2)
-            : [];
-        const recent = limitHistoryTurns(
-          seed.length ? validated.slice(2) : validated,
-          getDmHistoryLimitFromSessionKey(params.sessionKey, params.config),
+        const truncated = limitHistoryTurns(
+          validated,
+          params.unlimitedHistory
+            ? undefined
+            : getDmHistoryLimitFromSessionKey(params.sessionKey, params.config),
         );
-        const truncated = seed.length ? [...seed, ...recent] : recent;
         // Re-run tool_use/tool_result pairing repair after truncation, since
         // limitHistoryTurns can orphan tool_result blocks by removing the
         // assistant message that contained the matching tool_use.
