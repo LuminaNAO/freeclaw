@@ -98,9 +98,7 @@ function fakeTunnel(): GroupTunnelProcess {
       lines += 1;
       const msg = JSON.parse(line) as { type?: string };
       if (lines === 1) {
-        stdout.write(
-          `${JSON.stringify({ type: "ready", outputDeviceName: "signal_output_g", speakerStreams: true })}\n`,
-        );
+        stdout.write(`${JSON.stringify({ type: "ready", outputDeviceName: "signal_output_g" })}\n`);
         stdout.write(`${JSON.stringify({ type: "joined" })}\n`);
       }
       if (msg.type === "leave") {
@@ -211,20 +209,6 @@ describe("signal call notes §6.12: join RPCs on the normal call RPC timeout", (
     expect(t.logs.some((l) => l.startsWith("call notes: joining: "))).toBe(false);
     expect(t.errors).toEqual([]);
     expect(daemon.calls.filter((m) => m === "getGroupCallAuth")).toHaveLength(1);
-  });
-
-  it("getGroupCallAuth answer without elapsedMs/refreshed (older kit): joined, no kit line", async () => {
-    daemon = await startFakeSignalCli(root, (method) =>
-      method === "getGroupCallAuth" ? { delayMs: 0, result: AUTH } : { delayMs: 0, result: [] },
-    );
-    const t = start(daemon.socketPath);
-    t.hooks.onGroupCallUpdate({ groupId: GROUP, eraId: "era-3", starter: { uuid: ALICE } });
-    await vi.waitFor(
-      () => expect(t.logs.some((l) => /: answered call g[0-9a-f]{16}$/.test(l))).toBe(true),
-      { timeout: 2000, interval: 5 },
-    );
-    expect(t.logs.some((l) => l.includes("getGroupCallAuth answered"))).toBe(false);
-    expect(t.errors).toEqual([]);
   });
 
   it("getGroupCallAuth with no answer fails at the normal 15 s call RPC timeout, once", async () => {

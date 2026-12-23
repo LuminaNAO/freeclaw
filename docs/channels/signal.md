@@ -321,11 +321,8 @@ recording or transcribing fails, the chat gets one line, `Call notes failed: <re
 
 `enabled: true` without `tunnelBin` is refused when the config loads.
 
-`callNotes.allowFrom` and `callNotes.groups` were removed (13 Dec 2026). An old config that still has them loads; the
-keys are ignored and the channel logs one line at start:
-`signal call notes: callNotes.allowFrom and callNotes.groups are deprecated and ignored; ...`. Remove them, and if
-you relied on them, set `dmPolicy`/`allowFrom` and `groupPolicy`/`groupAllowFrom` to say who may message (and so
-call) the agent.
+`callNotes.allowFrom` and `callNotes.groups` no longer do anything. `dmPolicy`/`allowFrom` and
+`groupPolicy`/`groupAllowFrom` say who may message (and so call) the agent.
 
 ### Group calls
 
@@ -350,9 +347,8 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
   together with the member it belongs to, so the name comes from the audio stream itself, also when people talk at the
   same time. Each line reads `[m:ss] Name: text`, where `m:ss` is when the words started in the call. Names come from
   the group's member list (profile name, then contact name). A device whose member is not known is `Unknown`; the agent
-  notes what it says but does not act on it. This needs call kit 0.14.10-fc6 or later: with an older kit the agent
-  does not join group calls and says so; `openclaw signal call-notes setup` updates it.
-- **By default:** `signal-group-call-tunnel` uses `--interactive` with automatic receive-only fallback if unavailable. The other members' media keys, which arrive as opaque call messages, are
+  notes what it says but does not act on it.
+- **By default:** `signal-group-call-tunnel` uses `--interactive`, or `--receive-only` when call voice is not set up. The other members' media keys, which arrive as opaque call messages, are
   passed to it only from members of the group whose call is running.
 - **Ending:**
   - the agent records three seconds after the last remote participant leaves; `maxMinutes` and shutdown still end the call immediately;

@@ -312,10 +312,10 @@ decides whether the transcript is handed to the session, and by nothing else:
   channel answers it with its existing access rules. A refusal is declined with the policy's reason in the log.
 - **Unchanged:** busy and stopping declines, one call at a time across sources, `maxMinutes`.
 - **Old configs:** `callNotes.allowFrom` and `callNotes.groups` are still accepted (any value) and ignored, so an
-  existing config keeps loading; the channel logs one deprecation line at start naming the keys it found.
+  existing config keeps loading.
 - **Tests:** a group listed nowhere whose starter is allowed is joined; a starter the group policy refuses is not; a
   1:1 caller allowed by `dmPolicy` is answered; one it refuses is declined; an old config with `allowFrom` / `groups`
-  loads, logs the deprecation once and behaves the same.
+  loads.
 
 ### Interactive voice: speech portal transport
 

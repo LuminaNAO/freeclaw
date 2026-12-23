@@ -13,7 +13,6 @@ import {
   type CallNotesDefaultPlan,
 } from "../signal/call-kit.js";
 import { setupCallVoice } from "../signal/call-voice-defaults.js";
-import { migrateCallVoice } from "../signal/call-voice-migration.js";
 import { theme } from "../terminal/theme.js";
 import { shortenHomePath } from "../utils.js";
 
@@ -21,7 +20,6 @@ export type CallNotesSetupResult = CallNotesDefaultPlan & {
   written: boolean;
   configPath: string;
   warning?: string;
-  migrated: boolean;
 };
 
 /**
@@ -39,14 +37,13 @@ export async function runCallNotesSetup(
   }
   const cfg = snapshot.resolved;
   const plan = planCallNotesDefault(cfg, await findInstalledCallKit({ env: opts.env }));
-  const planned = applyCallNotesDefault(cfg, plan);
-  const next = migrateCallVoice(planned);
+  const next = applyCallNotesDefault(cfg, plan);
   const warning = opts.dryRun ? undefined : await setupCallVoice(next, opts.env);
   const written = !opts.dryRun && next !== cfg;
   if (written) {
     await writeConfigFile(next);
   }
-  return { ...plan, migrated: next !== planned, warning, written, configPath: snapshot.path };
+  return { ...plan, warning, written, configPath: snapshot.path };
 }
 
 /** `openclaw signal call-notes …`; returns the group so the status check can join it. */
@@ -104,11 +101,6 @@ export function registerSignalCallNotesCli(signal: Command): Command {
       if (res.warning) {
         defaultRuntime.error(res.warning);
       }
-      if (res.migrated) {
-        defaultRuntime.log(
-          `${res.written ? "Removed" : "Would remove"} obsolete call voice boolean`,
-        );
-      }
       if (res.skipped) {
         defaultRuntime.log(theme.muted(`call notes: not set up: ${res.skipped}`));
       }
@@ -123,7 +115,7 @@ export function registerSignalCallNotesCli(signal: Command): Command {
             `call notes config updated (${shortenHomePath(res.configPath)}); the gateway picks it up on its next channel restart`,
           ),
         );
-      } else if (!res.skipped && !res.migrated && !res.warning && res.sets.length === 0) {
+      } else if (!res.skipped && !res.warning && res.sets.length === 0) {
         defaultRuntime.log(theme.success("call notes: already set up"));
       }
     });

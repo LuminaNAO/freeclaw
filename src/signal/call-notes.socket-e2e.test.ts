@@ -409,33 +409,6 @@ describe("signal call notes over a fake signal-cli socket daemon", () => {
     }
   }, 40_000);
 
-  it("an old config with callNotes.allowFrom and groups loads, logs one deprecation line, and the lists are ignored", async () => {
-    // The old list names only the stranger: the dmPolicy still decides (the peer is answered, the
-    // stranger is refused).
-    const old = { allowFrom: [STRANGER], groups: ["Z3JvdXAtb2xkLTAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="] };
-    for (const [scenario, expected] of [
-      ["allowed", "acceptCall"],
-      ["stranger", "rejectCall"],
-    ] as const) {
-      const h = await startHarness({ scenario, callNotes: old });
-      try {
-        await waitFor(() => h.methods().includes(expected));
-        const logs = h.runtime.log.mock.calls.map((c) => String(c[0]));
-        const deprecations = logs.filter((l) => l.includes("deprecated and ignored"));
-        expect(deprecations).toEqual([
-          expect.stringMatching(
-            /^signal call notes: callNotes\.allowFrom and callNotes\.groups are deprecated and ignored; /,
-          ),
-        ]);
-        expect(h.methods()).not.toContain(expected === "acceptCall" ? "rejectCall" : "acceptCall");
-        // No group tunnel in this config: group calls stay off.
-        expect(logs.some((l) => l.includes("group calls off (no groupTunnelBin)"))).toBe(true);
-      } finally {
-        await h.stop();
-      }
-    }
-  }, 40_000);
-
   it("callNotes disabled: no subscribeCallEvents at all, and no tunnel env for the daemon", async () => {
     for (const callNotes of [null, { enabled: false }]) {
       const h = await startHarness({ scenario: "allowed", callNotes });
@@ -542,7 +515,7 @@ describe("signal call notes over a fake signal-cli socket daemon", () => {
           if (on || n < 8192) return;
           on = true;
           say({ type: "ready" });
-          say({ type: "segment", first: 1, last: 2, pcm: Buffer.alloc(32768).toString("base64") });
+          say({ type: "segment", stream: 0, first: 1, last: 2, pcm: Buffer.alloc(32768).toString("base64") });
         });`,
       );
       vi.stubEnv("PATH", `${dir}:${process.env.PATH}`);

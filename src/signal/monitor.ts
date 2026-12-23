@@ -28,12 +28,7 @@ import {
   spawnArchiveSupervisor,
   waitForEndpointFile,
 } from "./archive-supervisor.js";
-import {
-  findRemovedCallNotesKeys,
-  formatRemovedCallNotesKeysWarning,
-  startSignalCallNotes,
-  type SignalCallNotesHandle,
-} from "./call-notes-runtime.js";
+import { startSignalCallNotes, type SignalCallNotesHandle } from "./call-notes-runtime.js";
 import { signalCheck, signalRpcRequest } from "./client.js";
 import { formatSignalDaemonExit, spawnSignalDaemon, type SignalDaemonHandle } from "./daemon.js";
 import { acceptPendingGroupInvites } from "./group-invites.js";
@@ -600,11 +595,6 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
   const callNotesConfig =
     accountInfo.config.callNotes?.enabled === true ? accountInfo.config.callNotes : undefined;
   const callTunnelBin = callNotesConfig?.tunnelBin?.trim() || undefined;
-  // Operator (13 Dec 2026): the call allow lists are gone; old configs still load (one line).
-  const removedCallNotesKeys = findRemovedCallNotesKeys(accountInfo.config.callNotes);
-  if (removedCallNotesKeys.length > 0) {
-    runtime.log?.(formatRemovedCallNotesKeysWarning(removedCallNotesKeys));
-  }
   if (callNotesConfig && !socketTransport) {
     runtime.error?.(
       "signal call notes: needs the socket transport (call events are not available over HTTP); call notes are off",

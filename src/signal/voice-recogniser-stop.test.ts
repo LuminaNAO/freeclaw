@@ -99,7 +99,7 @@ process.stdin.on("data", (b) => {
   if (on || n < 8192) return;
   on = true;
   say({ type: "ready" });
-  setInterval(() => say({ type: "peek", start: 1, first: 2, last: 3, pcm: Buffer.alloc(32768).toString("base64") }), 50);
+  setInterval(() => say({ type: "peek", stream: 0, start: 1, first: 2, last: 3, pcm: Buffer.alloc(32768).toString("base64") }), 50);
 });`,
     );
     const ops = voiceOps({
@@ -134,18 +134,17 @@ process.stdin.on("data", (b) => {
           },
         }),
     });
-    const close = startVoiceWorker({
+    const listener = startVoiceWorker({
       python,
       worker: "unused",
-      captureCommand,
-      outputDevice: "signal_output_1",
-      port: { frame: () => {}, stop: () => {}, attribute: () => ({ candidates: [] }) },
+      monitor: { outputDevice: "signal_output_1", speaker: "peer", command: captureCommand },
+      port: { frame: () => {}, stop: () => {} },
       ops,
     });
     await vi.waitFor(() => expect(f.running()).toBe(2), { timeout: 5000 });
     await new Promise((resolve) => setTimeout(resolve, 1000));
     expect([f.running(), f.runs()]).toEqual([2, 1]);
-    await close();
+    await listener.close();
     await vi.waitFor(() => expect(f.running()).toBe(0));
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect([f.running(), f.runs()]).toEqual([0, 1]);

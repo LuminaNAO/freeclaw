@@ -14,7 +14,13 @@ const session = vi.hoisted(() => ({
   close: vi.fn(),
   drain: vi.fn(async () => {}),
 }));
-vi.mock("./voice.js", () => ({ createVoiceSession: () => session }));
+let silent = () => {};
+vi.mock("./voice.js", () => ({
+  createVoiceSession: (_port: VoicePort, ops: VoiceOps) => {
+    silent = ops.silent!;
+    return session;
+  },
+}));
 
 function fixture(worker: string) {
   vi.clearAllMocks();
@@ -149,6 +155,53 @@ it("keeps speakers apart in one worker: names, times, order, and one early check
     ]);
     expect(session.endTurn.mock.calls).toEqual([[64], [32]]);
     expect(fail).not.toHaveBeenCalled();
+  } finally {
+    await listener.close();
+    f.remove();
+  }
+});
+
+it("ends early checks when nothing is left to cut, and drops those of a speaker who left", async () => {
+  // A peek per frame and speaker, for as long as they are talking.
+  const f = fixture(`let b=Buffer.alloc(0);const n={};say({type:'ready'});
+    process.stdin.on('data',(d)=>{b=Buffer.concat([b,d]);while(b.length>=1028){
+    const stream=b.readUInt32LE(0),pcm=b.subarray(4,1028).toString('base64');b=b.subarray(1028);
+    n[stream]=(n[stream]??0)+1;
+    say({type:'peek',stream,start:0,first:0,last:n[stream],pcm});}});`);
+  const checks: { who: number; signal: AbortSignal }[] = [];
+  const listener = startVoiceWorker({
+    python: f.python,
+    worker: "unused",
+    port: {} as VoicePort,
+    ops: {
+      fail: vi.fn(),
+      log: vi.fn(),
+      transcribe: (pcm: Buffer, signal: AbortSignal) => {
+        checks.push({ who: pcm[0], signal });
+        return new Promise((_, reject) => {
+          signal.addEventListener("abort", () => reject(new Error("aborted")));
+        });
+      },
+    } as unknown as VoiceOps,
+  });
+  const speak = (id: number) => listener.hear(id, "who", Date.now(), Buffer.alloc(1024, id));
+  try {
+    speak(1);
+    await vi.waitFor(() => expect(checks).toHaveLength(1), { timeout: 5000 });
+    speak(2);
+    speak(3);
+    await delay(100);
+    listener.gone(2);
+    silent();
+    expect(checks[0].signal.aborted).toBe(true);
+    await delay(100);
+    // Neither the waiting checks nor the silence after a departure start a new one.
+    expect(checks).toHaveLength(1);
+    speak(3);
+    await vi.waitFor(() => expect(checks).toHaveLength(2));
+    expect(checks[1]).toMatchObject({ who: 3, signal: { aborted: false } });
+    await listener.close();
+    expect(checks[1].signal.aborted).toBe(true);
   } finally {
     await listener.close();
     f.remove();

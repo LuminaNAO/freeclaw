@@ -57,10 +57,6 @@ export type SignalCallNotesConfig = {
   tunnelBin?: string;
   /** Absolute path of signal-group-call-tunnel. Set = group calls on; absent = 1:1 calls only. */
   groupTunnelBin?: string;
-  /** @deprecated Removed (13 Dec 2026): accepted and ignored, logged once at channel start. */
-  allowFrom?: unknown;
-  /** @deprecated Removed (13 Dec 2026): accepted and ignored, logged once at channel start. */
-  groups?: unknown;
 };
 
 export type SignalGroupConfig = {

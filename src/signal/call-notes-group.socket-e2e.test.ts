@@ -184,7 +184,7 @@ rl.on("line", (line) => {
   log({ stdin: msg });
   if (!configured) {
     configured = true;
-    out({ type: "ready", outputDeviceName: "signal_output_group_4242", speakerStreams: true });
+    out({ type: "ready", outputDeviceName: "signal_output_group_4242" });
     if (mode === "crashFirst" && run === 1) {
       // 2 Dec: SIGSEGV in the tunnel ~0.2 s after ready, before joined.
       setTimeout(() => process.kill(process.pid, "SIGSEGV"), 20);
@@ -468,7 +468,6 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
       expect(ctx.BodyForAgent).toMatch(/\[0:0\d\] Bob B: echo\necho\necho\nfriday works for me/);
       expect(ctx.BodyForAgent).not.toContain("unrelated diagnostic");
       expect(ctx.CommandAuthorized).toBe(false);
-      expect(fs.readdirSync(h.root).some((name) => name.includes("signal-visible"))).toBe(false);
       expect(reply?.groupId).toBe(GROUP);
       // Audio deleted after success.
       await waitFor(() => !fs.existsSync(h.audioRoot) || fs.readdirSync(h.audioRoot).length === 0);
@@ -571,25 +570,6 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
       } finally {
         await h.stop();
       }
-    }
-  }, 30_000);
-
-  it("an old config with callNotes.groups naming another group: loads, one deprecation line, the list is ignored", async () => {
-    const h = await startHarness({
-      scenario: "otherOnly",
-      callNotes: { allowFrom: [], groups: [GROUP] },
-    });
-    try {
-      await waitFor(() => h.sends().length >= 1 && replyMock.mock.calls.length > 0);
-      // OTHER_GROUP is not in the old list and is joined all the same.
-      expect(h.sends()[0]?.groupId).toBe(OTHER_GROUP);
-      expect(h.logLines().filter((l) => l.includes("deprecated and ignored"))).toEqual([
-        expect.stringMatching(
-          /^signal call notes: callNotes\.allowFrom and callNotes\.groups are deprecated and ignored; /,
-        ),
-      ]);
-    } finally {
-      await h.stop();
     }
   }, 30_000);
 

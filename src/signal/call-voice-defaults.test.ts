@@ -6,7 +6,6 @@ import { it, vi, expect } from "vitest";
 import { startVoiceWorker } from "../call-notes/voice-worker.js";
 import { transcribeAudioFile } from "../media-understanding/transcribe-audio.js";
 import { callVoiceDefaults, setupCallVoice } from "./call-voice-defaults.js";
-import { migrateCallVoice } from "./call-voice-migration.js";
 import { voiceOps } from "./voice-ops.js";
 
 it("resolves installed defaults independent of cwd and retains explicit transport", () => {
@@ -124,32 +123,6 @@ const fs=require('node:fs');let i=0,b=Buffer.alloc(0);setInterval(()=>{const f=_
     }
   },
   75000,
-);
-
-it.each([true, false])(
-  "upgrade removes only the old boolean from raw snapshots (%s)",
-  (enabled) => {
-    const interactive = { worker: "/custom/worker", python: "/custom/python", name: "Sam" };
-    const notes = {
-      enabled: true,
-      tunnelBin: "/t",
-      speechPortal: "fixture",
-      keepAudio: true,
-      interactive,
-    };
-    const callNotes = { ...notes, interactive: { ...interactive, enabled } };
-    const cfg = {
-      channels: { signal: { account: "+15555550123", callNotes, accounts: { a: { callNotes } } } },
-    };
-    const next = migrateCallVoice(cfg);
-    expect(next.channels?.signal).toEqual({
-      account: "+15555550123",
-      callNotes: notes,
-      accounts: { a: { callNotes: notes } },
-    });
-    expect(migrateCallVoice(next)).toBe(next);
-    expect(cfg.channels.signal.callNotes.interactive.enabled).toBe(enabled);
-  },
 );
 
 it("provisions both local speech dependencies and the worker without writing interactive config", async () => {

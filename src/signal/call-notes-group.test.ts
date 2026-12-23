@@ -11,7 +11,7 @@ const MALLORY = "c3c3c3c3-0000-4000-8000-000000000003";
 const SELF = "99999999-9999-4999-8999-999999999999";
 const GROUP = "Z3JvdXAtZW5hYmxlZC0wMDAwMDAwMDAwMDAwMDAwMDA=";
 
-function fakeTunnel(opts: { ready?: boolean; ignoreLeave?: boolean; oldKit?: boolean } = {}) {
+function fakeTunnel(opts: { ready?: boolean; ignoreLeave?: boolean } = {}) {
   const emitter = new EventEmitter();
   const stdin = new PassThrough();
   const stdout = new PassThrough();
@@ -46,7 +46,7 @@ function fakeTunnel(opts: { ready?: boolean; ignoreLeave?: boolean; oldKit?: boo
       written.push(msg);
       if (written.length === 1 && opts.ready !== false) {
         stdout.write(
-          `${JSON.stringify({ type: "ready", outputDeviceName: "signal_output_group_1", speakerStreams: !opts.oldKit })}\n`,
+          `${JSON.stringify({ type: "ready", outputDeviceName: "signal_output_group_1" })}\n`,
         );
         stdout.write(`${JSON.stringify({ type: "joined" })}\n`);
       }
@@ -102,17 +102,6 @@ describe("signal-group source", () => {
     expect(spawnTunnel).toHaveBeenCalledWith("/opt/tunnel/signal-group-call-tunnel", [
       "--receive-only",
     ]);
-    await source.dispose();
-  });
-
-  it("refuses a kit without speaker streams and says how to update it", async () => {
-    const t = fakeTunnel({ oldKit: true });
-    const { source, events } = setup(t);
-    source.onGroupCallUpdate({ groupId: GROUP, eraId: "e1", starter: { uuid: ALICE } });
-    await expect(source.accept(offeredId(events))).rejects.toThrow(
-      /too old for group calls; update it with: openclaw signal call-notes setup/,
-    );
-    expect(t.written.filter((m) => m.type === "leave")).toHaveLength(1);
     await source.dispose();
   });
 
@@ -616,35 +605,4 @@ it("interactive fixture: member key forwarding, ready gate, exact frames and inc
   expect(() => port.frame(1, audio)).toThrow();
   await source.dispose();
   expect(() => port.frame(2, audio)).toThrow();
-});
-it("never-ready interactive probe falls back to the receive-only recording device without ending the call", async () => {
-  const probe = fakeTunnel({ ready: false }),
-    notes = fakeTunnel();
-  const events: CallSourceEvent[] = [];
-  const spawnTunnel = vi.fn((_bin: string, args: string[]) =>
-    args.includes("--interactive") ? probe.proc : notes.proc,
-  );
-  const source = createSignalGroupCallSource({
-    interactive: true,
-    selfAci: SELF,
-    groupTunnelBin: "/arbitrary/tunnel",
-    readyTimeoutMs: 20,
-    exitGraceMs: 100,
-    spawnTunnel,
-    sink: () => (e) => events.push(e),
-    rpc: async (method) =>
-      method === "getGroupCallAuth"
-        ? { membershipProof: "AQ==", groupId: "AAEC", members: [{ aci: ALICE, memberId: "AA==" }] }
-        : [],
-    log: vi.fn(),
-    error: vi.fn(),
-  });
-  source.onGroupCallUpdate({ groupId: GROUP, starter: { uuid: ALICE } });
-  const id = offeredId(events);
-  expect(await source.accept(id)).toEqual({ outputDevice: "signal_output_group_1" });
-  expect(spawnTunnel.mock.calls.map((c) => c[1])).toEqual([["--interactive"], ["--receive-only"]]);
-  expect(events.map((e) => e.type)).toEqual(["offered", "connected"]);
-  expect(source.voicePort(id)).toBeUndefined();
-  await source.dispose();
-  expect(events.map((e) => e.type)).toEqual(["offered", "connected", "ended"]);
 });

@@ -15,6 +15,7 @@ type Stream = {
   /** When each frame ended. */
   stamps: Map<number, number>;
   hearing: Promise<void>;
+  gone?: boolean;
 };
 
 /** Listens to every speaker of a call in one worker process, each on their own stream. */
@@ -42,7 +43,18 @@ export function startVoiceWorker(params: {
       HF_HUB_OFFLINE: "1",
     },
   });
-  const session = createVoiceSession(params.port, { ...params.ops, fail });
+  // An early check only serves to cut a reply: it ends with the last one.
+  let checking = new AbortController();
+  const waiting = new Map<number, Peek>();
+  const session = createVoiceSession(params.port, {
+    ...params.ops,
+    fail,
+    silent: () => {
+      waiting.clear();
+      checking.abort();
+      checking = new AbortController();
+    },
+  });
   const startup = setTimeout(() => fail("Pipecat startup timeout"), 30000);
   function close() {
     if (stopped) {
@@ -51,6 +63,7 @@ export function startVoiceWorker(params: {
     stopped = true;
     clearTimeout(startup);
     listening.abort();
+    checking.abort();
     session.close();
     capture?.kill("SIGKILL");
     worker.kill("SIGKILL");
@@ -103,6 +116,8 @@ export function startVoiceWorker(params: {
   function gone(id: number) {
     const stream = streams.get(id);
     if (stream) {
+      stream.gone = true;
+      waiting.delete(id);
       hear(id, undefined, stream.at, Buffer.alloc(GONE_FRAMES * FRAME));
     }
   }
@@ -135,7 +150,6 @@ export function startVoiceWorker(params: {
   // While the agent talks, unfinished speech is recognised too, so that it can be cut at once.
   // One at a time for the whole call: the newest of each speaker, the speakers in turn.
   let peeking = false;
-  const waiting = new Map<number, Peek>();
   async function peek() {
     if (peeking) {
       return;
@@ -151,7 +165,7 @@ export function startVoiceWorker(params: {
       }
       try {
         const audio = Buffer.from(pcm, "base64");
-        const text = (await params.ops.transcribe(audio, listening.signal)).trim();
+        const text = (await params.ops.transcribe(audio, checking.signal)).trim();
         if (text && !stopped) {
           await session.peek({ stream: id, speaker: stream.speaker, text, ...begin });
         }
@@ -189,8 +203,10 @@ export function startVoiceWorker(params: {
           continue;
         }
         if (msg.type === "peek" && typeof msg.pcm === "string") {
-          waiting.set(id, msg);
-          void peek();
+          if (!stream.gone) {
+            waiting.set(id, msg);
+            void peek();
+          }
           continue;
         }
         const said = span(stream, msg.first, msg.last);

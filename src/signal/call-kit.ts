@@ -11,7 +11,6 @@ import { extractArchive } from "../infra/archive.js";
 import { listSignalAccountIds, resolveSignalAccount } from "./accounts.js";
 import { callKitUserRoot } from "./call-kit-root.js";
 import { setupCallVoice } from "./call-voice-defaults.js";
-import { migrateCallVoice } from "./call-voice-migration.js";
 
 /**
  * The Signal call kit (signal-call-notes §6.8): one pinned bundle with the signal-cli fork and the
@@ -500,7 +499,7 @@ export async function onboardCallNotesDefault(
   kit?: InstalledCallKit,
 ): Promise<{ cfg: OpenClawConfig; message: string }> {
   const plan = planCallNotesDefault(cfg, kit ?? (await findInstalledCallKit()));
-  const next = migrateCallVoice(applyCallNotesDefault(cfg, plan));
+  const next = applyCallNotesDefault(cfg, plan);
   const warning = await setupCallVoice(next);
   const message =
     next.channels?.signal?.callNotes?.enabled === true

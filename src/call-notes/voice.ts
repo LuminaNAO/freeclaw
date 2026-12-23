@@ -38,6 +38,8 @@ export type VoiceOps = {
   synthesize: (text: string, signal: AbortSignal) => Promise<Buffer>;
   seed: (call: readonly string[]) => Promise<VoiceAgent>;
   disposeSpeech?: () => void;
+  /** Nothing is being said or about to be said any more. */
+  silent?: () => void;
   hangup?: () => void;
   request?: (seq: number, from: number) => void;
   outcome?: (seq: number, result: VoiceOutcome) => void;
@@ -205,7 +207,9 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   /** Resolves when everything said so far for this reply has been played or dropped. */
   async function finished(reply: Reply) {
     await playback;
-    replies.delete(reply);
+    if (replies.delete(reply) && !replies.size) {
+      ops.silent?.();
+    }
   }
   async function announce(text: string) {
     const reply = open();
@@ -221,6 +225,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       reply.drop.abort();
     }
     replies.clear();
+    ops.silent?.();
     port.stop(generation++);
     clock = 0;
   }

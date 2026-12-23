@@ -92,14 +92,10 @@ type Running = {
   exited: Promise<void>;
   ended: boolean;
   outputDevice?: string;
-  /** The tunnel hands over every speaker's own audio (kit 0.14.10-fc6 or later). */
-  speakerStreams?: boolean;
   /** The tunnel reported `joined` (the call was really up). */
   joined: boolean;
   /** We asked the tunnel to leave (hang-up, maxMinutes, channel stop). */
   leaving: boolean;
-  /** Internal teardown of a capability probe is not a user hangup. */
-  abandoningProbe?: boolean;
   rtcGroupId: string;
   flush?: Promise<void>;
   /** Opaque call message decisions for this call (counts only). */
@@ -322,9 +318,6 @@ export function createSignalGroupCallSource(params: {
     if (!sink || call.ended) {
       return;
     }
-    if (call.abandoningProbe && msg.type !== "ended" && msg.type !== "leaving") {
-      return;
-    }
     if (!call.leaving) {
       call.voice?.observe(msg);
     }
@@ -332,7 +325,6 @@ export function createSignalGroupCallSource(params: {
       case "ready": {
         const device = typeof msg.outputDeviceName === "string" ? msg.outputDeviceName : "";
         call.outputDevice = device.trim() || undefined;
-        call.speakerStreams = msg.speakerStreams === true;
         call.onReady?.(call.outputDevice);
         return;
       }
@@ -465,22 +457,16 @@ export function createSignalGroupCallSource(params: {
     if (running === call) {
       running = undefined;
     }
-    if (!call.voice || call.outputDevice || call.joined || call.leaving) {
-      params.sink()?.({ type: "ended", callId: call.callId, reason });
-    }
+    params.sink()?.({ type: "ended", callId: call.callId, reason });
   };
 
-  const stopTunnel = async (call: Running, probe = false) => {
+  const stopTunnel = async (call: Running) => {
     const tunnel = call.tunnel;
     if (!tunnel) {
       return;
     }
-    const stopping = call.leaving || call.abandoningProbe;
-    if (probe) {
-      call.abandoningProbe = true;
-    } else {
-      call.leaving = true;
-    }
+    const stopping = call.leaving;
+    call.leaving = true;
     if (!stopping && !call.flush) {
       send(call, { type: "leave" });
     }
@@ -496,10 +482,8 @@ export function createSignalGroupCallSource(params: {
     await call.flush;
   };
 
-  const join = async (
-    callId: string,
-    interactive = params.interactive === true && Boolean(selfAci),
-  ): Promise<{ outputDevice?: string }> => {
+  const join = async (callId: string): Promise<{ outputDevice?: string }> => {
+    const interactive = params.interactive === true && Boolean(selfAci);
     const offer = offeredGroup.get(callId);
     offeredGroup.delete(callId);
     if (!offer) {
@@ -623,20 +607,9 @@ export function createSignalGroupCallSource(params: {
     call.onReady = undefined;
     if (!outputDevice) {
       if (!call.ended) {
-        await stopTunnel(call, interactive && !call.joined);
-      }
-      if (interactive && !call.joined && !call.leaving) {
-        params.error("interactive tunnel unavailable; retrying receive-only");
-        offeredGroup.set(callId, offer);
-        return join(callId, false);
+        await stopTunnel(call);
       }
       throw new Error("the group call tunnel did not report an output device");
-    }
-    if (!call.speakerStreams) {
-      await stopTunnel(call);
-      throw new Error(
-        "the installed Signal call kit is too old for group calls; update it with: openclaw signal call-notes setup",
-      );
     }
     await memberNames;
     const named = auth.members.filter((m) => profileNames.has(m.aci) || seenNames.has(m.aci));

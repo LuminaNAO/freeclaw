@@ -114,27 +114,6 @@ export function withCallRecordingLimits(
   };
 }
 
-/** Keys callNotes no longer has (operator, 13 Dec 2026); old configs keep loading. */
-const REMOVED_CALL_NOTES_KEYS = ["allowFrom", "groups"] as const;
-
-/**
- * The removed call allow lists still present in a config, for the one deprecation line. Who may
- * call is the channel's own message policy now (dmPolicy/allowFrom, groupPolicy/groupAllowFrom,
- * trust gate); these keys are accepted and ignored.
- */
-export function findRemovedCallNotesKeys(config: object | undefined): string[] {
-  if (!config) {
-    return [];
-  }
-  return REMOVED_CALL_NOTES_KEYS.filter((key) => Object.hasOwn(config, key)).map(
-    (key) => `callNotes.${key}`,
-  );
-}
-
-export function formatRemovedCallNotesKeysWarning(keys: readonly string[]): string {
-  return `signal call notes: ${keys.join(" and ")} ${keys.length === 1 ? "is" : "are"} deprecated and ignored; a 1:1 call is answered when the caller may message the agent (dmPolicy/allowFrom, trust gate), and a group call is joined in any group the agent is in when the member who started it may message the agent there (groupPolicy/groupAllowFrom, trust gate)`;
-}
-
 export function resolveCallNotesAudioRoot(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(resolveStateDir(env), CALL_NOTES_DIRNAME);
 }

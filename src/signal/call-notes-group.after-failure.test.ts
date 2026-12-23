@@ -59,7 +59,7 @@ function fakeTunnel(mode: TunnelMode) {
       }
       if (written.length === 1 && mode !== "never-ready" && mode !== "exit-before-ready") {
         stdout.write(
-          `${JSON.stringify({ type: "ready", outputDeviceName: "signal_output_group_7", speakerStreams: true })}\n`,
+          `${JSON.stringify({ type: "ready", outputDeviceName: "signal_output_group_7" })}\n`,
         );
         if (mode === "crash-after-ready") {
           // 2 Dec: SIGSEGV ~0.2 s after join, before "joined".
