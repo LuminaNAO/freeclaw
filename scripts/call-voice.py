@@ -12,7 +12,7 @@ def emit(event, **fields):
 
 FRAME = 1024  # 32 ms
 MAX_FRAMES = 468  # 15 s, well inside the recogniser's 30 s window
-PEEK_EVERY = 8  # 256 ms
+PEEK_EVERY = 4  # 128 ms
 PEEK_FRAMES = 94  # the last 3 s are enough for a spoken command
 
 
