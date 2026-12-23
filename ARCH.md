@@ -65,9 +65,11 @@ Listening
 
 1. Every audible remote utterance is transcribed live, in direct and group calls. Never drop speech because the
    speaker is uncertain, voices overlap, or the utterance is quiet or long. No 20 second limit.
-2. A group utterance gets the best matching speaker label. When several people could have spoken, still answer; tools
-   run with the permissions of the least trusted of those candidates. No match at all: candidates are everyone in the
-   call, label "Unknown".
+2. In a group call every speaker is heard on their own audio stream. The call kit hands over each device's audio
+   separately, before anything is mixed, together with the member it belongs to. The name of an utterance is the member
+   whose stream it came from; it is never worked out from loudness, timing or speaking edges. Each speaker has their own
+   segments and turns, so two people talking at once give two correctly named utterances. Tools run with the permissions
+   of that speaker. The transcript is built from the same streams. Mixed-track matching is removed.
 3. Turn end uses Smart Turn v3.2, already shipped in the pinned Pipecat, on top of Silero. A thinking pause does not
    end a turn. Fragments of one turn reach the agent as one message. Always have a finite silence fallback.
 4. Quiet trailing words must survive. Pipecat's default volume cutoff (min_volume 0.6) is a suspect for the lost "on".
