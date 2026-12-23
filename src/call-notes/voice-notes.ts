@@ -242,6 +242,7 @@ export function voiceNotes(
     return { turns, text: turns.map((t) => t.text).join("\n"), partial };
   }
   return {
+    name,
     request,
     outcome,
     tool,

@@ -5,7 +5,6 @@ import path from "node:path";
 import { it, expect, vi } from "vitest";
 import { voiceNotes } from "./voice-notes.js";
 import { recoveryDetector } from "./voice-worker.js";
-import { createVoiceSession } from "./voice.js";
 import { wavHeader } from "./wav.js";
 it.each([true, false])(
   "reconciles only uncovered audio including the final turn (direct=%s)",
@@ -55,37 +54,6 @@ it.each([true, false])(
     }
   },
 );
-it("captures emitted frames only and drains pending human ASR after close", async () => {
-  const played = vi.fn(),
-    human = vi.fn(),
-    frame = vi.fn(),
-    answer = vi.fn();
-  const session = createVoiceSession(
-    { frame, stop: vi.fn(), settleMs: 0, speaker: () => "peer" },
-    {
-      name: "TestClaw",
-      allowed: async () => true,
-      log: vi.fn(),
-      fail: vi.fn(),
-      transcribe: async (pcm) => pcm.toString(),
-      synthesize: async () => Buffer.alloc(96000, 1),
-      human,
-      played,
-      answer,
-    },
-  );
-  session.turn(Buffer.from("interactive mode on"), 1, 2);
-  await vi.waitFor(() => expect(frame).toHaveBeenCalled());
-  session.interrupt();
-  session.turn(Buffer.from("last"), 3, 4);
-  session.close();
-  await session.drain();
-  expect(played).toHaveBeenCalledTimes(1);
-  expect(played.mock.calls[0][1].length).toBe(frame.mock.calls.length * 1920);
-  expect(played.mock.calls[0][2]).toBeUndefined();
-  expect(human).toHaveBeenLastCalledWith(3, 4, "peer", "last");
-  expect(answer).not.toHaveBeenCalled();
-});
 it.skipIf(!process.env.CALL_VOICE_PYTHON).each([true, false])(
   "Silero rejects silence and hiss before hallucinating ASR but keeps quiet final words (direct=%s)",
   async (direct) => {

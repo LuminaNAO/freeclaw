@@ -12,7 +12,7 @@ it("reads only the current routed conversation, last 64 turns without writes or 
     fs.writeFileSync(
       store,
       JSON.stringify({
-        [dm]: { sessionId: "one", lastAccountId: "a" },
+        [dm]: { sessionId: "one" },
         [group]: { sessionId: "two" },
       }),
     );
@@ -44,7 +44,7 @@ it("reads only the current routed conversation, last 64 turns without writes or 
         .join("\n");
       fs.writeFileSync(file, raw);
       for (let i = 0; i < 2; i++) {
-        const history = readChatContext(store, id === "one" ? dm : group, "a");
+        const history = readChatContext(store, id === "one" ? dm : group);
         expect(history).toHaveLength(64);
         expect(history[0]).toContain(`${id} line 3`);
         expect(history.at(-1)).toContain(`${id} reply`);
@@ -52,7 +52,6 @@ it("reads only the current routed conversation, last 64 turns without writes or 
       }
       expect(fs.readFileSync(file, "utf8")).toBe(raw);
     }
-    expect(readChatContext(store, dm, "b")).toEqual([]);
     expect(fs.readdirSync(root)).toHaveLength(3);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

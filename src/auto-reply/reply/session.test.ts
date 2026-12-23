@@ -580,16 +580,16 @@ describe("initSessionState reset policy", () => {
       path.join(root, "before.jsonl"),
       JSON.stringify({ type: "message", message: { role: "user", content: "violet" } }),
     );
-    expect(readChatContext(store, key, "test").join()).toContain("violet");
+    expect(readChatContext(store, key).join()).toContain("violet");
     for (const day of [18, 19]) {
       vi.setSystemTime(new Date(2026, 0, day, 10));
       const rotated = await turn("call follow-up");
       expect(rotated.sessionId).not.toBe("before");
-      expect(readChatContext(store, key, "test")).toEqual([]);
+      expect(readChatContext(store, key)).toEqual([]);
     }
     const reset = await turn("/new");
     expect(reset.resetTriggered).toBe(true);
-    expect(readChatContext(store, key, "test")).toEqual([]);
+    expect(readChatContext(store, key)).toEqual([]);
   });
 
   it("defaults to daily reset at 4am local time", async () => {

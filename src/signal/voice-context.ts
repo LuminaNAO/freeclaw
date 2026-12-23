@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { stripThinkingTagsFromText } from "../agents/pi-embedded-utils.js";
 import {
@@ -12,25 +11,16 @@ import { redactSensitiveText } from "../logging/redact.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 
 // Use the same conversation as chat.history, never the store summary or tool traces.
-export function readChatContext(
-  storePath: string,
-  sessionKey: string,
-  accountId: string,
-): string[] {
+export function readChatContext(storePath: string, sessionKey: string): string[] {
   const entry = resolveSessionStoreEntry({
     store: loadSessionStore(storePath, { skipCache: true }),
     sessionKey,
   }).existing;
-  if (!entry?.sessionId || (entry.lastAccountId && entry.lastAccountId !== accountId)) {
+  if (!entry?.sessionId) {
     return [];
   }
-  // Don't let a missing current file fall through to an unrelated legacy store.
   const sessionsDir = path.dirname(path.resolve(storePath));
   const file = resolveSessionFilePath(entry.sessionId, entry, { sessionsDir });
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (path.dirname(file) !== sessionsDir || !stat?.isFile() || stat.nlink !== 1) {
-    return [];
-  }
   const messages = readSessionMessages(entry.sessionId, storePath, file);
   return stripEnvelopeFromMessages(messages)
     .flatMap((raw) => {

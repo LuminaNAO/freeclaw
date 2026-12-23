@@ -56,7 +56,8 @@ exec "${process.env.CALL_VOICE_PYTHON}" "$@"`,
       accountId: "default",
       conversation: { kind: "direct", peer: { id: "peer" } },
       root,
-      allowed: async () => true,
+      access: async () => ({ allowed: true }),
+      label: () => "Caller",
       log,
       fail,
       transcribe: (filePath) =>
@@ -81,8 +82,16 @@ const fs=require('node:fs');let i=0,b=Buffer.alloc(0);setInterval(()=>{const f=_
       ...settings,
       captureCommand: capture,
       outputDevice: "signal_output_1",
-      port: { frame: () => {}, stop: () => {}, speaker: () => "peer", settleMs: 0 },
-      ops: { ...ops, prepare: async () => true, catchUp: async () => {}, synthesize },
+      port: {
+        frame: () => {},
+        stop: () => {},
+        attribute: () => ({ speaker: "peer", candidates: ["peer"] }),
+      },
+      ops: {
+        ...ops,
+        seed: async () => ({ answer: async () => {}, close: async () => {} }),
+        synthesize,
+      },
     });
     try {
       for (const [i, mode] of ["on", "off"].entries()) {
@@ -106,7 +115,7 @@ const fs=require('node:fs');let i=0,b=Buffer.alloc(0);setInterval(()=>{const f=_
             expect(
               synthesize.mock.calls.map(([line]) => line),
               JSON.stringify([log.mock.calls, fail.mock.calls]),
-            ).toContain(i ? "Goodbye" : "I’m listening"),
+            ).toContain(i ? "Goodbye" : "I'm listening"),
           { timeout: 30000 },
         );
       }

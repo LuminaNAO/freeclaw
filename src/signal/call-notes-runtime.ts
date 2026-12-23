@@ -382,17 +382,12 @@ export function startSignalCallNotes(params: {
                 root: audioRoot,
                 log: (line) => log(`${new Date().toISOString()} ${line}`),
                 fail,
-                allowed: async (id) =>
-                  Boolean(
-                    id &&
-                    id !== self &&
-                    (
-                      await params.checkCallConversation(
-                        conversation.kind === "group"
-                          ? { ...conversation, startedBy: { id } }
-                          : conversation,
-                      )
-                    ).allowed,
+                label: notes.name,
+                access: (id) =>
+                  params.checkCallConversation(
+                    conversation.kind === "group"
+                      ? { ...conversation, startedBy: { id } }
+                      : conversation,
                   ),
                 transcribe: (filePath) =>
                   conversation.kind === "group"
@@ -407,7 +402,8 @@ export function startSignalCallNotes(params: {
                 ops: {
                   ...ops,
                   hangup,
-                  request: (seq, _speaker, _text, from) => notes.request(seq, from),
+                  request: notes.request,
+                  tool: notes.tool,
                   outcome: notes.outcome,
                   human: notes.human,
                   played: (at, pcm, text) =>

@@ -86,33 +86,32 @@ it.each(["direct", "group"] as const)(
       settings: { name: "TestClaw" },
       conversation:
         kind === "direct" ? { kind, peer: { id: "speaker" } } : { kind, groupId: "Z3JvdXA=" },
-      allowed: async () => true,
+      access: async () => ({ allowed: true }),
+      label: (speaker) => speaker ?? "Unknown",
+      log: () => {},
       fail,
       transcribe: local,
     });
     const session = createVoiceSession(
-      { frame, stop, speaker: () => "speaker", settleMs: 0 },
-      {
-        ...ops,
-        human,
-        prepare: async (signal) =>
-          new Promise<void>((resolve) =>
-            signal.addEventListener("abort", () => resolve(), { once: true }),
-          ),
-      },
+      { frame, stop, attribute: () => ({ candidates: ["speaker"] }) },
+      { ...ops, human, seed: () => new Promise(() => {}) },
     );
+    const turn = async (from: number, to: number) => {
+      const text = await ops.transcribe(pcm, new AbortController().signal);
+      session.heard({ text, speaker: "speaker", candidates: ["speaker"], from, to });
+      session.endTurn();
+    };
     try {
-      session.turn(pcm, 1, 2);
+      await turn(1, 2);
       await session.drain();
       expect(frame).not.toHaveBeenCalled();
       expect(human).toHaveBeenCalledWith(1, 2, "speaker", "before");
-      session.turn(pcm, 3, 4);
-      await session.drain();
+      await turn(3, 4);
       await vi.waitFor(() => expect(frame).toHaveBeenCalled());
       const first = frame.mock.calls[0][1] as Buffer;
       expect(first.length).toBe(1920);
       expect([0, 2, 4].map((i) => first.readInt16LE(i))).toEqual([-100, 0, 100]);
-      session.interrupt();
+      session.close();
       expect(stop).toHaveBeenCalled();
       const count = frame.mock.calls.length;
       const file = path.join(f.root, "final.wav");
