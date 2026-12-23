@@ -579,6 +579,7 @@ async function runAttachmentEntries(params: {
   cache: MediaAttachmentCache;
   entries: MediaUnderstandingModelConfig[];
   config?: MediaUnderstandingConfig;
+  signal?: AbortSignal;
 }): Promise<{
   output: MediaUnderstandingOutput | null;
   attempts: MediaUnderstandingModelDecision[];
@@ -586,6 +587,7 @@ async function runAttachmentEntries(params: {
   const { entries, capability } = params;
   const attempts: MediaUnderstandingModelDecision[] = [];
   for (const entry of entries) {
+    params.signal?.throwIfAborted(); // an aborted command is not a reason to try the next model
     const entryType = entry.type ?? (entry.command ? "cli" : "provider");
     try {
       const result =
@@ -598,6 +600,7 @@ async function runAttachmentEntries(params: {
               attachmentIndex: params.attachmentIndex,
               cache: params.cache,
               config: params.config,
+              signal: params.signal,
             })
           : await runProviderEntry({
               capability,
@@ -666,6 +669,7 @@ export async function runCapability(params: {
   providerRegistry: ProviderRegistry;
   config?: MediaUnderstandingConfig;
   activeModel?: ActiveMediaModel;
+  signal?: AbortSignal;
 }): Promise<RunCapabilityResult> {
   const { capability, cfg, ctx } = params;
   const config = params.config ?? cfg.tools?.media?.[capability];
@@ -780,6 +784,7 @@ export async function runCapability(params: {
       cache: params.attachments,
       entries: resolvedEntries,
       config,
+      signal: params.signal,
     });
     if (output) {
       outputs.push(output);

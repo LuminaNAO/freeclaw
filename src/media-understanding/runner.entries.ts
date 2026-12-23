@@ -594,6 +594,7 @@ export async function runCliEntry(params: {
   attachmentIndex: number;
   cache: MediaAttachmentCache;
   config?: MediaUnderstandingConfig;
+  signal?: AbortSignal;
 }): Promise<MediaUnderstandingOutput | null> {
   const { entry, capability, cfg, ctx } = params;
   const command = entry.command?.trim();
@@ -652,6 +653,7 @@ export async function runCliEntry(params: {
     const { stdout } = await runExec(argv[0], argv.slice(1), {
       timeoutMs,
       maxBuffer: CLI_OUTPUT_MAX_BUFFER,
+      signal: params.signal,
     });
     const resolved = await resolveCliOutput({
       command,

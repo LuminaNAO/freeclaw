@@ -75,6 +75,7 @@ export type SignalCallNotesOverrides = Partial<
   transcribeGroup?: (params: {
     filePath: string;
     groupId: string;
+    signal?: AbortSignal;
   }) => Promise<CallNotesTranscription>;
   spawnGroupTunnel?: SpawnGroupTunnel;
 };
@@ -217,7 +218,7 @@ export function startSignalCallNotes(params: {
 
   const { settings, transcription, synthesis } = callVoiceDefaults(cfg, config);
   const portal = config.speechPortal ? speechPortal(cfg, config.speechPortal, log) : undefined;
-  const transcribe: SignalCallNotesDeps["transcribe"] = async ({ filePath, peer }) => {
+  const transcribe: SignalCallNotesDeps["transcribe"] = async ({ filePath, peer, signal }) => {
     if (portal) {
       return portal.transcribe(filePath);
     }
@@ -236,6 +237,7 @@ export function startSignalCallNotes(params: {
       mime: "audio/wav",
       localPathRoots: [audioRoot],
       context: { sessionKey: route.sessionKey, channel: "signal", chatType: "direct" },
+      signal,
     });
   };
 
@@ -251,7 +253,11 @@ export function startSignalCallNotes(params: {
     }
   };
 
-  const transcribeGroup = async ({ filePath, groupId }: { filePath: string; groupId: string }) => {
+  const transcribeGroup: NonNullable<SignalCallNotesOverrides["transcribeGroup"]> = async ({
+    filePath,
+    groupId,
+    signal,
+  }) => {
     if (portal) {
       return portal.transcribe(filePath);
     }
@@ -271,6 +277,7 @@ export function startSignalCallNotes(params: {
       mime: "audio/wav",
       localPathRoots: [audioRoot],
       context: { sessionKey: route.sessionKey, channel: "signal", chatType: "group" },
+      signal,
     });
   };
 
@@ -387,10 +394,10 @@ export function startSignalCallNotes(params: {
                       ? { ...conversation, startedBy: { id } }
                       : conversation,
                   ),
-                transcribe: (filePath) =>
+                transcribe: (filePath, signal) =>
                   conversation.kind === "group"
-                    ? group.transcribe({ filePath, groupId: conversation.groupId })
-                    : direct.transcribe({ filePath, peer: requirePeer(conversation) }),
+                    ? group.transcribe({ filePath, groupId: conversation.groupId, signal })
+                    : direct.transcribe({ filePath, peer: requirePeer(conversation), signal }),
               });
               listener = startVoiceWorker({
                 python: settings.python,

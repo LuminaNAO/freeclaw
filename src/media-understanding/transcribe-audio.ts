@@ -62,6 +62,8 @@ export async function transcribeAudioFile(params: {
   localPathRoots?: readonly string[];
   /** Chat context so `tools.media.audio.scope` rules apply as for media in that chat. */
   context?: { sessionKey?: string; channel?: string; chatType?: "direct" | "group" | "channel" };
+  /** Ends a transcription command that is still running, with everything it started. */
+  signal?: AbortSignal;
 }): Promise<{
   text: string | undefined;
   /** transcribed | empty (a model ran and heard nothing) | failed (see reason). */
@@ -82,6 +84,7 @@ export async function transcribeAudioFile(params: {
     cfg: params.cfg,
     agentDir: params.agentDir,
     ...(params.localPathRoots ? { localPathRoots: params.localPathRoots } : {}),
+    ...(params.signal ? { signal: params.signal } : {}),
   });
   const { outcome, reason } = classifyTranscription(transcript, decision);
   return { text: transcript, outcome, ...(reason ? { reason } : {}) };

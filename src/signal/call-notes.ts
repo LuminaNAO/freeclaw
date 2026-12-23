@@ -42,6 +42,7 @@ export type SignalCallNotesDeps = {
   transcribe: (params: {
     filePath: string;
     peer: CallNotesPeer;
+    signal?: AbortSignal;
   }) => Promise<CallNotesTranscription>;
   /** Post text to the peer's 1:1 chat (channel chunking applies). */
   postToChat: (peer: CallNotesPeer, text: string) => Promise<void>;

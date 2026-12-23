@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { danger, shouldLogVerbose } from "../globals.js";
 import { markOpenClawExecEnv } from "../infra/openclaw-exec-env.js";
 import { logDebug, logError } from "../logger.js";
+import { killProcessTree } from "./kill-tree.js";
 import { resolveCommandStdio } from "./spawn-utils.js";
 import { resolveWindowsCommandShim } from "./windows-command.js";
 
@@ -96,11 +97,96 @@ export function shouldSpawnWithShell(params: {
   return false;
 }
 
+// Killers of the groups that are running; one exit listener serves them all.
+const runningGroups = new Set<() => void>();
+const killRunningGroups = () => runningGroups.forEach((kill) => kill());
+
+/** Like execFile, but abort, timeout and our own exit end the command with everything it started. */
+function execGroup(
+  command: string,
+  args: string[],
+  options: {
+    signal: AbortSignal;
+    timeout?: number;
+    maxBuffer?: number;
+    cwd?: string;
+    windowsVerbatimArguments?: boolean;
+  },
+): Promise<{ stdout: string; stderr: string }> {
+  const { signal, timeout, maxBuffer = 1024 * 1024, cwd, windowsVerbatimArguments } = options;
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const windows = process.platform === "win32";
+    const child = spawn(command, args, {
+      cwd,
+      windowsVerbatimArguments,
+      detached: !windows, // its own process group
+    });
+    const output = { stdout: "", stderr: "" };
+    let failure: Error | undefined;
+    const kill = () => {
+      if (!child.pid) {
+        return;
+      }
+      if (windows) {
+        killProcessTree(child.pid, { graceMs: 0 });
+        return;
+      }
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    };
+    const stop = (reason: string) => {
+      failure ??= new Error(`Command ${reason}: ${command}`);
+      kill();
+    };
+    const abort = () => stop("aborted");
+    const timer = timeout ? setTimeout(() => stop("timed out"), timeout) : undefined;
+    signal.addEventListener("abort", abort, { once: true });
+    runningGroups.add(kill);
+    if (runningGroups.size === 1) {
+      process.once("exit", killRunningGroups);
+    }
+    const settle = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+      runningGroups.delete(kill);
+      if (!runningGroups.size) {
+        process.removeListener("exit", killRunningGroups);
+      }
+    };
+    for (const name of ["stdout", "stderr"] as const) {
+      child[name].setEncoding("utf8").on("data", (text: string) => {
+        output[name] += text;
+        if (output[name].length > maxBuffer) {
+          stop("output too long");
+        }
+      });
+    }
+    child.once("error", (err) => {
+      settle();
+      reject(err);
+    });
+    child.once("close", (code) => {
+      settle();
+      if (failure || code !== 0) {
+        reject(failure ?? new Error(`Command failed: ${command}\n${output.stderr}`));
+      } else {
+        resolve(output);
+      }
+    });
+  });
+}
+
 // Simple promise-wrapped execFile with optional verbosity logging.
 export async function runExec(
   command: string,
   args: string[],
-  opts: number | { timeoutMs?: number; maxBuffer?: number; cwd?: string } = 10_000,
+  opts:
+    | number
+    | { timeoutMs?: number; maxBuffer?: number; cwd?: string; signal?: AbortSignal } = 10_000,
 ): Promise<{ stdout: string; stderr: string }> {
   const options =
     typeof opts === "number"
@@ -129,13 +215,15 @@ export async function runExec(
       execArgs = args;
     }
     const useCmdWrapper = isWindowsBatchCommand(execCommand);
-    const { stdout, stderr } = useCmdWrapper
-      ? await execFileAsync(
-          process.env.ComSpec ?? "cmd.exe",
-          ["/d", "/s", "/c", buildCmdExeCommandLine(execCommand, execArgs)],
-          { ...options, windowsVerbatimArguments: true },
-        )
-      : await execFileAsync(execCommand, execArgs, options);
+    const file = useCmdWrapper ? (process.env.ComSpec ?? "cmd.exe") : execCommand;
+    const fileArgs = useCmdWrapper
+      ? ["/d", "/s", "/c", buildCmdExeCommandLine(execCommand, execArgs)]
+      : execArgs;
+    const runOptions = useCmdWrapper ? { ...options, windowsVerbatimArguments: true } : options;
+    const signal = typeof opts === "number" ? undefined : opts.signal;
+    const { stdout, stderr } = signal
+      ? await execGroup(file, fileArgs, { ...runOptions, signal })
+      : await execFileAsync(file, fileArgs, runOptions);
     if (shouldLogVerbose()) {
       if (stdout.trim()) {
         logDebug(stdout.trim());

@@ -47,7 +47,7 @@ export function voiceOps(params: {
   root: string;
   synthesis?: { python: string; companion: string };
   portal?: ReturnType<typeof speechPortal>;
-  transcribe: (filePath: string) => Promise<CallNotesTranscription>;
+  transcribe: (filePath: string, signal: AbortSignal) => Promise<CallNotesTranscription>;
   /** The call gate of the trust graph for one person. */
   access: (id: string) => Promise<CallConversationAccess>;
   label: (speaker: string | undefined) => string;
@@ -263,7 +263,7 @@ You are ${name}, speaking in a live Signal ${group ? "group call of this group" 
         await fs.writeFile(file, Buffer.concat([header, padded]), { mode: 0o600, signal });
         const result = params.portal
           ? await params.portal.transcribe(file, signal)
-          : await params.transcribe(file);
+          : await params.transcribe(file, signal);
         if (result.outcome === "failed") {
           throw new Error("transcription failed");
         }

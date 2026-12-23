@@ -21,6 +21,7 @@ export async function runAudioTranscription(params: {
   providers?: Record<string, MediaUnderstandingProvider>;
   activeModel?: ActiveMediaModel;
   localPathRoots?: readonly string[];
+  signal?: AbortSignal;
 }): Promise<{
   transcript: string | undefined;
   attachments: MediaAttachment[];
@@ -49,6 +50,7 @@ export async function runAudioTranscription(params: {
       providerRegistry,
       config: params.cfg.tools?.media?.audio,
       activeModel: params.activeModel,
+      signal: params.signal,
     });
     const output = result.outputs.find((entry) => entry.kind === "audio.transcription");
     const transcript = output?.text?.trim();

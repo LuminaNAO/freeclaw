@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -184,6 +185,8 @@ async function startHarness(params: {
   scenario: string;
   callNotes?: Record<string, unknown> | null;
   sttMode?: "ok" | "empty" | "fail";
+  /** Another transcription command instead of the fake one. */
+  stt?: string;
   maxCallMs?: number;
   /** Channel settings over the defaults (dmPolicy "allowlist", allowFrom [PEER]). */
   signal?: Record<string, unknown>;
@@ -199,7 +202,7 @@ async function startHarness(params: {
   vi.stubEnv("XDG_DATA_HOME", root);
   const cli = write("signal-cli", FAKE_SIGNAL_CLI);
   const recorderBin = write("fake-parec", FAKE_RECORDER);
-  const stt = write("fake-stt", FAKE_STT);
+  const stt = params.stt ?? write("fake-stt", FAKE_STT);
   const tunnelBin = path.join(root, "signal-call-tunnel");
   const files = {
     argv: path.join(root, "argv.json"),
@@ -508,6 +511,68 @@ describe("signal call notes over a fake signal-cli socket daemon", () => {
       await h.stop();
     }
   }, 30_000);
+
+  it.each(["call end", "gateway stop"])(
+    "%s leaves no live recogniser running; the after-call transcript still completes",
+    async (how) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "callnotes-live-"));
+      roots.push(dir);
+      const write = (name: string, body: string) => {
+        const file = path.join(dir, name);
+        fs.writeFileSync(file, `#!/usr/bin/env node\n${body}`, { mode: 0o755 });
+        return file;
+      };
+      // Live speech (turn.wav) hangs, with a child of its own; the recording is transcribed.
+      const stt = write(
+        "live-stt",
+        `const file = process.argv[2];
+        if (file.endsWith("/turn.wav")) {
+          require("node:child_process").spawn(process.execPath, [__filename, "child-turn.wav"], { stdio: "inherit" });
+        }
+        if (file.endsWith("turn.wav")) setInterval(() => {}, 1000);
+        else console.log("after the call");`,
+      );
+      write("parec", "setInterval(() => process.stdout.write(Buffer.alloc(640)), 20);");
+      const python = write(
+        "python",
+        `let n = 0, on = false;
+        const say = (m) => console.log(JSON.stringify(m));
+        process.stdin.on("data", (b) => {
+          n += b.length;
+          if (on || n < 8192) return;
+          on = true;
+          say({ type: "ready" });
+          say({ type: "segment", first: 1, last: 2, pcm: Buffer.alloc(32768).toString("base64") });
+        });`,
+      );
+      vi.stubEnv("PATH", `${dir}:${process.env.PATH}`);
+      const live = () =>
+        execFileSync("ps", ["-eo", "args"], { encoding: "utf8" })
+          .split("\n")
+          .filter((line) => line.includes(stt) && line.includes("turn.wav")).length;
+      const h = await startHarness({
+        scenario: "maxMinutes",
+        stt,
+        maxCallMs: how === "call end" ? 6000 : 60_000,
+        callNotes: { interactive: { python, worker: python } },
+        signal: { accountUuid: "99999999-9999-4999-8999-999999999999" },
+      });
+      try {
+        expect(live()).toBe(0);
+        await waitFor(() => live() === 2);
+        if (how === "call end") {
+          await waitFor(() => h.methods().includes("hangupCall"));
+          await waitFor(() => live() === 0, 2000);
+          await waitFor(() => h.sends().length > 0);
+          expect(JSON.stringify(h.sends())).not.toContain("failed");
+        }
+      } finally {
+        await h.stop();
+      }
+      await waitFor(() => live() === 0, 2000);
+    },
+    30_000,
+  );
 });
 
 // Synthetic graph profiles for this suite; the account store and channel policy still apply.
