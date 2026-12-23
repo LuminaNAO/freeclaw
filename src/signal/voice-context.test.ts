@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { it, expect } from "vitest";
 import { readChatContext } from "./voice-context.js";
-it("reads only the current routed conversation, last 64 turns without writes or private blocks", () => {
+it("reads only the current routed conversation, last 32 turns without writes or private blocks", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "context-"));
   try {
     const store = path.join(root, "sessions.json");
@@ -45,8 +45,8 @@ it("reads only the current routed conversation, last 64 turns without writes or 
       fs.writeFileSync(file, raw);
       for (let i = 0; i < 2; i++) {
         const history = readChatContext(store, id === "one" ? dm : group);
-        expect(history).toHaveLength(64);
-        expect(history[0]).toContain(`${id} line 3`);
+        expect(history).toHaveLength(32);
+        expect(history[0]).toContain(`${id} line 35`);
         expect(history.at(-1)).toContain(`${id} reply`);
         expect(history.join()).not.toContain("hidden");
       }

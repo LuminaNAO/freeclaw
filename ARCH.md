@@ -78,7 +78,7 @@ only "interactive mode", or "hey <name> interactive mode", also turns it on. 6. 
 only thing that cuts it. "Hang up the call" hangs up. No other aliases or word filters. Only guard: ignore a command
 that is the echo of what the agent is saying at that moment. 7. On and off work repeatedly in one call.
 
-Conversation 8. On: say "Interactive mode enabled, building context". Seed one disposable session, once, with the last 64 messages
+Conversation 8. On: say "Interactive mode enabled, building context". Seed one disposable session, once, with the last 32 messages
 of the originating chat session and the call transcript so far. Pass them directly, with no summary model runs. Then
 say "I'm listening". Later turns carry only the new speech. Speech during loading is kept. 9. The model is the agent's default unless the interactive model is configured. Nothing hard-coded. 10. Same tools, permissions and approvals as an ordinary session of that chat for that speaker, including messaging
 other chats and reading sessions. No voice-only tool guard. The trust graph is the only gate (call level 2); no

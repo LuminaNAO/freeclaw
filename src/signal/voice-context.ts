@@ -52,5 +52,5 @@ export function readChatContext(storePath: string, sessionKey: string): string[]
           ]
         : [];
     })
-    .slice(-64);
+    .slice(-32);
 }

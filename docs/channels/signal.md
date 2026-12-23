@@ -399,7 +399,7 @@ the call, and configured speech providers receive the audio.
 
 Say, anywhere in a sentence:
 
-- **"Interactive mode on"**: the agent says "Interactive mode enabled, building context", reads the last 64 messages of
+- **"Interactive mode on"**: the agent says "Interactive mode enabled, building context", reads the last 32 messages of
   the chat and the call so far, then says "I'm listening". While it is off, saying only "interactive mode" or
   "hey &lt;name&gt; interactive mode" also turns it on.
 - **"Interactive mode off"**: the agent says "Goodbye" and goes back to taking notes. On and off work repeatedly.
