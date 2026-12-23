@@ -12,7 +12,6 @@ import type { CallConversation, CallNotesTranscription } from "../call-notes/typ
 import { recoveryDetector, startVoiceWorker } from "../call-notes/voice-worker.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
-import { resolveStorePath } from "../config/sessions.js";
 import type { SignalCallNotesConfig } from "../config/types.signal.js";
 import { transcribeAudioFile } from "../media-understanding/transcribe-audio.js";
 import { speechPortal } from "../media/speech-portal.js";
@@ -37,7 +36,6 @@ import { resolveSignalInboundRoute } from "./inbound-route.js";
 import type { SignalCallNotesHooks } from "./monitor/event-handler.types.js";
 import { sendMessageSignal } from "./send.js";
 import type { SignalCallEventsSubscription } from "./socket-client.js";
-import { visibleSignalTurns } from "./voice-context.js";
 import { directVoice } from "./voice-direct.js";
 
 export const DEFAULT_CALL_NOTES_MAX_MINUTES = 60;
@@ -156,12 +154,6 @@ export function startSignalCallNotes(params: {
    * allowFrom or groupPolicy / groupAllowFrom, and the trust gate), the same check that decides
    * whether the transcript reaches the session. No call allow list (operator, 13 Dec 2026).
    */
-  visible?: (
-    key: string,
-    chat: string,
-    storePath: string,
-    partial?: () => void,
-  ) => readonly string[];
   checkCallConversation: (conversation: CallConversation) => Promise<CallConversationAccess>;
   injectCallTranscript: (p: {
     peer: CallNotesPeer;
@@ -210,22 +202,6 @@ export function startSignalCallNotes(params: {
     peer: CallNotesPeer | string,
     file: { path: string; name: string; caption: string },
   ) => {
-    const groupId = typeof peer === "string" ? peer : undefined;
-    const target = typeof peer === "string" ? `group:${peer}` : `uuid:${peer.uuid}`;
-    const route = resolveSignalInboundRoute({
-      cfg,
-      accountId: params.accountId,
-      isGroup: typeof peer === "string",
-      groupId,
-      senderPeerId: target,
-    });
-    const observe = await visibleSignalTurns(params.accountId, params.account, params.accountUuid)
-      .bindNotes(
-        resolveStorePath(cfg.session?.store, { agentId: route.agentId }),
-        route.sessionKey,
-        target,
-      )
-      .catch(() => undefined);
     const result = await sendMessageSignal(
       typeof peer === "string" ? `group:${peer}` : `signal:${peer.uuid}`,
       file.caption,
@@ -241,13 +217,6 @@ export function startSignalCallNotes(params: {
     );
     if (!result.timestamp || !Number.isSafeInteger(result.timestamp) || result.timestamp < 1) {
       throw new Error("unconfirmed transcript delivery");
-    }
-    if (observe) {
-      try {
-        observe(result.timestamp, fs.readFileSync(file.path, "utf8"));
-      } catch {
-        log("signal call notes: index unavailable");
-      }
     }
   };
 
@@ -418,7 +387,6 @@ export function startSignalCallNotes(params: {
                 settings,
                 conversation,
                 root: audioRoot,
-                visible: params.visible,
                 log: (line) => log(`${new Date().toISOString()} ${line}`),
                 fail,
                 allowed: async (id) =>

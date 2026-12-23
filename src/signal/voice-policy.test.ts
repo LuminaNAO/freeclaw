@@ -21,6 +21,10 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
       [key]: { sessionId: "original", updatedAt: 1, execAsk: "always", execSecurity: "deny" },
     });
     await fs.writeFile(store, original);
+    await fs.writeFile(
+      path.join(root, "original.jsonl"),
+      JSON.stringify({ type: "message", message: { role: "user", content: "chat marker" } }),
+    );
     let allowed = true;
     const ops = voiceOps({
       cfg: {
@@ -33,7 +37,6 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
       settings: {},
       accountId: "test",
       conversation: { kind: "group", groupId: "FiXture=", startedBy: { id: "owner" } },
-      visible: () => ["chat marker"],
       log: vi.fn(),
       fail: vi.fn(),
       allowed: async () => allowed,
@@ -208,7 +211,9 @@ it("recomputes authority per group speaker, keeps approval gates, and removes on
     allowed = false;
     await expect(second.singlePassToolGuard!()).rejects.toThrow("revoked");
     activation.abort();
-    await vi.waitFor(async () => expect(await fs.readdir(root)).toEqual(["sessions.json"]));
+    await vi.waitFor(async () =>
+      expect(await fs.readdir(root)).toEqual(["original.jsonl", "sessions.json"]),
+    );
     expect(await fs.readFile(store, "utf8")).toEqual(original);
   } finally {
     activation.abort();

@@ -34,7 +34,7 @@ export type VoiceOps = {
   name: string;
   allowed: (id: string) => Promise<boolean>;
   transcribe: (pcm: Buffer, signal: AbortSignal, rate?: number) => Promise<string>;
-  prepare?: (signal: AbortSignal) => Promise<boolean | void | "partial">;
+  prepare?: (signal: AbortSignal) => Promise<boolean | void>;
   catchUp?: (signal: AbortSignal, history: readonly string[]) => Promise<void> | void;
   emittedClause?: (seq: number, text: string) => void;
   observeAnswer?: (seq: number, from: number) => void;
@@ -472,11 +472,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         const ready = controller.signal;
         try {
           await speak(
-            loaded === false
-              ? "Chat history is unavailable. I’m listening"
-              : loaded === "partial"
-                ? "Some chat history is unavailable. I’m listening"
-                : "I’m listening",
+            loaded === false ? "Chat history is unavailable. I’m listening" : "I’m listening",
             speaker,
             ready,
             generation,

@@ -30,6 +30,7 @@ import type { speechPortal } from "../media/speech-portal.js";
 import { kokoroTTS } from "../tts/tts-core.js";
 import { resolveTtsConfig } from "../tts/tts.js";
 import { resolveSignalInboundRoute } from "./inbound-route.js";
+import { readChatContext } from "./voice-context.js";
 import { warmSpeech } from "./voice-warm.js";
 
 // Use only the already scoped input. Keep the beginning and latest facts of long histories.
@@ -48,12 +49,6 @@ export function voiceOps(params: {
   synthesis?: { python: string; companion: string };
   portal?: ReturnType<typeof speechPortal>;
   transcribe: (filePath: string) => Promise<CallNotesTranscription>;
-  visible?: (
-    key: string,
-    chat: string,
-    storePath: string,
-    partial?: () => void,
-  ) => readonly string[];
   allowed: VoiceOps["allowed"];
   log: VoiceOps["log"];
   fail: VoiceOps["fail"];
@@ -238,16 +233,16 @@ export function voiceOps(params: {
         () => void cleanup().catch(() => params.log("voice why=cleanup-failed")),
         { once: true },
       );
-      let partial = false;
-      const lines =
-        params.visible?.(
-          route.sessionKey,
-          conversation.kind === "direct" ? `uuid:${conversation.peer.id}` : target,
+      let lines: string[] = [];
+      try {
+        lines = readChatContext(
           resolveStorePath(cfg.session?.store, { agentId }),
-          () => {
-            partial = true;
-          },
-        ) ?? [];
+          route.sessionKey,
+          accountId,
+        );
+      } catch {
+        params.log("voice why=history-unavailable");
+      }
       sessions.set(signal, session);
       if (!lines.length) {
         // Missing input, not a failure: no model run, the caller says chat history is unavailable.
@@ -255,9 +250,7 @@ export function voiceOps(params: {
         return false;
       }
       session.running = summarize(session, signal, "visible chat", lines).then((text) => {
-        session.chat = partial
-          ? `Incomplete history. Missing facts are unavailable, not absent.\n${text}`
-          : text;
+        session.chat = text;
       });
       try {
         await session.running;
@@ -265,7 +258,7 @@ export function voiceOps(params: {
         await cleanup();
         throw err;
       }
-      return partial ? "partial" : true;
+      return true;
     },
     catchUp: async (signal, history) => {
       const session = sessions.get(signal);

@@ -127,12 +127,11 @@ describe("call transcript hand-off to a busy session (§6.12)", () => {
   });
 });
 
-it("recovers the real DM route after recreating the monitor, excluding injected call prompts", async () => {
+it("does not write history on inbound dispatch or call injection", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dm-"));
   try {
     const store = path.join(root, "sessions.json");
     const deps = createBaseSignalEventHandlerDeps({
-      voiceContext: true,
       cfg: { session: { store } },
       historyLimit: 0,
     });
@@ -158,10 +157,7 @@ it("recovers the real DM route after recreating the monitor, excluding injected 
       }),
     });
     await handler.injectCallTranscript({ peer: { uuid: ALICE }, text: "hidden" });
-    const after = createSignalEventHandler(deps);
-    expect(after.visible?.(key, `signal:${ALICE}`, store)).toEqual([
-      JSON.stringify({ speaker: `uuid:${ALICE}`, text: "pre-call-marker" }),
-    ]);
+    expect(fs.existsSync(path.join(root, "current.jsonl"))).toBe(false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

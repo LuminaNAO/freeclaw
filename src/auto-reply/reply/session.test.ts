@@ -559,8 +559,8 @@ describe("initSessionState reset policy", () => {
     vi.useRealTimers();
   });
 
-  it("scopes Signal receipts to the current session after rotation or reset", async () => {
-    const { visibleSignalTurns } = await import("../../signal/voice-context.js");
+  it("scopes Signal history to the current session after rotation or reset", async () => {
+    const { readChatContext } = await import("../../signal/voice-context.js");
     const root = await makeCaseDir("signal-dm-epoch-");
     const store = path.join(root, "sessions.json");
     const peer = "uuid:aaaaaaaa-1111-4111-8111-bbbbbbbbbbbb";
@@ -574,20 +574,22 @@ describe("initSessionState reset policy", () => {
       });
     vi.setSystemTime(new Date(2026, 0, 18, 2));
     await writeSessionStoreFast(store, { [key]: { sessionId: "before", updatedAt: Date.now() } });
-    const index = () => visibleSignalTurns("test");
-    const marker = JSON.stringify({ speaker: "sender", text: "violet" });
-    index().append(store, key, peer, "sender", "violet");
-    expect(index().read(key, peer, store)).toEqual([marker]);
+    await (
+      await import("node:fs/promises")
+    ).writeFile(
+      path.join(root, "before.jsonl"),
+      JSON.stringify({ type: "message", message: { role: "user", content: "violet" } }),
+    );
+    expect(readChatContext(store, key, "test").join()).toContain("violet");
     for (const day of [18, 19]) {
       vi.setSystemTime(new Date(2026, 0, day, 10));
       const rotated = await turn("call follow-up");
       expect(rotated.sessionId).not.toBe("before");
-      expect(index().read(key, peer, store)).toEqual([]);
-      expect(index().append(store, key, peer, "sender", "late", "before")).toBeUndefined();
+      expect(readChatContext(store, key, "test")).toEqual([]);
     }
     const reset = await turn("/new");
     expect(reset.resetTriggered).toBe(true);
-    expect(index().read(key, peer, store)).toEqual([]);
+    expect(readChatContext(store, key, "test")).toEqual([]);
   });
 
   it("defaults to daily reset at 4am local time", async () => {

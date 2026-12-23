@@ -399,8 +399,6 @@ export async function deliverReplies(params: {
   textLimit: number;
   chunkMode: "length" | "newline";
   /** desktop-link §4 `delivered`: told the signal-cli timestamp of each successful send. */
-  onCallNoteSent?: (timestamp: number, text: string) => void;
-  onVisible?: (text: string, receipt: number) => void;
   onSent?: (messageTimestamp: number) => void;
 }) {
   const { replies, target, baseUrl, account, accountId, runtime, maxBytes, textLimit, chunkMode } =
@@ -411,9 +409,6 @@ export async function deliverReplies(params: {
     const content = args[1];
     try {
       const result = await sendMessageSignal(...args);
-      if (result?.timestamp && Number.isSafeInteger(result.timestamp) && result.timestamp > 0) {
-        params.onVisible?.(content, result.timestamp);
-      }
       if (typeof result?.timestamp === "number" && Number.isFinite(result.timestamp)) {
         try {
           params.onSent?.(result.timestamp);
@@ -468,7 +463,6 @@ export async function deliverReplies(params: {
         first = false;
         try {
           await sendAndReport(target, caption, {
-            onCallNoteSent: params.onCallNoteSent,
             replyMediaScope: params.mediaScope
               ? {
                   ...params.mediaScope,
@@ -813,7 +807,6 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
 
     const handleEvent = createSignalEventHandler({
       // Persist scoped channel evidence even before calls are enabled.
-      voiceContext: true,
       runtime,
 
       agentPeers,
@@ -855,7 +848,6 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
         textLimit,
         chunkMode,
         mediaMaxBytes,
-        visible: handleEvent.visible,
         checkCallConversation: handleEvent.checkCallConversation,
         injectCallTranscript: handleEvent.injectCallTranscript,
         injectGroupCallTranscript: handleEvent.injectGroupCallTranscript,

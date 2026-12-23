@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
@@ -12,7 +11,6 @@ import { resolveSignalInboundRoute } from "./inbound-route.js";
 import { createSignalEventHandler } from "./monitor/event-handler.js";
 import { createBaseSignalEventHandlerDeps } from "./monitor/event-handler.test-harness.js";
 import { retireVisibleSidecars } from "./retire-visible.js";
-import { visibleSignalTurns } from "./voice-context.js";
 import { voiceOps } from "./voice-ops.js";
 
 const send = vi.hoisted(() => vi.fn());
@@ -113,37 +111,12 @@ it.each(["direct", "group"] as const)(
         groupId: kind === "group" ? "Z3JvdXA=" : undefined,
         senderPeerId: "uuid:speaker-2",
       }).sessionKey;
-      await fs.writeFile(
-        store,
-        JSON.stringify({
-          [key]: { sessionId: "existing", updatedAt: 1, summary: "private-summary" },
-        }),
-      );
-      await fs.writeFile(
-        `${ws.tempRoot}/existing.jsonl`,
-        ' {"type":"session","id":"existing"}\n{"type":"message","id":"private","message":{"role":"assistant","content":"private-unsent"}}\n',
-      );
-      const before = visibleSignalTurns("test");
-      const target = kind === "group" ? "group:Z3JvdXA=" : "signal:uuid:SPEAKER-2";
-      before.append(store, key, target, "peer", "visible-context".repeat(110));
-      before.append(store, key, target, "assistant", "Which station for our picnic?", undefined, 1);
-      before.append(
-        store,
-        key,
-        target,
-        "peer",
+      await seedChat(store, key, [
+        "visible-context".repeat(110),
+        "Which station for our picnic?",
         `Meet at ${kind === "direct" ? "Oak" : "Elm"} Station.`,
-      );
-      before.append(store, key, target, "assistant", "I will bring peaches.", undefined, 2);
-      before.append(
-        store,
-        key,
-        kind === "direct" ? "group:Z3JvdXA=" : "uuid:speaker-2",
-        "peer",
-        "foreign-scope",
-      );
-      before.append(store, key, "signal:another", "peer", "foreign-peer");
-      visibleSignalTurns("other").append(store, key, target, "peer", "other-account");
+        "I will bring peaches.",
+      ]);
       const ops = voiceOps({
         root: ws.tempRoot,
         accountId: "test",
@@ -159,7 +132,6 @@ it.each(["direct", "group"] as const)(
         log,
         fail,
         allowed: async () => !revoked,
-        visible: visibleSignalTurns("test").read,
         transcribe: async (file) => {
           const wav = await fs.readFile(file);
           expect(wav.readUInt32LE(40)).toBe(16002);
@@ -325,9 +297,27 @@ it.each(["direct", "group"] as const)(
 );
 
 type Reply = Array<Record<string, unknown>> | { status: number } | "hang";
+async function seedChat(store: string, key: string, lines: readonly string[]) {
+  await fs.writeFile(
+    store,
+    JSON.stringify({ [key]: { sessionId: "existing", updatedAt: Date.now() } }),
+  );
+  await fs.writeFile(
+    path.join(path.dirname(store), "existing.jsonl"),
+    [
+      { type: "session", id: "existing" },
+      ...lines.map((content, i) => ({
+        type: "message",
+        message: { role: i % 2 ? "assistant" : "user", content },
+      })),
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n") + "\n",
+  );
+}
 async function summaryRig(
   replies: Reply[],
-  visible: readonly string[] | ReturnType<typeof visibleSignalTurns>["read"],
+  visible: readonly string[],
   direct = false,
   peer = "alice",
 ) {
@@ -364,6 +354,21 @@ async function summaryRig(
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as { port: number }).port;
   const log = vi.fn();
+  const seed = () =>
+    seedChat(
+      `${ws.tempRoot}/sessions.json`,
+      resolveSignalInboundRoute({
+        cfg: {},
+        accountId: "test",
+        isGroup: !direct,
+        groupId: direct ? undefined : "Z3JvdXA=",
+        senderPeerId: `uuid:${peer}`,
+      }).sessionKey,
+      visible,
+    );
+  if (visible.length) {
+    await seed();
+  }
   const ops = voiceOps({
     root: ws.tempRoot,
     accountId: "test",
@@ -374,7 +379,6 @@ async function summaryRig(
     log,
     fail: vi.fn(),
     allowed: async () => true,
-    visible: typeof visible === "function" ? visible : () => visible,
     transcribe: async () => ({ text: "" }),
     cfg: {
       session: { store: `${ws.tempRoot}/sessions.json` },
@@ -408,6 +412,7 @@ async function summaryRig(
   return {
     ops,
     log,
+    seed,
     bodies,
     leftovers,
     store: `${ws.tempRoot}/sessions.json`,
@@ -558,6 +563,7 @@ describe("embedded summary runner", () => {
           );
           life.abort();
           visible.push("chat-amber");
+          await rig.seed();
         }
       } finally {
         await rig.close();
@@ -601,11 +607,11 @@ describe("embedded summary runner", () => {
 });
 
 it.each([true, false])(
-  "second activation recalls a delivered document with no typed turns (direct=%s)",
+  "second activation recalls a persisted conversation with no typed turns (direct=%s)",
   async (direct) => {
     const rig = await summaryRig(
       [[{ role: "assistant", content: "Notes" }], [{ role: "assistant", content: "Saffron." }]],
-      visibleSignalTurns("test").read,
+      [],
       direct,
     );
     const first = new AbortController(),
@@ -621,12 +627,7 @@ it.each([true, false])(
         groupId: direct ? undefined : "Z3JvdXA=",
         senderPeerId: target,
       });
-      const receipt = await visibleSignalTurns("test").bindNotes(
-        rig.store,
-        route.sessionKey,
-        target,
-      );
-      receipt(33, "Caller: the marker is saffron");
+      await seedChat(rig.store, route.sessionKey, ["Caller: the marker is saffron"]);
       expect(await rig.ops.prepare!(second.signal)).toBe(true);
       await rig.ops.catchUp!(second.signal, []);
       const say = vi.fn();
@@ -685,7 +686,7 @@ it.each([
   [true, true],
   [false, true],
 ])(
-  "recalls verified Signal traffic on first activation after restart (direct=%s legacy=%s)",
+  "recalls ordinary Signal traffic on first activation after restart (direct=%s legacy=%s)",
   async (direct, legacy) => {
     let monitor: ReturnType<typeof createSignalEventHandler>;
     const rig = await summaryRig(
@@ -694,7 +695,7 @@ it.each([
         [{ role: "assistant", content: "Indigo." }],
         [{ role: "assistant", content: "Still indigo." }],
       ],
-      (...args) => monitor.visible!(...args),
+      [],
       direct,
       peerId,
     );
@@ -702,7 +703,6 @@ it.each([
     try {
       const groupId = direct ? undefined : "Z3JvdXA=";
       const deps = createBaseSignalEventHandlerDeps({
-        voiceContext: true,
         accountId: "test",
         cfg: { session: { store: rig.store } },
         historyLimit: 0,
@@ -729,28 +729,21 @@ it.each([
             id: "a",
             message: {
               role: "user",
-              content: legacy ? "[Signal] marker is indigo" : "[Signal] unverified-old",
+              content: "[Signal] marker is indigo",
             },
           },
-          { type: "message", id: "b", message: { role: "assistant", content: "unsent-private" } },
+          { type: "message", id: "b", message: { role: "toolResult", content: "unsent-private" } },
         ]
           .map((row) => JSON.stringify(row))
           .join("\n") + "\n",
       );
-      monitor = createSignalEventHandler(deps);
-      expect(
-        monitor.visible!(key, direct ? `uuid:${peerId}` : `group:${groupId}`, rig.store),
-      ).toEqual([]);
-      expect(rig.log).toHaveBeenCalledWith("voice why=history-skipped fault=unverified-messages");
       const sidecars = async () =>
         (await fs.readdir(path.dirname(rig.store))).filter((name) =>
           name.includes("signal-visible"),
         );
       expect(await sidecars()).toEqual([]);
       if (legacy) {
-        const digest = createHash("sha256")
-          .update(JSON.stringify(["test", null, null, key, direct ? peerId : `group:${groupId}`]))
-          .digest("hex");
+        const digest = "a".repeat(64);
         await fs.writeFile(
           `${rig.store}.signal-visible-${digest}`,
           JSON.stringify({
@@ -764,36 +757,13 @@ it.each([
         );
       }
       retireVisibleSidecars(deps.cfg, { OPENCLAW_STATE_DIR: path.dirname(rig.store) });
-      if (!legacy) {
-        await monitor({
-          event: "receive",
-          data: JSON.stringify({
-            envelope: {
-              sourceUuid: peerId,
-              timestamp: Date.now(),
-              dataMessage: {
-                message: "marker is indigo",
-                attachments: [],
-                ...(groupId
-                  ? { groupInfo: { groupId, groupName: "Fixture", type: "DELIVER" } }
-                  : {}),
-              },
-            },
-          }),
-        });
-      }
       const raw = await fs.readFile(file, "utf8");
       expect(raw.match(/marker is indigo/g)).toHaveLength(1);
-      const receipt = JSON.parse(raw.trimEnd().split("\n").at(-1)!);
-      expect(receipt.data).toMatchObject({
-        messageId: legacy ? "a" : "fresh",
-        hash: createHash("sha256").update("marker is indigo").digest("hex"),
-      });
-      expect(receipt.data.text).toBeUndefined();
+      expect(raw).not.toContain("signal-wire-v1");
       expect(await sidecars()).toEqual([]);
       retireVisibleSidecars(deps.cfg, { OPENCLAW_STATE_DIR: path.dirname(rig.store) });
       monitor = createSignalEventHandler(deps);
-      expect(await rig.ops.prepare!(controller.signal)).toBe(legacy ? true : "partial");
+      expect(await rig.ops.prepare!(controller.signal)).toBe(true);
       await rig.ops.catchUp!(controller.signal, []);
       const say = vi.fn();
       await rig.ops.answer(
@@ -823,7 +793,7 @@ it.each([
       monitor = createSignalEventHandler(deps);
       const second = new AbortController();
       try {
-        expect(await rig.ops.prepare!(second.signal)).toBe(legacy ? true : "partial");
+        expect(await rig.ops.prepare!(second.signal)).toBe(true);
         expect(rig.bodies.at(-1)).toContain("marker is indigo");
         expect(rig.bodies.at(-1)).not.toContain("hidden review");
       } finally {

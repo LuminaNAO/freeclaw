@@ -21,7 +21,6 @@ export type SignalSendOpts = {
   accountId?: string;
   mediaUrl?: string;
   replyMediaScope?: ReplyMediaScope;
-  onCallNoteSent?: (timestamp: number, text: string) => void;
   mediaLocalRoots?: readonly string[];
   maxBytes?: number;
   timeoutMs?: number;
@@ -176,14 +175,10 @@ export async function sendMessageSignal(
     return 8 * 1024 * 1024;
   })();
 
-  let note: Buffer | undefined;
   let attachments: string[] | undefined;
   let voiceNote = false;
   if (opts.replyMediaScope && opts.mediaUrl !== undefined) {
     const media = await prepareReplyAttachment(opts.replyMediaScope, opts.mediaUrl, maxBytes);
-    if (media.stagedPath && opts.onCallNoteSent) {
-      note = media.data;
-    }
     attachments = [media.stagedPath ?? formatSignalDataUriAttachment(media)];
     voiceNote = opts.voiceNote === true && kindFromMime(media.contentType) === "audio";
   } else if (opts.mediaUrl?.trim()) {
@@ -273,13 +268,6 @@ export async function sendMessageSignal(
     result = await rpc(params);
   }
   const timestamp = result?.timestamp;
-  if (note && timestamp && Number.isSafeInteger(timestamp) && timestamp > 0) {
-    try {
-      opts.onCallNoteSent?.(timestamp, note.toString("utf8"));
-    } catch {
-      /* Observation cannot change delivery. */
-    }
-  }
   return {
     messageId: timestamp ? String(timestamp) : "unknown",
     timestamp,

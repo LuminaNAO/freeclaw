@@ -14,7 +14,6 @@ import {
 import { createVoiceSession } from "../call-notes/voice.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { speechPortal } from "../media/speech-portal.js";
-import { visibleSignalTurns } from "./voice-context.js";
 import { voiceOps } from "./voice-ops.js";
 
 function required(name: string) {
@@ -98,18 +97,22 @@ it.each([false, true])(
         store,
         JSON.stringify({ [key]: { sessionId: "original", updatedAt: Date.now() } }),
       );
-      const index = visibleSignalTurns("fixture");
-      index.append(store, key, `uuid:${peer}`, "sender", "Let us plan the picnic for Friday.");
-      index.append(
-        store,
-        key,
-        `uuid:${peer}`,
-        "assistant",
-        "What fruit should we bring?",
-        undefined,
-        1,
+      fs.writeFileSync(
+        `${ws.tempRoot}/original.jsonl`,
+        [
+          { type: "session", id: "original" },
+          ...[
+            "Let us plan the picnic for Friday.",
+            "What fruit should we bring?",
+            "Please bring mango for our picnic.",
+          ].map((content, i) => ({
+            type: "message",
+            message: { role: i === 1 ? "assistant" : "user", content },
+          })),
+        ]
+          .map((row) => JSON.stringify(row))
+          .join("\n") + "\n",
       );
-      index.append(store, key, `uuid:${peer}`, "sender", "Please bring mango for our picnic.");
     }
     const stages = new Set<string>();
     const log = (line: string) => {
@@ -122,7 +125,6 @@ it.each([false, true])(
       cfg,
       root: ws.tempRoot,
       accountId: "fixture",
-      visible: visibleSignalTurns("fixture").read,
       conversation: { kind: "direct", peer: { id: peer } },
       settings: { model: "cloudburst-deepseek-flash/deepseek-flash", name: "TestClaw" },
       log,

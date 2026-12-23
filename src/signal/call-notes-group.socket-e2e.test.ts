@@ -487,15 +487,7 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
       expect(ctx.BodyForAgent).toMatch(/\[0:0\d\] Bob B: echo\necho\necho\nfriday works for me/);
       expect(ctx.BodyForAgent).not.toContain("unrelated diagnostic");
       expect(ctx.CommandAuthorized).toBe(false);
-      const { visibleSignalTurns } = await import("./voice-context.js");
-      const index = visibleSignalTurns(String(ctx.AccountId), ACCOUNT, SELF);
-      const history = () =>
-        index.read(String(ctx.SessionKey), `group:${GROUP}`, path.join(h.root, "sessions.json"));
-      await vi.waitFor(() => expect(history()).toHaveLength(1));
-      expect(history()[0]).toContain("move the launch to friday");
-      expect(history()[0]).not.toMatch(
-        /raw transcript of what was said|Signal voice call|Directory:|unrelated diagnostic/,
-      );
+      expect(fs.readdirSync(h.root).some((name) => name.includes("signal-visible"))).toBe(false);
       expect(reply?.groupId).toBe(GROUP);
       // Audio deleted after success.
       await waitFor(() => !fs.existsSync(h.audioRoot) || fs.readdirSync(h.audioRoot).length === 0);

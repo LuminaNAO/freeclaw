@@ -435,15 +435,7 @@ describe("signal call notes over a fake signal-cli socket daemon", () => {
       expect(ctx.ChatType).toBe("direct");
       expect(ctx.From).toBe(`signal:${PEER}`);
       expect(ctx.CommandAuthorized).toBe(false);
-      const { visibleSignalTurns } = await import("./voice-context.js");
-      const index = visibleSignalTurns(String(ctx.AccountId), ACCOUNT);
-      const history = () =>
-        index.read(String(ctx.SessionKey), `uuid:${PEER}`, path.join(h.root, "sessions.json"));
-      await vi.waitFor(() => expect(history()).toHaveLength(1));
-      expect(history()[0]).toContain("please move the budget meeting to thursday");
-      expect(history()[0]).not.toMatch(
-        /raw transcript of what was said|Signal voice call|Directory:|unrelated diagnostic/,
-      );
+      expect(fs.readdirSync(h.root).some((name) => name.includes("signal-visible"))).toBe(false);
       expect(reply?.message).toBe("noted, moving it");
       // Audio deleted after success.
       await waitFor(() => !fs.existsSync(path.join(h.audioRoot, CALL_ID)));
