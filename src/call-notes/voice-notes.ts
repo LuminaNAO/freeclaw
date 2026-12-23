@@ -32,7 +32,7 @@ function boundaryDecay(levels: { rms: number }[]) {
 // All times are relative to the independent recorder, never ASR completion time.
 export function voiceNotes(
   epoch: number,
-  name: (speaker: string) => string,
+  name: (speaker: string | undefined) => string,
   detector?: () => { detect: (pcm: Buffer) => Promise<boolean>; close: () => void },
 ) {
   const covered: { start: number; end: number }[] = [];
@@ -61,7 +61,7 @@ export function voiceNotes(
   }
   let partial = false;
   const at = (time: number) => Math.max(0, Math.round(time - epoch));
-  function human(from: number, to: number, speaker: string, text: string) {
+  function human(from: number, to: number, speaker: string | undefined, text: string) {
     covered.push({ start: at(from), end: at(to) });
     if (text) {
       turns.push({ startMs: at(from), speaker: name(speaker), text });

@@ -985,7 +985,7 @@ it.each([true, false])(
         return level ? { allowed: true, trust: level } : { allowed: false, reason: "trust" };
       },
       startVoice: ({ notes }) => {
-        notes.human(epoch, epoch + 1000, unknown ? "" : BOB, "please book a room");
+        notes.human(epoch, epoch + 1000, unknown ? undefined : BOB, "please book a room");
         return () => {};
       },
     });
