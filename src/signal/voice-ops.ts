@@ -449,13 +449,14 @@ export function voiceOps(params: {
         // Supply a time of day independently of how the caller phrases a
         // clock question. Never attach today's weekday to ordinary recall.
         const now = new Date();
-        // A bare date noun is not a calendar request. In particular, never
-        // supply today's date for an event follow-up like “what day is it on?”
+        // Match calendar phrases inside a question, including indirect word
+        // order and trailing names. Event references below always take priority.
         const asksToday =
-          /\b(?:today|tomorrow|yesterday|today['’]s date|current (?:date|month|year)|(?:what|which) (?:day(?: of the week)?|weekday|date|month|year) (?:is it|are we (?:on|in))|what(?:['’]s| is) the date)(?: right now| please)?[?.! ]*$/iu.test(
+          /\b(?:today|tomorrow|yesterday|current (?:date|month|year)|(?:day(?: of the week)?|weekday|date|month|year) (?:is it|it is|are we (?:on|in)|we are (?:on|in))|what(?:['’]s| is) the date)\b/iu.test(
             text,
           );
         const eventTime =
+          /^(?:[\p{L}-]+,\s*)?is it (?:tomorrow|today|yesterday)\b/iu.test(text.trim()) ||
           /\b(?:date|day|time)\b.*\b(?:is it on|did we|have we|was it|is that on|agreed|picked|decided)\b/iu.test(
             text,
           ) ||

@@ -971,6 +971,13 @@ it("provides the local calendar for loose date questions in live and recovery tu
       "What day is tomorrow?",
       "What day are we on?",
       "Is it Wednesday today?",
+      "What's today, Sam?",
+      "Sam, can you tell me what month it is?",
+      "What's the date today, Sam?",
+      "Is today Wednesday?",
+      "Is tomorrow Thursday?",
+      "What's the date in Perth?",
+      "Do you know what day it is?",
     ]) {
       replies.push(
         [{ role: "assistant", content: "NO_REPLY" }],
@@ -978,7 +985,7 @@ it("provides the local calendar for loose date questions in live and recovery tu
       );
       await rig.ops.answer({ signal, activation: signal, speaker: "alice", text }, vi.fn());
     }
-    expect(rig.bodies).toHaveLength(10);
+    expect(rig.bodies).toHaveLength(24);
     for (const body of rig.bodies) {
       expect(body).toMatch(
         /Current local clock reading for this turn: [A-Za-z]+day, [A-Za-z]+ \d/u,
@@ -1010,6 +1017,9 @@ it.each([true, false])(
         "What day is it on?",
         "What date did we pick?",
         "What day did we agree on?",
+        "Sam, what day is it on?",
+        "What date did we pick, Sam?",
+        "Is it tomorrow?",
       ]) {
         replies.push(
           [{ role: "assistant", content: "NO_REPLY" }],
@@ -1017,7 +1027,7 @@ it.each([true, false])(
         );
         await rig.ops.answer({ ...turn, text }, vi.fn());
       }
-      expect(rig.bodies).toHaveLength(10);
+      expect(rig.bodies).toHaveLength(16);
       for (const body of rig.bodies.slice(2)) {
         expect(body).toContain("No clock reading is supplied");
         expect(body).not.toContain("Current local clock reading for this turn:");
