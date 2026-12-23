@@ -377,3 +377,31 @@ it("answers and obeys a device whose member is not known yet", async () => {
     ["what is the time", "bob"],
   ]);
 });
+
+for (const [name, after] of [
+  ["a later check of the same sentence", "peek"],
+  ["the finished segment of the same sentence", "heard"],
+] as const) {
+  it(`${name} must not cut the answer bob asked for after the cut`, async () => {
+    const c = call((_, on) => on.text("A long tale.", true));
+    c.say("interactive mode on");
+    await c.ready();
+    c.say("story");
+    await delay(100);
+    const from = Date.now();
+    const ann = { stream: STREAMS.ann, speaker: "ann", from, to: from + 900 };
+    await c.session.peek({ ...ann, text: "stop talking" });
+    await c.until(() => expect(c.outcomes).toEqual(["interrupted"]));
+    c.say("what is the time", "bob");
+    await delay(150);
+    expect(c.session.replying()).toBe(true);
+    if (after === "peek") {
+      await c.session.peek({ ...ann, text: "stop talking I want to", to: from + 1500 });
+    } else {
+      c.session.heard({ ...ann, text: "stop talking I want to ask bob", to: from + 3000 });
+    }
+    await delay(100);
+    expect(c.outcomes).toEqual(["interrupted"]);
+    expect(c.session.replying()).toBe(true);
+  });
+}

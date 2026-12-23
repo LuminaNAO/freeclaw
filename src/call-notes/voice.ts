@@ -352,7 +352,8 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   }
 
   // Listening: controls act per segment, the agent gets whole turns. Each stream has its own.
-  type Listener = { turn: VoiceSegment[]; before: string; from: number };
+  /** `cut`: start of the sentence that has already cut; it must not cut a later answer too. */
+  type Listener = { turn: VoiceSegment[]; before: string; from: number; cut?: number };
   const listeners = new Map<number, Listener>();
   function listener(stream: number) {
     let l = listeners.get(stream);
@@ -404,8 +405,10 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       ids.some((id) => id === "cut" || id === "quiet" || id === "off") &&
       (await ops.allowed(segment.speaker)) &&
       // The finished segment has acted by itself; what is said now may be its answer.
-      segment.from > listener(segment.stream).from
+      segment.from > listener(segment.stream).from &&
+      segment.from !== listener(segment.stream).cut
     ) {
+      listener(segment.stream).cut = segment.from;
       cutReplies();
     }
   }
@@ -437,7 +440,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         void activate();
         return;
       }
-      if (id === "cut") {
+      if (id === "cut" && segment.from !== listener(stream).cut) {
         cutReplies();
       }
       if (id === "quiet" && active) {
