@@ -2,6 +2,7 @@ import { Type } from "@sinclair/typebox";
 import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { loadConfig } from "../../config/config.js";
+import { generatedVoice } from "../../media/generated-voice.js";
 import { textToSpeech } from "../../tts/tts.js";
 import type { GatewayMessageChannel } from "../../utils/message-channel.js";
 import type { AnyAgentTool } from "./common.js";
@@ -49,7 +50,12 @@ export function createTtsTool(opts?: {
         return {
           content: [{ type: "text", text: lines.join("\n") }],
           // voice ARCH §2.4: the spoken text travels with the media as its transcript caption.
-          details: { audioPath: result.audioPath, provider: result.provider, transcript: text },
+          details: {
+            audioPath: result.audioPath,
+            provider: result.provider,
+            transcript: text,
+            ...(opts?.agentChannel === "signal" ? { [generatedVoice]: result.audioPath } : {}),
+          },
         };
       }
 

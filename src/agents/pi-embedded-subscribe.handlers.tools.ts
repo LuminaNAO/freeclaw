@@ -5,6 +5,7 @@ import {
   buildExecApprovalUnavailableReplyPayload,
 } from "../infra/exec-approval-reply.js";
 import { emitRawToolPayload } from "../infra/tool-raw-events.js";
+import { generatedVoice } from "../media/generated-voice.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { PluginHookAfterToolCallEvent } from "../plugins/types.js";
 import { normalizeTextForComparison } from "./pi-embedded-helpers.js";
@@ -273,7 +274,12 @@ async function emitToolResultOutput(params: {
     return;
   }
 
-  if (ctx.shouldEmitToolOutput()) {
+  // Generated speech is a reply, not tool output: verbose mode must not replace the voice note
+  // with a fenced file path.
+  const voice = (result as { details?: { [generatedVoice]?: string } } | undefined)?.details?.[
+    generatedVoice
+  ];
+  if (ctx.shouldEmitToolOutput() && !voice) {
     const outputText = extractToolResultText(sanitizedResult);
     if (outputText) {
       ctx.emitToolOutput(toolName, meta, outputText);
@@ -302,6 +308,7 @@ async function emitToolResultOutput(params: {
       mediaUrls: mediaPaths,
       ...(hints.transcript ? { text: hints.transcript, textIsTranscript: true } : {}),
       ...(hints.audioAsVoice ? { audioAsVoice: true } : {}),
+      ...(voice ? { [generatedVoice]: voice } : {}),
     });
   } catch {
     // ignore delivery failures

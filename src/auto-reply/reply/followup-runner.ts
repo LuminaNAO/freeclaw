@@ -13,6 +13,7 @@ import type { TypingMode } from "../../config/types.js";
 import { logVerbose } from "../../globals.js";
 import { registerAgentRunContext } from "../../infra/agent-events.js";
 import { emitDesktopDelivery } from "../../infra/desktop-delivery-events.js";
+import { generatedVoice } from "../../media/generated-voice.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { stripHeartbeatToken } from "../heartbeat.js";
@@ -182,6 +183,7 @@ export function createFollowupRunner(params: {
         });
       }
       let autoCompactionCompleted = false;
+      let voiceDelivery = Promise.resolve();
       let runResult: Awaited<ReturnType<typeof runEmbeddedPiAgent>>;
       let fallbackProvider = queued.run.provider;
       let fallbackModel = queued.run.model;
@@ -258,6 +260,15 @@ export function createFollowupRunner(params: {
                 bootstrapPromptWarningSignaturesSeen[
                   bootstrapPromptWarningSignaturesSeen.length - 1
                 ],
+              onToolResult: (payload) => {
+                if (!(generatedVoice in payload)) {
+                  // Undelivered: a silent return would mark an approval prompt as shown.
+                  throw new Error("queued turns deliver only generated speech");
+                }
+                voiceDelivery = voiceDelivery
+                  .then(() => sendFollowupPayloads([payload], queued))
+                  .catch((err) => logVerbose(`followup queue: voice failed: ${String(err)}`));
+              },
               onAgentEvent: (evt) => {
                 if (evt.stream !== "compaction") {
                   return;
@@ -281,6 +292,8 @@ export function createFollowupRunner(params: {
         const message = err instanceof Error ? err.message : String(err);
         defaultRuntime.error?.(`Followup agent failed before reply: ${message}`);
         return;
+      } finally {
+        await voiceDelivery;
       }
 
       const usage = runResult.meta?.agentMeta?.usage;
