@@ -292,12 +292,12 @@ recording or transcribing fails, the chat gets one line, `Call notes failed: <re
 - **Ending:** the call ends when the caller hangs up or after `callNotes.maxMinutes` (default 60), when the agent hangs
   up and still posts the transcript. The recorder is always stopped; a call still listed 5 s after hang-up is logged
   as stuck.
-- **Audio:** `<stateDir>/call-notes/<callId>/call.wav` (dir 0700, file 0600), recorded with `parec` from the call
+- **Audio:** `<stateDir>/call-notes/<callId>/call.wav` (dir 0700, file 0600), recorded with `ffmpeg` from the call
   tunnel's output device monitor (48 kHz mono). It is deleted after a successful transcript (`keepAudio: true` keeps
   it) and kept when transcription fails, for debugging.
 - **Speech to text:** the selected call speech portal, otherwise configured media models or installed local Whisper. For this recording the audio size and time limits are raised to fit
   the call; per-model limits you set still apply.
-- **Needs:** the socket transport, signal-cli 0.14.9 or newer (call events), `parec` (PulseAudio/PipeWire tools), and
+- **Needs:** the socket transport, signal-cli 0.14.9 or newer (call events), `parec` (PulseAudio/PipeWire tools), `ffmpeg`, and
   `signal-call-tunnel` built on RingRTC 2.72.0 or newer at `callNotes.tunnelBin` (absolute path). A gateway-owned
   daemon gets it as `SIGNAL_CALL_TUNNEL_BIN`; an external daemon (`autoStart: false`) must be started with that
   variable. The gateway logs which case applies.

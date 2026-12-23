@@ -3,11 +3,16 @@ import fs from "node:fs";
 import path from "node:path";
 
 /**
- * signal-call-notes §3 "Recording": `parec` from the host's PulseAudio/PipeWire tools records the
- * call tunnel's output-device monitor (the remote person's voice) to a WAV file. Fixed argv, no
- * shell, runs as the gateway's user. The tunnel's input device is never touched.
+ * signal-call-notes §3 "Recording": `ffmpeg` records the call tunnel's output-device monitor (the
+ * remote person's voice) to a WAV file. Fixed argv, no shell, runs as the gateway's user. The
+ * tunnel's input device is never touched.
+ *
+ * Positions in the file are the times of the call: live lines and speaking edges are matched to
+ * them. An audio server that stalls delivers nothing for that time, so packets are dated by the
+ * clock and the hole is written as silence. Plain `parec` closes the hole, and everything after
+ * it moves earlier in the file for the rest of the call.
  */
-export const CALL_RECORDER_COMMAND = "parec";
+export const CALL_RECORDER_COMMAND = "ffmpeg";
 export const CALL_AUDIO_RATE = 48_000;
 
 const DEVICE_NAME_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
@@ -17,7 +22,7 @@ export type CallRecorderExit = { code: number | null; signal: NodeJS.Signals | n
 
 /**
  * §6.7: the core's audio-in stage. The core only starts it on the source's output device and
- * stops it; it never sees how audio is captured. Today it is parec writing one WAV that is
+ * stops it; it never sees how audio is captured. Today it is ffmpeg writing one WAV that is
  * transcribed after the call. A later stage may also deliver short chunks while the call runs
  * (streaming speech-to-text) behind this same start/stop contract, without touching any source.
  * It only ever reads the output device; nothing here writes to an input device.
@@ -46,11 +51,29 @@ export function buildCallRecorderArgs(outputDeviceName: string): string[] {
     throw new Error("unexpected audio device name from the call tunnel");
   }
   return [
-    `--device=${outputDeviceName}.monitor`,
-    `--rate=${CALL_AUDIO_RATE}`,
-    "--channels=1",
-    "--format=s16le",
-    "--file-format=wav",
+    "-nostdin",
+    "-loglevel",
+    "error",
+    "-use_wallclock_as_timestamps",
+    "1",
+    "-f",
+    "pulse",
+    "-sample_rate",
+    String(CALL_AUDIO_RATE),
+    "-channels",
+    "1",
+    "-fragment_size",
+    "1920", // 20 ms
+    "-i",
+    `${outputDeviceName}.monitor`,
+    "-af",
+    "aresample=async=1",
+    "-c:a",
+    "pcm_s16le",
+    "-bitexact",
+    "-f",
+    "wav",
+    "pipe:1",
   ];
 }
 
@@ -67,14 +90,14 @@ export function ensurePrivateDir(dir: string): void {
 }
 
 /**
- * The real recorder: `parec` writing WAV to a 0600 file opened exclusively by the gateway.
- * `command` is a test seam (a fake recorder with the same argv); production uses `parec`.
+ * The real recorder: `ffmpeg` writing WAV to a 0600 file opened exclusively by the gateway.
+ * `command` is a test seam (a fake recorder with the same argv); production uses `ffmpeg`.
  */
-export function createParecRecorder(command: string = CALL_RECORDER_COMMAND): StartCallRecorder {
+export function createCallRecorder(command: string = CALL_RECORDER_COMMAND): StartCallRecorder {
   return async (params) => await startRecorderProcess(command, params);
 }
 
-export const startParecRecorder: StartCallRecorder = createParecRecorder();
+export const startCallRecorder: StartCallRecorder = createCallRecorder();
 
 async function startRecorderProcess(
   command: string,

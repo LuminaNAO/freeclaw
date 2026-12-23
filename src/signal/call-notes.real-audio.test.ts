@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createParecRecorder, CALL_RECORDER_COMMAND } from "../call-notes/recorder.js";
+import { createCallRecorder, CALL_RECORDER_COMMAND } from "../call-notes/recorder.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { transcribeAudioFile } from "../media-understanding/transcribe-audio.js";
 import { createSignalCallNotes } from "./call-notes.js";
@@ -141,7 +141,7 @@ describe.skipIf(Boolean(skipReason))("signal call notes real audio", () => {
       },
       startRecorder: async (params) => {
         recordedPath = params.filePath;
-        return await createParecRecorder()(params);
+        return await createCallRecorder()(params);
       },
       transcribe: async ({ filePath }) =>
         await transcribeAudioFile({

@@ -31,7 +31,7 @@ vi.mock("../config/sessions.js", async (original) => ({
 }));
 
 const { monitorSignalProvider } = await import("./monitor.js");
-const { createParecRecorder } = await import("../call-notes/recorder.js");
+const { buildCallRecorderArgs, createCallRecorder } = await import("../call-notes/recorder.js");
 
 const ACCOUNT = "+15550001111";
 const PEER = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
@@ -257,7 +257,7 @@ async function startHarness(params: {
     runtime: runtime as never,
     callNotesDeps: {
       audioRoot,
-      startRecorder: createParecRecorder(recorderBin),
+      startRecorder: createCallRecorder(recorderBin),
       stuckCheckMs: 50,
       ...(params.maxCallMs ? { maxCallMs: params.maxCallMs } : {}),
     },
@@ -327,15 +327,7 @@ describe("signal call notes over a fake signal-cli socket daemon", () => {
       expect(raw.find((l) => l.includes('"acceptCall"'))).toContain(`"callId":${CALL_ID}`);
       expect(methods).not.toContain("rejectCall");
       // Recorder: fixed argv on the output device monitor only.
-      expect(h.recorderRuns()).toEqual([
-        [
-          "--device=signal_output_x.monitor",
-          "--rate=48000",
-          "--channels=1",
-          "--format=s16le",
-          "--file-format=wav",
-        ],
-      ]);
+      expect(h.recorderRuns()).toEqual([buildCallRecorderArgs("signal_output_x")]);
       // Transcriber ran on the WAV in the state dir.
       expect(fs.readFileSync(h.files.stt, "utf8").trim()).toBe(callWav(h));
       const [post, reply] = h.sends() as Array<{

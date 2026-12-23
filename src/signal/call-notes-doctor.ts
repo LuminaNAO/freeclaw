@@ -291,12 +291,12 @@ export async function checkCallNotes(
   }
 
   // 6. audio server and recorder
-  if (!which("pactl") || !which("parec")) {
+  if (!which("pactl") || !which("parec") || !which("ffmpeg")) {
     push({
       id: "audio",
       status: "fail",
-      detail: "pactl/parec not found (the tunnels' audio devices and the recorder)",
-      fix: "install the PulseAudio tools for PipeWire (pipewire-pulse, libpulse)",
+      detail: "pactl/parec/ffmpeg not found (the tunnels' audio devices and the recorder)",
+      fix: "install ffmpeg and the PulseAudio tools for PipeWire (pipewire-pulse, libpulse)",
     });
   } else if ((await runQuiet(["pactl", "info"])) !== 0) {
     push({

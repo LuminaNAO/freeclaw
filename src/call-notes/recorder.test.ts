@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   buildCallRecorderArgs,
-  createParecRecorder,
+  createCallRecorder,
   ensurePrivateDir,
   isSafeAudioDeviceName,
 } from "./recorder.js";
@@ -24,14 +24,14 @@ function writeScript(name: string, body: string): string {
 }
 
 describe("call recorder argv", () => {
-  it("records only the output device monitor, 48 kHz mono s16le WAV", () => {
-    expect(buildCallRecorderArgs("signal_output_7")).toEqual([
-      "--device=signal_output_7.monitor",
-      "--rate=48000",
-      "--channels=1",
-      "--format=s16le",
-      "--file-format=wav",
-    ]);
+  it("records only the output device monitor, dated by the clock, 48 kHz mono s16le WAV", () => {
+    const args = buildCallRecorderArgs("signal_output_7").join(" ");
+    expect(args).toContain("-f pulse -sample_rate 48000 -channels 1");
+    expect(args).toContain("-i signal_output_7.monitor");
+    expect(args).toContain("-c:a pcm_s16le -bitexact -f wav pipe:1");
+    // A stall of the audio server stays in the file as silence.
+    expect(args.indexOf("-use_wallclock_as_timestamps 1")).toBeLessThan(args.indexOf("-i "));
+    expect(args).toContain("-af aresample=async=1");
   });
 
   it("refuses device names that could smuggle options or paths", () => {
@@ -61,18 +61,18 @@ describe("ensurePrivateDir", () => {
   });
 });
 
-describe("parec recorder process", () => {
+describe("recorder process", () => {
   it("writes stdout to a new 0600 file and stops on SIGTERM", async () => {
     const log = path.join(root, "argv.json");
     const bin = writeScript(
-      "fake-parec",
+      "fake-recorder",
       `require("fs").writeFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)));
 process.stdout.write("RIFFdata");
 setInterval(() => process.stdout.write("x"), 20);
 process.on("SIGTERM", () => process.exit(0));`,
     );
     const filePath = path.join(root, "calls", "1", "call.wav");
-    const recorder = await createParecRecorder(bin)({ outputDeviceName: "out_1", filePath });
+    const recorder = await createCallRecorder(bin)({ outputDeviceName: "out_1", filePath });
     expect(recorder.isRunning()).toBe(true);
     expect(fs.statSync(filePath).mode & 0o777).toBe(0o600);
     expect(fs.statSync(path.dirname(filePath)).mode & 0o777).toBe(0o700);
@@ -80,7 +80,7 @@ process.on("SIGTERM", () => process.exit(0));`,
     expect(exit.code).toBe(0);
     expect(recorder.isRunning()).toBe(false);
     expect(fs.readFileSync(filePath, "utf8").startsWith("RIFFdata")).toBe(true);
-    expect(JSON.parse(fs.readFileSync(log, "utf8"))[0]).toBe("--device=out_1.monitor");
+    expect(JSON.parse(fs.readFileSync(log, "utf8"))).toContain("out_1.monitor");
     // Stopping twice is harmless.
     await expect(recorder.stop()).resolves.toEqual(exit);
   });
@@ -91,7 +91,7 @@ process.on("SIGTERM", () => process.exit(0));`,
       `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`,
     );
     const filePath = path.join(root, "c", "call.wav");
-    const recorder = await createParecRecorder(bin)({ outputDeviceName: "out", filePath });
+    const recorder = await createCallRecorder(bin)({ outputDeviceName: "out", filePath });
     const exit = await recorder.stop();
     expect(exit.signal).toBe("SIGKILL");
   }, 10_000);
@@ -104,7 +104,7 @@ process.on("SIGTERM", () => process.exit(0));`,
     fs.writeFileSync(victim, "keep");
     fs.symlinkSync(victim, path.join(dir, "call.wav"));
     await expect(
-      createParecRecorder(bin)({ outputDeviceName: "out", filePath: path.join(dir, "call.wav") }),
+      createCallRecorder(bin)({ outputDeviceName: "out", filePath: path.join(dir, "call.wav") }),
     ).rejects.toThrow(/EEXIST/);
     expect(fs.readFileSync(victim, "utf8")).toBe("keep");
   });
@@ -112,7 +112,7 @@ process.on("SIGTERM", () => process.exit(0));`,
   it("a recorder that exits at once is a start failure", async () => {
     const bin = writeScript("dies", `process.stderr.write("No such entity\\n"); process.exit(1);`);
     await expect(
-      createParecRecorder(bin)({
+      createCallRecorder(bin)({
         outputDeviceName: "out",
         filePath: path.join(root, "e", "call.wav"),
       }),
@@ -121,7 +121,7 @@ process.on("SIGTERM", () => process.exit(0));`,
 
   it("a missing recorder command is a start failure", async () => {
     await expect(
-      createParecRecorder(path.join(root, "nope"))({
+      createCallRecorder(path.join(root, "nope"))({
         outputDeviceName: "out",
         filePath: path.join(root, "f", "call.wav"),
       }),

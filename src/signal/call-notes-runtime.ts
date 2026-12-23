@@ -7,7 +7,7 @@ import {
   type CallConversationAccess,
   type CallNotesCore,
 } from "../call-notes/core.js";
-import { startParecRecorder, type StartCallRecorder } from "../call-notes/recorder.js";
+import { startCallRecorder, type StartCallRecorder } from "../call-notes/recorder.js";
 import type { CallConversation, CallNotesTranscription } from "../call-notes/types.js";
 import { recoveryDetector, startVoiceWorker } from "../call-notes/voice-worker.js";
 import type { OpenClawConfig } from "../config/config.js";
@@ -421,7 +421,7 @@ export function startSignalCallNotes(params: {
     keepAudio: config.keepAudio === true,
     audioRoot,
     userTimezone: cfg.agents?.defaults?.userTimezone,
-    startRecorder: overrides?.startRecorder ?? startParecRecorder,
+    startRecorder: overrides?.startRecorder ?? startCallRecorder,
     transcribe: async ({ filePath, conversation }) =>
       conversation.kind === "group"
         ? await group.transcribe({ filePath, groupId: conversation.groupId })

@@ -7,7 +7,7 @@ import sys
 from collections import deque
 
 # Smart Turn's features otherwise spin one BLAS thread per core at every turn end. Under a CPU quota that
-# freezes the whole user, audio server included, and the live capture never catches up again.
+# stalls the whole user, audio server included, and the call loses that audio.
 os.environ['OPENBLAS_NUM_THREADS'] = '1'
 
 

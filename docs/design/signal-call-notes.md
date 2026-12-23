@@ -55,8 +55,7 @@ tunnelBin: <absolute path> (required when enabled) }`. There is no call allow li
   gateway-owned daemon the gateway starts signal-cli with `SIGNAL_CALL_TUNNEL_BIN=<tunnelBin>`. With an external
   daemon (`socketPath` set and not owned), the operator sets that variable on the daemon; the gateway logs which
   case applies.
-- **Recording:** `parec` (or `pw-record`) from the PulseAudio/PipeWire tools already on the host, started as a child
-  process with fixed argv; no new audio library. The recorder runs as the gateway's user.
+- **Recording:** `ffmpeg` (its PulseAudio input, dated by the clock), started as a child process with fixed argv; no new audio library. The recorder runs as the gateway's user.
 - **Never speaks:** the agent never writes to the tunnel's input device and never starts a call (`startCall` is not
   used in this milestone).
 - **Failures:** if accept, record or transcribe fails, the agent posts one short line to the same chat

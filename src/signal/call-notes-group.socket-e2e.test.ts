@@ -35,7 +35,7 @@ vi.mock("../config/sessions.js", async (original) => ({
 }));
 
 const { monitorSignalProvider } = await import("./monitor.js");
-const { createParecRecorder } = await import("../call-notes/recorder.js");
+const { buildCallRecorderArgs, createCallRecorder } = await import("../call-notes/recorder.js");
 
 const ACCOUNT = "+15550001111";
 const SELF = "99999999-9999-4999-8999-999999999999";
@@ -354,7 +354,7 @@ async function startHarness(params: {
       reconnectPolicy: { initialMs: 100, maxMs: 200, jitter: 0 },
       callNotesDeps: {
         audioRoot,
-        startRecorder: createParecRecorder(recorderBin),
+        startRecorder: createCallRecorder(recorderBin),
         stuckCheckMs: 50,
         ...(params.maxCallMs ? { maxCallMs: params.maxCallMs } : {}),
       },
@@ -459,15 +459,7 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
         ],
       });
       // Recorder on the tunnel's output device monitor.
-      expect(h.recorderRuns()).toEqual([
-        [
-          "--device=signal_output_group_4242.monitor",
-          "--rate=48000",
-          "--channels=1",
-          "--format=s16le",
-          "--file-format=wav",
-        ],
-      ]);
+      expect(h.recorderRuns()).toEqual([buildCallRecorderArgs("signal_output_group_4242")]);
       const [reply] = h.sends();
       expect(reply?.recipient).toBeUndefined();
       expect(reply?.message).toContain("transcript attached");
