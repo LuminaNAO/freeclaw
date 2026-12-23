@@ -49,7 +49,6 @@ export type SignalCallNotesHandle = {
 };
 
 export type GroupCallTranscriptTarget = {
-  readOnly?: boolean;
   groupId: string;
   groupName?: string;
   starter: { uuid: string; name?: string };
@@ -155,11 +154,7 @@ export function startSignalCallNotes(params: {
    * whether the transcript reaches the session. No call allow list (operator, 13 Dec 2026).
    */
   checkCallConversation: (conversation: CallConversation) => Promise<CallConversationAccess>;
-  injectCallTranscript: (p: {
-    peer: CallNotesPeer;
-    text: string;
-    readOnly?: boolean;
-  }) => Promise<boolean>;
+  injectCallTranscript: (p: { peer: CallNotesPeer; text: string }) => Promise<boolean>;
   injectGroupCallTranscript?: (p: GroupCallTranscriptTarget) => Promise<boolean>;
   /** Our own ACI (never listed as a call participant). */
   accountUuid?: string;
@@ -288,8 +283,8 @@ export function startSignalCallNotes(params: {
     transcriptRoot,
     handToSession:
       overrides?.handToSession ??
-      (async (peer: CallNotesPeer, text: string, readOnly?: boolean) => {
-        if (!(await params.injectCallTranscript({ peer, text, readOnly }))) {
+      (async (peer: CallNotesPeer, text: string) => {
+        if (!(await params.injectCallTranscript({ peer, text }))) {
           error(
             "signal call notes: transcript not handed to the session (caller is not allowed to message the agent: dmPolicy/allowFrom or trust gate)",
           );
@@ -301,7 +296,6 @@ export function startSignalCallNotes(params: {
     handToSession: async (
       conversation: Extract<CallConversation, { kind: "group" }>,
       text: string,
-      readOnly?: boolean,
     ) => {
       const starter = conversation.startedBy;
       const delivered =
@@ -310,7 +304,6 @@ export function startSignalCallNotes(params: {
               groupId: conversation.groupId,
               ...(conversation.groupName ? { groupName: conversation.groupName } : {}),
               starter: { uuid: starter.id },
-              readOnly,
               text,
             })
           : false;
@@ -414,9 +407,7 @@ export function startSignalCallNotes(params: {
                 ops: {
                   ...ops,
                   hangup,
-                  request: notes.request,
-                  observeAnswer: notes.observeAnswer,
-                  emittedClause: notes.emittedClause,
+                  request: (seq, _speaker, _text, from) => notes.request(seq, from),
                   outcome: notes.outcome,
                   human: notes.human,
                   played: (at, pcm, text) =>
@@ -448,10 +439,10 @@ export function startSignalCallNotes(params: {
         ? await postFileToChat(conversation.groupId, file)
         : await direct.postFileToChat(requirePeer(conversation), file),
     transcriptRoot,
-    handToSession: async (conversation, text, readOnly) =>
+    handToSession: async (conversation, text) =>
       conversation.kind === "group"
-        ? await group.handToSession(conversation, text, readOnly)
-        : await direct.handToSession(requirePeer(conversation), text, readOnly),
+        ? await group.handToSession(conversation, text)
+        : await direct.handToSession(requirePeer(conversation), text),
     log,
     error,
     ...(overrides?.now ? { now: overrides.now } : {}),

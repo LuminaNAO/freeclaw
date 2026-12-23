@@ -18,7 +18,7 @@ import { loadWebMedia } from "../web/media.js";
 import { getImageMetadata } from "./image-ops.js";
 import { detectMime } from "./mime.js";
 import { sanitizeOutboundFileName } from "./outbound-file-name.js";
-import { getMediaDir, saveMediaBufferInOwnFolder } from "./store.js";
+import { getMediaDir } from "./store.js";
 
 export type ReplyMediaScope = {
   cfg: OpenClawConfig;
@@ -26,17 +26,7 @@ export type ReplyMediaScope = {
   sessionKey: string;
   ownerDirect: boolean;
   generatedVoicePath?: string;
-  callOutput?: CallOutput;
 };
-
-// Issued by the dispatcher, never derived from the model's suggested media URL.
-type CallOutput = { dir: string; dev: number; ino: number; sessionKey: string };
-
-export async function createCallOutput(sessionKey: string): Promise<CallOutput> {
-  const dir = await fs.mkdtemp(path.join(resolvePreferredOpenClawTmpDir(), "notes-reply-"));
-  const { dev, ino } = await fs.lstat(dir);
-  return { dir, dev, ino, sessionKey };
-}
 
 export class ReplyAttachmentRejected extends Error {
   constructor() {
@@ -74,7 +64,6 @@ async function readScopedFile(scope: ReplyMediaScope, input: string, maxBytes: n
   const file = path.resolve(workspace, input);
 
   let root = workspace;
-  let callNote = false;
   const mediaRoot = getMediaDir();
   const output = path.relative(mediaRoot, file);
   const image = /^(?:browser|generated)[/\\][^/\\]+\.(png|jpe?g|webp)$/i.exec(output);
@@ -95,31 +84,14 @@ async function readScopedFile(scope: ReplyMediaScope, input: string, maxBytes: n
       deny();
     }
   } else {
-    // A transcript turn may produce a fresh text document in a private notes output
-    // directory. Never grant the whole temp tree (or the default state roots).
+    // Never grant the whole temp tree (or the default state roots).
     const tmp = resolvePreferredOpenClawTmpDir();
     const relative = path.relative(tmp, file);
     const voice =
       file === scope.generatedVoicePath &&
       /^tts-[\w-]+[/\\]voice-\d+\.(?:opus|mp3|wav|ogg)$/i.test(relative);
-    callNote =
-      scope.callOutput?.sessionKey === scope.sessionKey &&
-      scope.callOutput.dir === path.dirname(file) &&
-      /^notes-reply-[\w-]+[/\\][^/\\]+\.(?:txt|md)$/i.test(relative);
-    if (!voice && !callNote) {
+    if (!voice) {
       deny();
-    }
-    if (callNote) {
-      const dir = await fs.lstat(path.dirname(file));
-      if (
-        !dir.isDirectory() ||
-        dir.dev !== scope.callOutput?.dev ||
-        dir.ino !== scope.callOutput.ino ||
-        (dir.mode & 0o077) !== 0 ||
-        (process.getuid && dir.uid !== process.getuid())
-      ) {
-        deny();
-      }
     }
     root = tmp;
   }
@@ -179,7 +151,7 @@ async function readScopedFile(scope: ReplyMediaScope, input: string, maxBytes: n
         deny();
       }
     }
-    return { data, callNote };
+    return data;
   } finally {
     await opened.handle.close();
   }
@@ -195,30 +167,14 @@ export async function prepareReplyAttachment(
     if (!url.trim() || !Number.isFinite(maxBytes) || maxBytes <= 0) {
       deny();
     }
-    let callNote = false;
     const media = await loadWebMedia(url.trim(), {
       maxBytes,
       optimizeImages: /^https?:\/\//i.test(url.trim()),
       sandboxValidated: true,
-      readFile: async (file) => {
-        const result = await readScopedFile(scope, file, maxBytes);
-        callNote = result.callNote;
-        return result.data;
-      },
+      readFile: async (file) => await readScopedFile(scope, file, maxBytes),
     });
     const fileName = sanitizeOutboundFileName(media.fileName) ?? "attachment";
-    // Preserve the CLI file transport for call notes, staging only the verified bytes.
-    const staged = callNote
-      ? await saveMediaBufferInOwnFolder(
-          media.buffer,
-          media.contentType,
-          "outbound",
-          maxBytes,
-          fileName,
-        )
-      : undefined;
     return {
-      stagedPath: staged?.path,
       data: media.buffer,
       contentType: media.contentType ?? "application/octet-stream",
       fileName,

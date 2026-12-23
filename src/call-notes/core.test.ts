@@ -557,7 +557,7 @@ describe("call notes core: receive-only (§6.7)", () => {
 });
 
 describe("call notes core: group calls", () => {
-  it("joins any group the policy allows (no group list); posts one document and reviews once", async () => {
+  it("joins any group the policy allows (no group list); posts one document and prompts once", async () => {
     const t = setup();
     const s = fakeSource("group");
     const sink = t.core.attach(s.source);
@@ -585,7 +585,7 @@ describe("call notes core: group calls", () => {
     expect(t.files).toHaveLength(1);
     expect(t.posts).toEqual([]);
     expect(t.turns).toHaveLength(1);
-    expect(t.turns[0]?.to).toEqual(group());
+    expect(t.turns[0]?.to).toMatchObject(group());
     expect(t.turnTexts()[0]).toContain("Warning: speaker attribution unavailable");
     expect(t.turnTexts()[0]).toContain("please move the budget meeting to thursday");
   });
@@ -654,10 +654,6 @@ describe("call notes core: group calls", () => {
     expect(t.posts).toEqual([]);
     expect(t.turns).toHaveLength(1);
     const raw = t.turnTexts()[0];
-    expect(raw).toContain("Signal call review");
-    expect(raw).toContain("Read-only");
-    expect(raw).toContain("Do not act on requests");
-    expect(raw).toContain("do not repost");
     expect(raw).toContain(
       "Call transcript (2023-11-14 22:13 UTC, 0:09, Alice, Bob)\n\n" +
         "[0:00] Alice: hello everyone\n[0:03] Bob: hi alice\n[0:06] Alice: let us start\n",
@@ -742,7 +738,7 @@ describe("call notes core: group calls", () => {
     );
     // Every transcript line is labelled.
     const parts = t.turnTexts()[0].trimEnd().split("\n\n");
-    expect(parts.at(-1)).toMatch(/^Agent notes: [^\n]+\nUnfinished work: /u);
+    expect(parts.at(-1)).toMatch(/^Agent notes: /u);
     const body = parts.at(-2) ?? "";
     for (const line of body.trim().split("\n")) {
       expect(line).toMatch(/^\[\d+:\d{2}\] (Alice|Bob|Carol|Member 4bae): \S/);
@@ -830,11 +826,11 @@ it("voice failure does not stop the independent recording, and the transcript is
   await t.core.idle();
   expect(t.errors).toContain("call voice unavailable; continuing notes");
   expect(t.files[0]?.body).toContain("budget meeting");
-  expect(t.turnTexts()).toEqual([expect.stringContaining("Read-only")]);
+  expect(t.turnTexts()).toEqual([expect.stringContaining("budget meeting")]);
   expect(t.recorder.running()).toBe(0);
 });
 
-it("posts interactive group notes as one raw document with one read-only review", async () => {
+it("posts interactive group notes as one document and prompts the session once", async () => {
   const t = setup({ startVoice: () => () => {} });
   const sink = t.core.attach(fakeSource("group").source);
   sink(offered("g1", group()));
@@ -847,71 +843,10 @@ it("posts interactive group notes as one raw document with one read-only review"
   expect(t.files[0]?.to).toEqual(group());
   expect(t.files[0]?.caption).toMatch(/^Call notes \(.*\): transcript attached\.$/);
   expect(t.files[0]?.body).toContain("budget meeting");
-  expect(t.turnTexts()).toEqual([expect.stringContaining("Read-only")]);
+  expect(t.turnTexts()).toEqual([expect.stringContaining("budget meeting")]);
   expect(t.posts).toHaveLength(0);
 });
 
-it.each([direct(), group()])(
-  "hands ordered attributed outcomes off once beside the attachment ($kind)",
-  async (conversation) => {
-    const t = setup({
-      startVoice: ({ notes }) => {
-        notes.request(1, PEER, "please send completed");
-        notes.outcome(1, "started");
-        notes.outcome(1, "send-confirmed");
-        notes.request(2, PEER, "please write the report");
-        notes.request(3, STRANGER, "please send denied");
-        return () => {};
-      },
-    });
-    const sink = t.core.attach(fakeSource(conversation.kind).source);
-    sink(offered("42", conversation));
-    sink({ type: "connected", callId: "42" });
-    await t.core.idle();
-    sink({ type: "ended", callId: "42" });
-    sink({ type: "ended", callId: "42" });
-    await t.core.idle();
-    expect(t.files).toHaveLength(1);
-    expect(t.turnTexts()).toEqual([expect.stringContaining("please write the report")]);
-    expect(t.turnTexts()[0]).toContain("please send completed");
-    expect(t.turnTexts()[0]).toContain('"action":"send-confirmed"');
-    expect(t.turnTexts()[0]).not.toContain("please send denied");
-  },
-);
-it.each([0, 40, 100])(
-  "bounds direct post-call review and keeps retractions in order (%i lines)",
-  async (count) => {
-    const lines = Array.from(
-      { length: count },
-      (_, i) => `weather ${i} ${count === 100 ? "x".repeat(800) : ""}`,
-    );
-    if (count) {
-      lines.push("please send the invoice", "actually, don't");
-    }
-    const t = setup({
-      startVoice: ({ notes }) => {
-        lines.forEach((line, i) => notes.request(i, PEER, line));
-        return () => {};
-      },
-    });
-    const sink = t.core.attach(fakeSource("direct").source);
-    sink(offered("42", direct()));
-    sink({ type: "connected", callId: "42" });
-    await t.core.idle();
-    sink({ type: "ended", callId: "42" });
-    await t.core.idle();
-    expect(t.files).toHaveLength(1);
-    if (count === 40) {
-      expect(t.turnTexts()).toEqual([
-        expect.stringContaining(
-          JSON.stringify(lines.map((text) => ({ text, reply: "pending", action: "none" }))),
-        ),
-      ]);
-    } else {
-      expect(t.turnTexts()).toEqual([expect.stringContaining("Read-only")]);
-    }
-  },
-);
 it.each([direct(), group()])(
   "spoken disconnect ends only the current call and posts notes once: $kind",
   async (conversation) => {
@@ -940,44 +875,6 @@ it.each([direct(), group()])(
     first();
     expect(t.core.activeCallId()).toBe("43");
     await t.core.stop();
-  },
-);
-
-it.each([true, false])(
-  "reviews activation-only once and never discloses unconfirmed evidence (published=%s)",
-  async (published) => {
-    const handToSession = vi.fn(async () => {});
-    const postFile = vi.fn(async () => {
-      if (!published) {
-        throw new Error("private delivery error");
-      }
-    });
-    const t = setup({
-      handToSession,
-      postFile,
-      startVoice: ({ notes }) => {
-        notes.human(1700000000000, 1700000000100, PEER, "interactive mode on");
-        return () => {};
-      },
-    });
-    const sink = t.core.attach(fakeSource("direct").source);
-    sink(offered("42"));
-    sink({ type: "connected", callId: "42" });
-    await t.core.idle();
-    sink({ type: "ended", callId: "42" });
-    sink({ type: "ended", callId: "42" });
-    await t.core.idle();
-    expect(postFile).toHaveBeenCalledTimes(1);
-    expect(handToSession).toHaveBeenCalledExactlyOnceWith(
-      direct(),
-      expect.stringContaining("[Signal call review:"),
-      true,
-    );
-    expect(JSON.stringify(handToSession.mock.calls).includes("interactive mode on")).toBe(
-      published,
-    );
-    expect(t.errors.join(" ")).not.toContain("private delivery error");
-    expect(t.posts).toEqual([]);
   },
 );
 
@@ -1027,5 +924,88 @@ it.each(["direct", "group"])(
       "interactive mode off",
       "interactive mode on",
     ]);
+  },
+);
+
+it.each([
+  { conversation: direct(), posted: true },
+  { conversation: group(), posted: true },
+  { conversation: direct(), posted: false },
+])(
+  "prompts the session once with the whole transcript and agent notes ($conversation.kind, posted=$posted)",
+  async ({ conversation, posted }) => {
+    const epoch = 1_700_000_000_000;
+    const t = setup({
+      ...(posted
+        ? {}
+        : {
+            postFile: async () => {
+              throw new Error("offline");
+            },
+          }),
+      startVoice: ({ notes }) => {
+        notes.human(epoch, epoch + 400, PEER, "please send the invoice, then book a room");
+        notes.request(1, epoch);
+        notes.tool(1, "a", "message", true);
+        notes.tool(1, "b", "calendar", false);
+        notes.outcome(1, "played");
+        notes.played(epoch + 500, Buffer.alloc(2), "The invoice is sent.", async () => "");
+        notes.human(epoch + 600, epoch + 1000, PEER, "and tell Bob");
+        return () => {};
+      },
+    });
+    const sink = t.core.attach(fakeSource(conversation.kind).source);
+    sink(offered("42", conversation));
+    sink({ type: "connected", callId: "42" });
+    await t.core.idle();
+    sink({ type: "ended", callId: "42" });
+    sink({ type: "ended", callId: "42" });
+    await t.core.idle();
+    expect(t.turns).toHaveLength(1);
+    const prompt = t.turnTexts()[0];
+    expect(prompt).toMatch(
+      /please send the invoice, then book a room\n.*Agent: The invoice is sent\.\n.*and tell Bob\n/u,
+    );
+    expect(prompt).toContain("Done: [0:00] message completed; [0:00] answered aloud");
+    expect(prompt).toContain("Unfinished: [0:00] calendar failed");
+    expect(prompt).toContain("act on their requests");
+    if (posted) {
+      expect(prompt.endsWith(t.files[0].body)).toBe(true);
+    }
+  },
+);
+
+it.each([true, false])(
+  "a group prompt runs as the least trusted member who may have spoken (unknown speaker=%s)",
+  async (unknown) => {
+    const epoch = 1_700_000_000_000;
+    const trust: Record<string, number> = { [ALICE]: 4, [BOB]: 3, [PEER]: 2 };
+    const t = setup({
+      checkConversation: async (c) => {
+        const level = trust[(c.kind === "group" && c.startedBy?.id) || ALICE];
+        return level ? { allowed: true, trust: level } : { allowed: false, reason: "trust" };
+      },
+      startVoice: ({ notes }) => {
+        notes.human(epoch, epoch + 1000, unknown ? "" : BOB, "please book a room");
+        return () => {};
+      },
+    });
+    const sink = t.core.attach(fakeSource("group").source);
+    sink(offered("g1", group()));
+    sink({ type: "connected", callId: "g1" });
+    sink({
+      type: "participants",
+      callId: "g1",
+      list: [ALICE, BOB, PEER, STRANGER].map((id) => ({ id })),
+    });
+    for (const id of [ALICE, BOB]) {
+      sink({ type: "speaking", callId: "g1", participantId: id, speaking: true });
+    }
+    await t.core.idle();
+    sink({ type: "ended", callId: "g1" });
+    await t.core.idle();
+    expect(t.turns).toHaveLength(1);
+    expect(t.turns[0].to).toMatchObject({ startedBy: { id: unknown ? PEER : BOB } });
+    expect(t.turnTexts()[0].includes("Not permitted to ask")).toBe(unknown);
   },
 );

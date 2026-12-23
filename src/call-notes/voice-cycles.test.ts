@@ -1,7 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { it, expect, vi } from "vitest";
-import { agentNotes, callReview } from "./review.js";
-import { voiceNotes } from "./voice-notes.js";
 import {
   createVoiceSession,
   voiceBrief,
@@ -28,7 +26,6 @@ for (const kind of ["direct", "group"] as const) {
   it.each([true, false])(
     `${kind} reconciles three activations, end active=%s`,
     async (endActive) => {
-      const notes = voiceNotes(0, (id) => id);
       const log = vi.fn(),
         stop = vi.fn(),
         frame = vi.fn(),
@@ -73,10 +70,6 @@ for (const kind of ["direct", "group"] as const) {
           catchUp,
           played,
           human,
-          request: notes.request,
-          observeAnswer: notes.observeAnswer,
-          emittedClause: notes.emittedClause,
-          outcome: notes.outcome,
         },
       );
       const say = async (text: string) => {
@@ -131,97 +124,6 @@ for (const kind of ["direct", "group"] as const) {
       await session.drain();
       expect(human.mock.calls.at(-1)?.[3]).toBe("after green");
       expect(played.mock.calls.map((c) => c[2])).not.toContain("Stale.");
-      const ledger = notes.takeRequests();
-      expect(ledger.filter((r) => r.action === "send-confirmed")).toHaveLength(1);
-      expect(agentNotes(ledger)).toMatch(/\[\d+:\d{2}\] message delivered/u);
-      expect(agentNotes(ledger)).not.toContain("fixture");
-      const review = await callReview(
-        kind === "direct"
-          ? { kind, peer: { id: "alice" } }
-          : { kind, groupId: "fixture", startedBy: { id: "alice" } },
-        ledger,
-        "document",
-        async () => undefined,
-      );
-      expect(review.readOnly).toBe(true);
-      expect(review.text.match(/River send fixture/gu)).toHaveLength(1);
-      expect(review.text).toContain("River pending draft");
-      expect(notes.takeRequests()).toEqual([]);
     },
   );
 }
-
-it("links work and outstanding requests to public speech without copying private data", () => {
-  const notes = voiceNotes(1000, () => "fixture");
-  notes.request(1, "private", "secret", 66000);
-  notes.outcome(1, "played");
-  notes.outcome(1, "tool-uncertain");
-  notes.request(2, "private", "secret", 72000);
-  notes.outcome(2, "interrupted");
-  notes.request(3, "private", "secret", 75000);
-  notes.outcome(3, "send-refused");
-  notes.outcome(3, "played");
-  const footer = agentNotes(notes.takeRequests());
-  expect(footer).toContain("[1:05] reply spoken");
-  expect(footer).toContain("[1:05] action unverified; confirm externally, do not retry");
-  expect(footer).toContain("[1:11] review request (interrupted)");
-  expect(footer).toContain("[1:14] send refused; not delivered, do not retry");
-  expect(footer).not.toMatch(/private|secret/u);
-});
-
-it("reports unnamed group playback without authorizing a follow-up", async () => {
-  const notes = voiceNotes(1000, () => "fixture");
-  notes.observeAnswer(2, 7000);
-  notes.outcome(2, "played");
-  const ledger = notes.takeRequests();
-  expect(agentNotes(ledger)).toContain("[0:06] reply spoken");
-  const allowed = vi.fn();
-  const review = await callReview({ kind: "group", groupId: "fixture" }, ledger, "", allowed);
-  expect(allowed).not.toHaveBeenCalled();
-  expect(review.readOnly).toBe(true);
-});
-
-it("grounds review in completed playback, not inferred answers", async () => {
-  const notes = voiceNotes(0, () => "Caller");
-  notes.request(1, "alice", "What day?", 1000);
-  notes.emittedClause(1, "I do not know.");
-  notes.outcome(1, "played");
-  const review = await callReview(
-    { kind: "direct", peer: { id: "alice" } },
-    notes.takeRequests(),
-    "Tuesday",
-    async () => undefined,
-  );
-  expect(review.readOnly).toBe(true);
-  expect(review.text).toContain('"emitted":["I do not know."]');
-  expect(review.text).not.toContain("Tuesday");
-});
-
-it("keeps passive facts out of unfinished work without dropping outstanding requests", () => {
-  const notes = voiceNotes(1000, () => "fixture");
-  notes.request(1, "alice", "The locker color is purple.", 2000);
-  notes.request(2, "alice", "The locker number is 7.", 3000);
-  notes.request(3, "alice", "Please check the schedule.", 4000);
-  const footer = agentNotes(notes.takeRequests());
-  expect(footer).toContain("[0:03] review request (pending)");
-  expect(footer).not.toMatch(/0:0[12]/u);
-});
-
-it("does not treat omitted group remarks as missing confirmation or follow-up authority", async () => {
-  const notes = voiceNotes(0, () => "Caller");
-  notes.human(1000, 2000, "alice", "The locker is purple.");
-  notes.request(2, "alice", "Sam, what color is the locker?", 3000);
-  notes.emittedClause(2, "Purple.");
-  notes.outcome(2, "played");
-  const review = await callReview(
-    { kind: "group", groupId: "fixture" },
-    notes.takeRequests(),
-    "The locker is purple.",
-    async () => undefined,
-  );
-  expect(review.readOnly).toBe(true);
-  expect(review.text).toContain("Absence from the ledger is not evidence of absence from the call");
-  expect(review.text).toContain("Do not fact-check or reopen played answers");
-  expect(review.text).not.toContain("The locker is purple.");
-  expect(review.text).toContain('"emitted":["Purple."]');
-});

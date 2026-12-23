@@ -168,9 +168,7 @@ describe("runPreparedReply: a turn that queues behind the running turn (§6.12)"
   for (const mode of ["interrupt", "steer", "steer-backlog", "collect", "followup"] as const) {
     it(`queue mode ${mode}: no abort, no lane clear, no steer; followup, never dropped`, async () => {
       vi.mocked(resolveQueueSettings).mockReturnValue({ mode });
-      await runPreparedReply(
-        baseParams({ opts: { queueBehindRunningTurn: true, disableTools: true } }),
-      );
+      await runPreparedReply(baseParams({ opts: { queueBehindRunningTurn: true } }));
       expect(vi.mocked(abortEmbeddedPiRun)).not.toHaveBeenCalled();
       expect(vi.mocked(clearCommandLane)).not.toHaveBeenCalled();
       const call = vi.mocked(runReplyAgent).mock.calls[0]?.[0];
@@ -178,7 +176,6 @@ describe("runPreparedReply: a turn that queues behind the running turn (§6.12)"
       expect(call?.shouldSteer).toBe(false);
       expect(call?.shouldFollowup).toBe(true);
       expect(call?.followupRun.neverDrop).toBe(true);
-      expect(call?.followupRun.run.disableTools).toBe(true);
     });
   }
 

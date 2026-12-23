@@ -37,64 +37,27 @@ export function voiceNotes(
 ) {
   const covered: { start: number; end: number }[] = [];
   const turns: CallTranscriptTurn[] = [];
-  // Only live attributed speech enters the ledger. Playback and tool receipts
-  // are independent: hearing “done” never proves that an action happened.
-  const requests = new Map<
+  // What the agent did with each turn it was given, for the notes under the transcript.
+  const agent = new Map<
     number,
     {
-      speaker: string;
-      text: string;
-      emitted?: string[];
-      observationOnly?: boolean;
-      startMs?: number;
+      startMs: number;
       reply: VoiceOutcome | "pending";
-      action?: "tool-uncertain" | "send-confirmed" | "send-refused";
+      tools: Map<string, { name: string; ok?: boolean }>;
     }
   >();
-  function request(seq: number, speaker: string, text: string, from?: number) {
-    if (!requests.has(seq)) {
-      requests.set(seq, {
-        speaker,
-        text,
-        reply: "pending",
-        startMs: from === undefined ? undefined : at(from),
-      });
-    }
-  }
-  // Playback is public evidence, not permission to promote a quote or an
-  // unnamed group turn to a follow-up request.
-  function observeAnswer(seq: number, from: number) {
-    if (!requests.has(seq)) {
-      requests.set(seq, {
-        speaker: "",
-        text: "",
-        observationOnly: true,
-        reply: "started",
-        startMs: at(from),
-      });
-    }
-  }
-  function emittedClause(seq: number, text: string) {
-    const item = requests.get(seq);
-    if (item) {
-      (item.emitted ??= []).push(text);
-    }
+  function request(seq: number, from: number) {
+    agent.set(seq, { startMs: at(from), reply: "pending", tools: new Map() });
   }
   function outcome(seq: number, result: VoiceOutcome) {
-    const item = requests.get(seq);
-    if (!item) {
-      return;
-    }
-    if (result === "send-refused" || result === "tool-uncertain" || result === "send-confirmed") {
-      item.action = result;
-    } else {
-      item.reply = result;
+    const turn = agent.get(seq);
+    if (turn) {
+      turn.reply = result;
     }
   }
-  function takeRequests() {
-    const pending = [...requests.values()];
-    requests.clear();
-    return pending;
+  /** A tool the agent ran for a turn; `ok` stays undefined until its result is known. */
+  function tool(seq: number, id: string, name: string, ok?: boolean) {
+    agent.get(seq)?.tools.set(id, { name, ok });
   }
   let partial = false;
   const at = (time: number) => Math.max(0, Math.round(time - epoch));
@@ -280,10 +243,9 @@ export function voiceNotes(
   }
   return {
     request,
-    emittedClause,
-    observeAnswer,
     outcome,
-    takeRequests,
+    tool,
+    agentTurns: () => [...agent.values()],
     human,
     played,
     finish,

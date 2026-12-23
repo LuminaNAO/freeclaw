@@ -3,11 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-  createCallOutput,
-  type ReplyMediaScope,
-  ReplyAttachmentRejected,
-} from "../media/reply-attachment.js";
+import { type ReplyMediaScope, ReplyAttachmentRejected } from "../media/reply-attachment.js";
 import { deliverReplies } from "./monitor.js";
 import { sendMessageSignal } from "./send.js";
 const rpc = vi.hoisted(() => vi.fn());
@@ -154,37 +150,5 @@ it("allows only verified flat image outputs for the owner, never arbitrary state
     );
   } finally {
     await fs.rm(state, { recursive: true, force: true });
-  }
-});
-
-it("isolates two simultaneous calls even within the same session", async () => {
-  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-  scope.ownerDirect = false;
-  scope.sessionKey = "agent:main:signal:group:example";
-  const [a, b] = await Promise.all([
-    createCallOutput(scope.sessionKey),
-    createCallOutput(scope.sessionKey),
-  ]);
-  try {
-    const first = path.join(a.dir, "notes.txt");
-    const second = path.join(b.dir, "notes.txt");
-    await Promise.all([fs.writeFile(first, "first only"), fs.writeFile(second, "second only")]);
-    for (const [callOutput, own, other, body] of [
-      [a, first, second, "first only"],
-      [b, second, first, "second only"],
-    ] as const) {
-      scope.callOutput = callOutput;
-      rpc.mockClear();
-      await deliver([other]);
-      await deliver([own]);
-      expect(rpc).toHaveBeenCalledTimes(2);
-      expect(rpc.mock.calls[0][1].attachments).toBeUndefined();
-      expect(rpc.mock.calls[0][1].message).toBe("caption");
-      expect(await fs.readFile(rpc.mock.calls[1][1].attachments[0], "utf8")).toBe(body);
-    }
-    scope.sessionKey = "agent:main:signal:group:different";
-    await expect(deliver([second], "")).rejects.toBeInstanceOf(ReplyAttachmentRejected);
-  } finally {
-    await Promise.all([a, b].map(({ dir }) => fs.rm(dir, { recursive: true, force: true })));
   }
 });

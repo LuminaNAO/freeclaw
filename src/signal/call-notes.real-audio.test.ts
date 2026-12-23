@@ -197,7 +197,7 @@ describe.skipIf(Boolean(skipReason))("signal call notes real audio", () => {
     for (const word of KEY_WORDS) {
       expect(heard).toContain(word);
     }
-    expect(turns[0]).toMatch(/^\[Signal call review:/);
+    expect(turns[0]).toMatch(/^\[Signal voice call ended\./);
     // Deleted after a successful transcript.
     expect(fs.existsSync(recordedPath)).toBe(false);
   }, 240_000);

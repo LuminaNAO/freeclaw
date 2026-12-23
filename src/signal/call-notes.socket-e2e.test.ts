@@ -8,55 +8,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // that plays a call event sequence and records every RPC it receives. The recorder is a fake
 // command with parec's argv; the transcriber is a fake CLI audio model. No account, no network.
 
-// Substitute only the audio boundary and model responses. The live turn state
-// machine, ledger, hangup, monitor dispatch and socket delivery are real.
-vi.mock("../call-notes/voice-worker.js", async () => {
-  const { createVoiceSession } = await import("../call-notes/voice.js");
-  return {
-    recoveryDetector: () => ({ detect: async () => false, close: () => {} }),
-    startVoiceWorker: ({ ops }: { ops: import("../call-notes/voice.js").VoiceOps }) => {
-      const session = createVoiceSession(
-        { speaker: () => PEER, frame: () => {}, stop: () => {}, settleMs: 0 },
-        {
-          ...ops,
-          prepare: async () => true,
-          catchUp: async () => {},
-          transcribe: async (pcm) => pcm.toString(),
-          synthesize: async () => Buffer.alloc(1920),
-          answer: async ({ text, action }, say) => {
-            if (text.includes("invoice")) {
-              action?.("tool-uncertain");
-              await new Promise((resolve) => setTimeout(resolve, 150));
-              return;
-            }
-            if (text.includes("minutes")) {
-              throw new Error("fixture failure");
-            }
-            say("NO_REPLY");
-          },
-        },
-      );
-      const turns = (async () => {
-        for (const text of [
-          "interactive mode on",
-          "send invoice",
-          "stop speaking",
-          "cancel that",
-          "write minutes",
-          "which color was chosen?",
-        ]) {
-          session.turn(Buffer.from(text), Date.now(), Date.now() + 5);
-          await new Promise((resolve) => setTimeout(resolve, 95));
-        }
-      })();
-      return async () => {
-        await turns;
-        session.close();
-        await session.drain();
-      };
-    },
-  };
-});
 const replyMock = vi.hoisted(() => vi.fn());
 const writeConfigFileMock = vi.hoisted(() => vi.fn());
 let config: Record<string, unknown> = {};
@@ -359,37 +310,6 @@ async function startHarness(params: {
 const callWav = (h: Harness) => path.join(h.audioRoot, CALL_ID, "call.wav");
 
 describe("signal call notes over a fake signal-cli socket daemon", () => {
-  it("actually dispatches the interrupted, failed and silent turns once and delivers the outstanding answer", async () => {
-    const h = await startHarness({
-      scenario: "allowed",
-      signal: { accountUuid: STRANGER },
-    });
-    try {
-      replyMock.mockImplementationOnce(async ({ BodyForAgent: body }: { BodyForAgent: string }) => {
-        if (
-          body.includes('"reply":"interrupted","action":"tool-uncertain"') &&
-          body.includes('"text":"cancel that"') &&
-          body.includes('"text":"write minutes","reply":"failed"') &&
-          body.includes('"text":"which color was chosen?","reply":"silent"')
-        ) {
-          return { text: "Violet. Invoice status unknown; no retry." };
-        }
-        return { text: "unexpected review" };
-      });
-      await waitFor(() => h.sends().length >= 2);
-      expect(replyMock).toHaveBeenCalledTimes(1);
-      expect(replyMock.mock.calls[0][1]).toMatchObject({
-        queueBehindRunningTurn: true,
-        disableTools: true,
-      });
-      expect(h.sends()[1]).toMatchObject({
-        recipient: [PEER],
-        message: "Violet. Invoice status unknown; no retry.",
-      });
-    } finally {
-      await h.stop();
-    }
-  }, 30000);
   it("a caller the dmPolicy allows: subscribe, accept, record, transcribe, post, session turn, WAV deleted", async () => {
     const h = await startHarness({ scenario: "allowed" });
     try {
@@ -430,7 +350,7 @@ describe("signal call notes over a fake signal-cli socket daemon", () => {
       // The session turn: same inbound path, the transcript as the body.
       const ctx = replyMock.mock.calls[0]?.[0] as Record<string, unknown>;
       expect(ctx.BodyForAgent).toMatch(
-        /^\[Signal call review:[\s\S]*please move the budget meeting to thursday/,
+        /^\[Signal voice call ended\.[\s\S]*please move the budget meeting to thursday/,
       );
       expect(ctx.ChatType).toBe("direct");
       expect(ctx.From).toBe(`signal:${PEER}`);
@@ -570,8 +490,8 @@ describe("signal call notes over a fake signal-cli socket daemon", () => {
       await waitFor(() => replyMock.mock.calls.length > 0);
       await waitFor(() => h.sends().length >= 1);
       expect(h.sends()[0]?.message).toMatch(/^Call notes \(0:0\d\): transcript attached\.$/);
-      // WAV cleanup does not join the asynchronous session review. Wait for
-      // this call's review before resetting the shared mock for the failure case.
+      // WAV cleanup does not join the asynchronous session prompt. Wait for
+      // this call's prompt before resetting the shared mock for the failure case.
       await waitFor(() => replyMock.mock.calls.length > 0);
       expect(replyMock).toHaveBeenCalledTimes(1);
       expect(replyMock.mock.calls[0][0].BodyForAgent).toContain("no speech detected");

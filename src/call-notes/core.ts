@@ -5,10 +5,12 @@ import {
   formatCallTranscriptDocument,
   formatSpeakerAttributionWarning,
   memberLabel,
+  UNKNOWN_SPEAKER,
+  type CallTranscriptTurn,
   type SpeakingMark,
 } from "./format.js";
 import { ensurePrivateDir, type CallRecorder, type StartCallRecorder } from "./recorder.js";
-import { agentNotes, callReview } from "./review.js";
+import { agentNotes, callPrompt } from "./review.js";
 import { transcribeCallTurns } from "./turns.js";
 import type {
   CallConversation,
@@ -43,7 +45,9 @@ export const CALL_NOTES_STUCK_CHECK_MS = 5_000;
 const CALL_ID_RE = /^-?[A-Za-z0-9_]{1,64}$/;
 
 /** The channel's answer to "may the other side of this call message the agent?". */
-export type CallConversationAccess = { allowed: true } | { allowed: false; reason: string };
+export type CallConversationAccess =
+  | { allowed: true; trust?: number }
+  | { allowed: false; reason: string };
 
 export type CallNotesCoreDeps = {
   /**
@@ -89,11 +93,7 @@ export type CallNotesCoreDeps = {
   /** Directory the transcript files are written to (private, under the agent state dir). */
   transcriptRoot?: string;
   /** Hand text to the conversation's session as an inbound turn. */
-  handToSession: (
-    conversation: CallConversation,
-    text: string,
-    readOnly?: boolean,
-  ) => Promise<void>;
+  handToSession: (conversation: CallConversation, text: string) => Promise<void>;
   log: (message: string) => void;
   error: (message: string) => void;
   now?: () => number;
@@ -291,7 +291,12 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
         try {
           call.notes = voiceNotes(
             call.connectedAt,
-            (id) => (call.conversation.kind === "direct" ? "Caller" : participantName(call, id)),
+            (id) =>
+              call.conversation.kind === "direct"
+                ? "Caller"
+                : id
+                  ? participantName(call, id)
+                  : UNKNOWN_SPEAKER,
             deps.recoveryDetector,
           );
           call.stopVoice = deps.startVoice({
@@ -431,8 +436,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
           if (await isConversationAllowed(call.conversation)) {
             return;
           }
-          const requests = call.notes?.takeRequests() ?? [];
-          const document = `${formatCallTranscriptDocument(transcript).trimEnd()}\n\n${agentNotes(requests)}\n`;
+          const document = `${formatCallTranscriptDocument(transcript).trimEnd()}\n\n${agentNotes(call.notes?.agentTurns() ?? [])}\n`;
           let published = false;
           try {
             if (!(await postTranscriptFile(call, { document, names, durationMs }))) {
@@ -440,7 +444,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
             }
             published = true;
           } catch {
-            // Do not resend on an uncertain delivery or leak unpublished audio into chat history.
+            // Do not resend on an uncertain delivery.
             deps.error(`${tag(call.source)}: transcript delivery unconfirmed; retaining audio`);
           }
           if (published && !deps.keepAudio && !recovered?.partial) {
@@ -449,20 +453,11 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
           if (active === call) {
             active = undefined;
           }
-          const review = published
-            ? await callReview(call.conversation, requests, document, isConversationAllowed)
-            : {
-                conversation: call.conversation,
-                readOnly: true,
-                text: "[Signal call review: transcript delivery unconfirmed. Report unresolved follow-up without disclosing speech or taking action. Do not retry.]",
-              };
-          if (await isConversationAllowed(review.conversation)) {
-            return;
-          }
           try {
-            await deps.handToSession(review.conversation, review.text, review.readOnly);
+            const { sender, denied } = await promptSender(call, result.turns);
+            await deps.handToSession(sender, callPrompt(document, published, denied));
           } catch {
-            deps.error(`${tag(call.source)}: review hand-off uncertain; not retrying`);
+            deps.error(`${tag(call.source)}: session hand-off uncertain; not retrying`);
           }
         } finally {
           if (active === call) {
@@ -472,6 +467,38 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
       })(),
     );
     return call.finishing;
+  };
+
+  /**
+   * One prompt has one sender. A group transcript runs with the permissions of the least trusted
+   * member who spoke, or of everyone in the call when a speaker is unknown. Members who may not
+   * message the agent never lend or borrow permissions: they are named in the prompt instead.
+   */
+  const promptSender = async (
+    call: ActiveCall,
+    turns: readonly CallTranscriptTurn[] | undefined,
+  ): Promise<{ sender: CallConversation; denied: string[] }> => {
+    const { conversation } = call;
+    const denied: string[] = [];
+    if (conversation.kind === "direct") {
+      return { sender: conversation, denied };
+    }
+    const heard = new Set(call.speaking.map((mark) => mark.id));
+    const unknown = !turns?.length || turns.some((turn) => turn.speaker === UNKNOWN_SPEAKER);
+    let least: { sender: CallConversation; trust: number } | undefined;
+    for (const id of unknown || !heard.size ? call.participants.keys() : heard) {
+      const sender = { ...conversation, startedBy: { id } };
+      const access = await deps.checkConversation(sender);
+      if (!access.allowed) {
+        denied.push(participantName(call, id));
+      } else if (!least || (access.trust ?? 0) < least.trust) {
+        least = { sender, trust: access.trust ?? 0 };
+      }
+    }
+    if (unknown && denied.length) {
+      denied.push(UNKNOWN_SPEAKER);
+    }
+    return { sender: least?.sender ?? conversation, denied };
   };
 
   /** Undefined when the channel's policy allows the conversation, else the reason to decline. */

@@ -77,8 +77,6 @@ export type GetReplyOptions = {
    * cap or drop policy.
    */
   queueBehindRunningTurn?: boolean;
-  /** Restrict a review with existing action attempts to a written response. */
-  disableTools?: boolean;
   /** Keep a queued media reply on the originating turn's scoped transport. */
   deliverQueuedMedia?: (payload: ReplyPayload, runId?: string) => Promise<void>;
   /** Called once when this turn was queued behind a running turn of its session. */

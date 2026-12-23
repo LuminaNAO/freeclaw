@@ -259,7 +259,6 @@ export async function runAgentTurnWithFallback(params: {
               ...senderContext,
               ...runBaseParams,
               ...runDeadlineParams(runDeadline),
-              ...(params.followupRun.run.disableTools ? { disableTools: true } : {}),
               prompt: params.commandBody,
               extraSystemPrompt: params.followupRun.run.extraSystemPrompt,
               toolResultFormat: (() => {
