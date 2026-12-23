@@ -3,9 +3,7 @@ import {
   buildSpeakerSpans,
   formatCallDuration,
   formatCallNotesNotice,
-  formatCallSessionTurn,
   formatCallTranscriptDocument,
-  formatCallTranscriptPost,
   formatSpeakerAttributionWarning,
   memberLabel,
   snapSpansToPauses,
@@ -18,16 +16,7 @@ describe("call notes formatting", () => {
     expect(formatCallDuration(61 * 60_000)).toBe("61:00");
   });
 
-  it("formats the 1:1 post and session turn exactly as milestone 1", () => {
-    // Operator 12 Dec 2026: the chat gets a header line only; the transcript itself is a file.
-    expect(
-      formatCallTranscriptPost({
-        text: " hello there ",
-        startedAt: new Date("2026-12-01T03:04:00Z"),
-        durationMs: 75_000,
-        timeZone: "UTC",
-      }),
-    ).toBe("Call transcript (2026-12-01 03:04 UTC, 1:15)");
+  it("formats the 1:1 document and caption", () => {
     expect(
       formatCallTranscriptDocument({
         text: " hello there ",
@@ -39,28 +28,9 @@ describe("call notes formatting", () => {
     expect(formatCallNotesNotice({ durationMs: 75_000 })).toBe(
       "Call notes (1:15): transcript attached.",
     );
-    expect(
-      formatCallTranscriptPost({ text: "  ", startedAt: new Date(0), durationMs: 9_000 }),
-    ).toBe("Call transcript: no speech detected (0:09)");
-    expect(formatCallSessionTurn("hi", 5_000)).toBe("[Signal voice call, 0:05] hi");
-    expect(formatCallSessionTurn(" ", 5_000)).toBe("[Signal voice call, 0:05] no speech detected");
   });
 
-  it("formats the group post with names and speaker turns", () => {
-    expect(
-      formatCallTranscriptPost({
-        text: "ignored",
-        turns: [
-          { speaker: "Alice", text: " one " },
-          { speaker: "Bob", text: "" },
-          { speaker: "Bob", text: "two" },
-        ],
-        names: ["Alice", "Bob"],
-        startedAt: new Date("2026-12-01T03:04:00Z"),
-        durationMs: 75_000,
-        timeZone: "UTC",
-      }),
-    ).toBe("Call transcript (2026-12-01 03:04 UTC, 1:15, Alice, Bob)");
+  it("formats the group document with names and speaker turns", () => {
     expect(
       formatCallTranscriptDocument({
         text: "ignored",
@@ -91,16 +61,6 @@ describe("call notes formatting", () => {
     ).toBe(
       "Call transcript (2026-12-01 03:04 UTC, 1:15, Alice)\n\n[0:00] Alice: one\n[1:05] Unknown: two\n",
     );
-    // The session turn keeps `Name: text` (no times) and carries the warning when given.
-    expect(
-      formatCallSessionTurn("all of it", 9_000, {
-        label: "Signal group call",
-        names: ["Alice", "Bob"],
-        speakerWarning: formatSpeakerAttributionWarning("no speaking events"),
-      }),
-    ).toBe(
-      "[Signal group call, 0:09, Alice, Bob] Warning: speaker attribution unavailable (no speaking events); the transcript is one block.\nall of it",
-    );
     expect(
       formatCallTranscriptDocument({
         text: "all of it",
@@ -114,9 +74,6 @@ describe("call notes formatting", () => {
       "Call transcript (2026-12-01 03:04 UTC, 0:09, Alice, Bob)\n\n" +
         "Warning: speaker attribution unavailable (no speaking events); the transcript is one block.\n\nall of it\n",
     );
-    expect(
-      formatCallSessionTurn("x", 1_000, { label: "Signal group call", names: ["Alice"] }),
-    ).toBe("[Signal group call, 0:01, Alice] x");
   });
 });
 

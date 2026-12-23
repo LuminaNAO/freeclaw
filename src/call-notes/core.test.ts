@@ -80,7 +80,6 @@ function fakeSource(id: string, opts: { live?: () => boolean; acceptFails?: bool
   const actions: Action[] = [];
   const source: CallSource = {
     id,
-    turnLabel: id === "group" ? "Signal group call" : "Signal voice call",
     capabilities: { receive: true, send: false },
     accept: async (callId) => {
       actions.push({ action: "accept", callId });

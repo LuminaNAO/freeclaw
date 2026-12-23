@@ -6,8 +6,6 @@ import type { CallRecorder, StartCallRecorder } from "../call-notes/recorder.js"
 import {
   createSignalCallNotes,
   formatCallDuration,
-  formatCallSessionTurn,
-  formatCallTranscriptPost,
   type CallNotesTranscription,
   type SignalCallNotesDeps,
 } from "./call-notes.js";
@@ -137,21 +135,6 @@ describe("call notes formatting", () => {
     expect(formatCallDuration(0)).toBe("0:00");
     expect(formatCallDuration(65_400)).toBe("1:05");
     expect(formatCallDuration(61 * 60_000)).toBe("61:00");
-  });
-
-  it("formats the chat post and the session turn", () => {
-    expect(
-      formatCallTranscriptPost({
-        text: " hello there ",
-        startedAt: new Date("2026-12-01T03:04:00Z"),
-        durationMs: 75_000,
-        timeZone: "UTC",
-      }),
-    ).toBe("Call transcript (2026-12-01 03:04 UTC, 1:15)");
-    expect(
-      formatCallTranscriptPost({ text: "  ", startedAt: new Date(0), durationMs: 9_000 }),
-    ).toBe("Call transcript: no speech detected (0:09)");
-    expect(formatCallSessionTurn("hi", 5_000)).toBe("[Signal voice call, 0:05] hi");
   });
 });
 

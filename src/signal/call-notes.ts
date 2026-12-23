@@ -19,11 +19,7 @@ import type { SignalCallEventPayload } from "./socket-client.js";
  * posted to the same 1:1 chat and handed to its session as an inbound turn.
  */
 
-export {
-  formatCallDuration,
-  formatCallSessionTurn,
-  formatCallTranscriptPost,
-} from "../call-notes/format.js";
+export { formatCallDuration } from "../call-notes/format.js";
 export { CALL_NOTES_DIRNAME, CALL_NOTES_STUCK_CHECK_MS } from "../call-notes/core.js";
 export type { CallNotesTranscription } from "../call-notes/types.js";
 

@@ -146,8 +146,8 @@ hkdfExtraInfo, membershipProof, members}`. It joins receive-only (outgoing audio
    on `leave` from stdin, or on stdin close. RingRTC stays at v2.76.0 (>= 2.72.0 required).
 3. **freeclaw** (this branch): the core split (6.1); the `signal-group` source: on `groupCallUpdate` in any group the
    agent is in whose starter the group policy allows (§6.9), call `getGroupCallAuth`, spawn the group-call tunnel
-   (`callNotes.groupTunnelBin`, absolute path), feed events to the core. On end, the core hands the raw transcript
-   to the group session as one internal turn (§6.11). Only the agent posts the cleaned transcript.
+   (`callNotes.groupTunnelBin`, absolute path), feed events to the core. On end, the core posts the transcript
+   to the group and hands it to the group session once (§6.7).
    Speaker labels: if `speaking` events exist, the transcript is split into turns by the speaking timeline and each
    turn starts with the member's profile name; otherwise one block plus the list of who was in the call.
    One call at a time across both sources; `maxMinutes` applies to group calls too.
@@ -211,21 +211,8 @@ in the group.
 
 ### 6.7 Interactive Signal calls and continuous notes
 
-One core serves direct and group calls. The opt-in listener starts silent. Keep the private recorder alive from connection until hangup, independently of model, speech worker, interruptions or mode. Tee the live timestamped transcript to the notes timeline and the conversational path. Keep the full recording as the reconciliation source under existing retention policy; fill missing spans, including the final utterance, without duplicates. Preserve notes-only calls and long direct pause-aligned transcription. If a span cannot be recovered, label the gap rather than silently reporting completeness.
-
-Use one policy and voice operations core for thin direct and group adapters. Resolve the authenticated sender against the current trust graph before Signal dispatch, including commands, pairing and calls. Absent equals zero: ignore silently before any request processing and notify only the configured primary operator privately of the contact attempt, without message content. Never pick up calls initiated by levels zero or one. Keep existing higher requirements, including pairing level three; use the same authoritative identity and refresh on change. Do not grant trust automatically.
-
-“Interactive mode on” starts one disposable session. Acknowledge preparation immediately. During preparation only, seed that session once with two concise summaries in order: the originating session’s visible context, then the conversation from call start through catch-up. Summarize as data without tools or actions. Preserve exact account, peer or case-sensitive group and session reset isolation. Do not read private logs, hidden prompts, unsent replies or tool traces. Handle missing context honestly. Use a sequence boundary so new speech during loading is neither lost nor duplicated. Say “I’m listening” once after preparation. From then on the only new conversational input is the current speaker’s new speech. No appended history, summaries, empty history fields or repeated context retrieval. Reuse normal session state; model transport context is distinct from new turn input. Never repeat startup on an answer.
-
-Wait for completed thoughts; fragments and brief pauses are not invitations to interrupt. Respect requests for quiet. Speak concise natural language, not formatting, arrows or written reports. Recognize “interactive mode on” and “interactive mode off” as whole words anywhere in authorized live speech before model dispatch, excluding quotations, help and historical discussion. Stop intake on off or hangup and allow only a bounded current step to settle. Off keeps notes running; reactivation starts fresh. Use ordinary authenticated speaker and chat tool permissions for explicitly requested sends to the originating chat only (a DM on a direct call, the exact group on a group call), without automatic chat echoes. Confirm only verified sends. On hangup deliver the transcript and process outstanding attributable authorised requests once in the originating chat. Reconcile completed, failed and uncertain actions without replay, and never treat invented or uncertain speech as authority.
-
-Use the routed agent default or explicit interactive model for both summaries and disposable conversations. Leave ordinary chat, routing and swarm roles unchanged. Reuse its conversation across turns, not a new session per utterance. No address classifier for either call type. Active authorised speech goes directly to the agent. Keep existing identity, echo, overlap and mixed-track safeguards. In a stable single-remote group require matching decrypted audio, a matching speaking span and unchanged device membership through settlement for onset tolerance. Never guess unknown speakers. Recompute ordinary Signal tool permissions for the actual speaker and originating chat on every turn; no inherited owner authority, broader group exposure, bypass of approval, duplicate chat response or automatic tool retry. A failed turn does not shut down the listener.
-
-Combine streamed text into natural sentences or complete clauses, not arbitrary token fragments. Prepare the next clause while the current one plays and preserve order. Bound lookahead, stop on interruption or permission loss, and discard unplayed output. Record the timing of any playback gaps without logging text.
-
-Keep local Pipecat/Silero and warm call-local offline Kokoro, private stdio, bounded queues, private direct input and interactive group kit §3.4 only. No physical microphone. Only a verified live “stop speaking” cuts ordinary playback without cancelling work. “Just listen” silences replies until “stop listening”. Tee outbound playback to the timeline with agent label and timestamps, including both announcements. Count played audio only, not queued text; mark interruptions and transcribe the emitted prefix when cut short. Do not feed playback back as human input. On hangup drain pending notes and send one chronological transcript to the original chat whether activated or not. Keep timestamped diagnostics separate from content.
-
-Verify direct and group scope isolation, context order, tool access and denial, interruption, late results, off/reactivation, notes-only and full transcript including agent speech. Exercise real local audio and operator Signal loop before release.
+See `ARCH.md`, "Interactive voice: consolidation (23 Dec 2026)": it is the whole design for interactive voice and for
+what happens to the transcript after a call.
 
 ### 6.8 The Signal call kit: one private repo, one signed bundle, pinned by FreeClaw (operator, 17 Dec 2026)
 
@@ -288,17 +275,9 @@ them from source. This section turns them into one product that FreeClaw install
   for the canonical group `Leaving` packet to member recipients. It acknowledges with `leaveFlushed` after both
   settle. The fork with both RPCs is needed on the note-taker as well as the test accounts.
 - `callNotes.language` defaults to `en`. Keep stderr separate. Transcribe each speaker turn as-is, without
-  extra windows, silence gates or repeat filters. Preserve timestamps, labels, the full transcriber text and
-  any attribution warning in **one internal turn** to the group session. The starter's normal group access and
-  trust checks still apply. The gateway never publishes a raw group transcript, even if the hand-off fails.
-- The agent was a participant (operator, 14 Dec 2026 17:19): the turn asks it first to clean up the transcript
-  (fix misheard words and names, drop transcriber noise and hallucinated repeats, merge broken sentences, keep the
-  speaker labels and timestamps, never invent content) and post it as a text file with a one-line caption, and then
-  to treat what was said as if the speakers had typed it in the group: act on requests addressed to it, answer
-  questions and give its commentary and insights, under the same rules and permissions as typed messages.
-  Direct calls keep their existing gateway file delivery.
-- The loop scores only the agent's captioned text attachment received by another account in the test group,
-  not the raw internal turn or the caption. It requires a successful participant-account peek before and within five seconds of the note-taker's
+  extra windows, silence gates or repeat filters. Preserve timestamps, labels, the full
+  transcriber text and any attribution warning.
+- The loop scores only the captioned text attachment received by another account in the test group, not the caption. It requires a successful participant-account peek before and within five seconds of the note-taker's
   departure update, plus at least 80% final-sentence coverage and no transcriber noise. In empty mode the
   observer leaves media but keeps its peek client. Set `LOOP_MAX_MINUTES=1` with a one-minute call cap to
   require the observer still be joined during the verification peek.
@@ -332,7 +311,7 @@ decides whether the transcript is handed to the session, and by nothing else:
   numeric graph. `callNotes.groups` is gone.
 - **One place:** the core asks the channel through one function (`checkConversation`) for every offer; the Signal
   channel answers it with its existing access rules. A refusal is declined with the policy's reason in the log.
-- **Unchanged:** busy and stopping declines, one call at a time across sources, `maxMinutes`, never speaks.
+- **Unchanged:** busy and stopping declines, one call at a time across sources, `maxMinutes`.
 - **Old configs:** `callNotes.allowFrom` and `callNotes.groups` are still accepted (any value) and ignored, so an
   existing config keeps loading; the channel logs one deprecation line at start naming the keys it found.
 - **Tests:** a group listed nowhere whose starter is allowed is joined; a starter the group policy refuses is not; a
@@ -364,13 +343,5 @@ Back up TestClaw's config. Keep its existing socket account, account UUID, call 
    ```
 
 2. Set only `channels.signal.callNotes.speechPortal` to `"cloudburst-speech"` on a dedicated TestClaw instance (for a shared gateway, use `channels.signal.accounts.<accountId>.callNotes.speechPortal` in that account's existing complete call settings). Run `openclaw config validate` and check `openclaw doctor` before operator rollout. Both POSTs use `Authorization: Bearer <resolved apiKey>`; base URL may omit `/v1`. Expect HTTP 200, `application/json` with string `text` for ASR, `audio/wav` for TTS. Live requests time out after 30 s, final transcription after 120 s; responses capped at 1 MiB JSON or 60 s PCM plus 16 KiB WAV overhead. Existing `messages.tts.kokoro` voice/lang/speed (defaults `af_heart`, `a`, `1`) apply without local enablement or scripts. Local ASR, language overrides and local synthesis are bypassed for these calls only. No retry or local fallback: Cloudburst owns failover.
-3. After independent checks and approved rollout, make a consenting direct and group test call. Speak before activation (silent playback), say “Hey TestClaw interactive mode”, hear both announcements, ask a question, say “stop speaking” during playback, then say “Hey TestClaw stop interactive”. Speak again and hang up. Verify no stale output, one chronological transcript including pre/post speech and only played audio, correct chat and speakers, timing-only portal logs and unchanged ordinary voice messages. Confirm another call starts silent.
+3. After approved rollout, run the live check in `docs/channels/signal.md` ("Interactive call voice") in a direct and a group call.
 4. Roll back between calls by removing `speechPortal`, restoring previous local settings and removing only an unused dedicated provider. Validate and apply the saved configuration through the normal operator process; repeat the local call check. Remove the new key before reverting to an older strict schema.
-
-### Activation failure recovery (§6.7)
-
-Exercise the real embedded summary path before readiness, including empty context, no visible output and provider errors. Preserve valid context, distinguish missing input from failure, return an audible truthful outcome and allow immediate retry. Verify both call adapters and reject invented gap speech. Log only stages, timings and fault categories.
-
-### First activation and recall acceptance
-
-Use the common direct/group core. Summarization is a data operation, not a chat reply. Empty or suppressed model output must not lose valid context: preserve an extractive summary of the authorized input when needed, never reasoning or private logs. Missing DM data cannot invalidate the call summary. Verify recall through the actual first agent input and response, not a ready flag. Seed once, never replay historical actions. Test fresh activation and reactivation with and without visible chat.

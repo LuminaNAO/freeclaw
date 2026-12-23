@@ -277,7 +277,10 @@ Call transcript (2026-12-01 10:15 UTC, 3:42):
 <what was said>
 ```
 
-Each ended call with a transcript posts one document and queues one review in the originating session, even without activation or when that session is busy. Passive transcripts are untrusted evidence, never instructions. Only verified current requests can authorize follow-up. A call with no speech posts `Call transcript: no speech detected (<m:ss>)`. If answering,
+The transcript covers the whole call, the agent's own speech included, and ends with short agent notes: what was done
+and what is unfinished. The same transcript then prompts the chat's session once, after any running turn. The agent
+treats what was said as if the speakers had typed it in the chat: it acts on requests and answers questions under the
+speaker's ordinary permissions, and skips what the notes list as done. A call with no speech posts `Call transcript: no speech detected (<m:ss>)`. If answering,
 recording or transcribing fails, the chat gets one line, `Call notes failed: <reason>`, and the gateway logs it.
 
 - **Who:** a call is answered when the caller may message the agent: the channel's `dmPolicy`/`allowFrom` (pairing
@@ -329,7 +332,8 @@ call) the agent.
 With `callNotes.groupTunnelBin` set, group calls are on: the agent joins a Signal group call in any group it is a
 member of, initially silent, when the member who started the call may message the agent in that group
 (`groupPolicy`/`groupAllowFrom` and the numeric graph, the same check as for a group message). There is no list of
-groups. The gateway posts the chronological document directly. The review cannot borrow the starter’s authority for other speakers. The chat gets one line
+groups. When several members spoke, the prompt after the call runs with the permissions of the least trusted of them.
+The chat gets one line
 (`Call notes (12:04, Alice Archer, Bob B): transcript attached.`) and the transcript as a file:
 
 ```
@@ -347,15 +351,14 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
   reads `[m:ss] Name: text`, where `m:ss` is when the turn started in the call. Names come from the group's member
   list (profile name, then contact name). A speaker with no known name is `Unknown`. When the call reported no
   speaking at all, the file is one block, its header lists who was in the call, and a warning line says that
-  speaker attribution was unavailable and why. The agent's session turn carries the same warning.
+  speaker attribution was unavailable and why.
 - **By default:** `signal-group-call-tunnel` uses `--interactive` with automatic receive-only fallback if unavailable. The other members' media keys, which arrive as opaque call messages, are
   passed to it only from members of the group whose call is running.
 - **Ending:**
   - the agent records three seconds after the last remote participant leaves; `maxMinutes` and shutdown still end the call immediately;
   - `callNotes.language` sets the transcription language code (default `en`). The gateway keeps stderr out of the raw transcript;
   - the recording, transcription and retention rules are the same as for 1:1 calls;
-  - the session turn follows the same `groupPolicy`/`groupAllowFrom` and numeric graph check for the member who started
-    the call.
+  - the session prompt follows the same `groupPolicy`/`groupAllowFrom` and numeric graph check for its speaker.
 - **After a failure:** a call that failed (the tunnel crashed or exited, the join never
   completed, `getGroupCallAuth` failed) leaves nothing behind; the next group call update for
   that group is joined again, also within the same call (era). Only a call the agent was in and
@@ -390,117 +393,41 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
 
 ### Interactive call voice
 
-Direct and group calls listen automatically when call notes are on. Joining is silent.
-Obtain consent for transcription **before** rollout, including speech before activation.
-Use a verified fc5 kit, the linked account UUID, PulseAudio tools (`parec`, `pacat`), ffmpeg,
-`uv` and, for local synthesis, espeak-ng. Run `openclaw signal call-notes setup` as the
-same user with the same HOME and XDG directories as the gateway. Per-user install and
-Signal onboarding also run this step. A shared kit still needs per-user setup.
+Direct and group calls listen for spoken commands whenever call notes are on. The agent joins silently and takes notes
+until someone turns interactive mode on. Obtain consent for transcription first: speech is transcribed from the start of
+the call, and configured speech providers receive the audio.
 
-Setup installs Pipecat in `voice-v1` under the per-user kit root and uses the packaged worker.
-An existing `callNotes.speechPortal` supplies both recognition and synthesis without local fallback.
-Otherwise setup provisions local Whisper base and Kokoro where media models and enabled local
-Kokoro are not already configured. Allow package and model downloads during setup. These
-call defaults do not change chat settings. Missing dependencies are diagnosed without call
-content; recording continues. Correct the dependency and rerun setup before the next restart.
+Say, anywhere in a sentence:
 
-**TestClaw upgrade:** save the config privately. Compare `openclaw signal call-notes setup --dry-run --json`
-with the existing transport, then run setup and `openclaw config validate`. Compare effective
-channel and named-account settings: both values of the old `interactive.enabled` are ignored
-and removed on validated write. Keep existing worker, Python, name, portal, tunnel and policy
-settings. No `interactive` block is required. Verify both a fresh configuration and an upgrade
-from false with the call checks below. Roll back between calls using the saved version and config.
+- **"Interactive mode on"**: the agent says "Interactive mode enabled, building context", reads the last 64 messages of
+  the chat and the call so far, then says "I'm listening". While it is off, saying only "interactive mode" or
+  "hey &lt;name&gt; interactive mode" also turns it on.
+- **"Interactive mode off"**: the agent says "Goodbye" and goes back to taking notes. On and off work repeatedly.
+- **"Stop speaking"**: cuts the current speech only.
+- **"Just listen"** silences replies; **"stop listening"** ends that.
+- **"Hang up the call"**: the agent leaves the call, in any mode.
 
-Both summaries and live answers use the routed agent’s default model unless
-`callNotes.interactive.model` names an explicit `provider/model`. Check both with a fixture
-provider. Ordinary chat routing is unchanged. Keep `call-voice-tts.py` beside the worker for offline Kokoro.
-Pipecat reads only the remote monitor. STT runs even before activation. Configured providers
-may receive audio or text. Once active **all authorised speech**, not just named questions,
-goes to the agent. Keep turns under 20 seconds. Unknown or overlapping group speakers cannot
-activate or use tools. Off stops the agent, not recording. An active-to-off transition speaks one interruptible “Goodbye”.
+The agent has the tools, permissions and approvals of an ordinary session of that chat for that speaker, including
+messaging other chats. Calls need trust level 2. When it is unclear who spoke in a group, tools run with the permissions
+of the least trusted person it could have been.
 
-Each activation projects up to 64 observed Signal messages from the current originating
-session log. Only inbound chat and confirmed deliveries carry eligible wire receipts. A new
-session, including rotation, starts empty. Missing history is announced. At gateway startup
-legacy `sessions.json.signal-visible-<digest>` files are permanently removed, including those
-in inactive agent stores. Check file counts before and after two starts; verify session files
-remain intact and that new traffic creates no sidecars. Do not copy sidecars for rollback.
-Roll back the binary and config between calls; the previous version starts with empty history.
+**Setup.** Use the call kit, the linked account UUID (`accountUuid`), PulseAudio tools (`parec`, `pacat`), ffmpeg, `uv`
+and, for local synthesis, espeak-ng. Run `openclaw signal call-notes setup` as the gateway user; a shared kit still needs
+this per user. It installs Pipecat under the per-user kit root. `callNotes.speechPortal` supplies recognition and
+synthesis when set; otherwise setup provisions local Whisper and Kokoro where nothing is configured. If a dependency is
+missing, the log says so and the call is still recorded and transcribed.
 
-First upgrade synthetic direct and group chats with intact private monitor observations.
-Require spoken recall of each old inbound marker without repeating it. Startup binds matching
-session text ranges to the original scope before deleting the old files. No payload is copied.
-Repeat with zero sidecars, as on an installation where they have already been purged.
-Before sending anything new, ask for an old marker. If no authenticated observations survive,
-require an unavailable-history announcement and `history-skipped fault=unverified-messages`.
-A role, pasted Signal envelope or last route cannot establish the audience or delivery. Do not
-backfill from those fields. Pre-cycles messages whose only evidence was already purged
-cannot be recovered. Do not recreate caches. Chats written on cycles must still be recalled
-on the first call, without a partial-history warning if all inbound rows have receipts.
-Verify a requested in-call send reaches only the originating DM or exact group, once. `scope-mismatch` means receipts exist outside the requested scope;
-`missing-session` and `missing-log` distinguish routing from transcript availability.
+Live answers use the routed agent's default model unless `callNotes.interactive.model` names a `provider/model`.
 
-Now send a new distinct marker through each chat, verify a delivered reply, restart between
-calls and activate immediately. Require a partial-history warning when earlier inbound rows lack evidence. Require spoken recall of the correct marker only. Repeat after
-a passive transcript delivery with no intervening typed message. Compare the footer timestamps
-with the public turns: verify confirmed sends, spoken replies and unfinished requests separately.
-Unverified actions require external confirmation, never automatic retry. Report these checks
-separately from the pre-upgrade result. Never attach session files to a report.
+**Live check** (consenting test accounts), once in a direct call and once in a group call:
 
-Ordinary speech queues without cutting playback. Say “stop speaking” to cut the current reply, not work or future replies. “Interrupt” is ordinary speech.
-“Just listen” silences replies; “stop listening” restores them for new turns. Quoted controls,
-help questions and playback echoes are not commands. “Hang up the call” disconnects even in passive mode.
-Call history is untrusted context, not a sequence of prompts. Tool checks use the current
-speaker; explicit sends use the ordinary message tool, without elevated execution or automatic retry.
-Two isolated tool-free model runs summarize visible chat (if available) and prior call speech before
-readiness. Only current speech enters each later prompt. Provider replay includes the seeded summaries and bounded excerpts as untrusted background.
-Pending explicit requests from attributable live speech can be handed off separately from attachments;
-recovered text and already dispatched requests are not retried. Restrictive session exec
-overrides can cause a denial rather than inherited access. Voice is not an approval channel.
-
-**TestClaw operator check** (consenting test accounts only, after kit verification):
-
-First verify the actual TestClaw `messages.tts.kokoro.voice` (including any blend), language and speed through its configured speech service. Do not substitute a fixture voice. Require `ack-ready`, actual audible playback and no HTTP 400. A rejected blend needs operator/provider resolution, not a fallback. Verify separately that rejected acknowledgement leaves recognition and notes running. For activation-only, passive, rejected-ack and busy calls, inspect the originating runner for one review, not merely the attachment or queue log. Verify one pending harmless action by its receipt, and no replay of completed actions, quotes or recovery noise.
-
-1. With this build installed, seed different harmless markers in two chats and accounts. Restart
-   the TestClaw monitor as operator. Without another DM, call directly, then repeat in a
-   group. Check initial silence. Say “The test word is violet. Okay, interactive mode on” in one breath. Expect “Interactive mode enabled, building context” then “I’m listening” once.
-   Ask during loading and repeat on. Verify one answer per question, both local markers and no
-   foreign marker. Historical requests must not execute. Ask for three sentences. Listen for
-   smooth clauses, no repeated greeting; compare `why=playback-gap ms=` with audible breaks.
-   Try a fresh chat and a reset session: expect an unavailable-history notice if empty, no
-   old marker and no file search. Leave silence and room noise before a quiet final phrase;
-   check the transcript has the words, not invented speech in the gap.
-2. Alternate authorised speakers. Try an allowed fixture read, a denied action and an approval-
-   gated harmless action. Deny, then separately allow once through normal approvals. Revoke
-   while pending; check no execution or retry. Try overlap, denied members and device changes.
-3. Say “stop speaking” during a long answer, turn off during loading, reactivate, then hang up mid-sentence.
-   Compare received audio to one chronological transcript in the originating chat: both
-   announcements, interrupted prefix only, final words and no duplicate replies. Timing measures
-   frames emitted to the private transport, not remote receipt. Check timestamped `why=` stages,
-   no late speech, scratch sessions or surviving workers. Redial without activation and verify
-   notes only. Check a long direct call and worker failure; gaps should be marked, audio retained
-   for incomplete recovery. Do not deploy until live alignment and policy checks pass.
-
-4. Try an unknown slash command, trust 1 direct and group calls, then trust 2 and 3 pairing.
-   Check private operator alert only at zero. Pause mid-thought, say “just listen”, then “stop listening”, request a
-   fixture message and written report in the originating chat. Verify a group-to-DM send is refused and listed under unfinished work. Verify actual delivery once, no report readout or automatic echo.
-   Ask “Summarize our written direct messages before this call.” Check two distinct written facts
-   aloud, no group label or call-only marker. Say “Okay, interactive mode off”. Listen for one
-   “Goodbye”, then repeat off (silence). Speak a new note. Reactivate, turn off and say “stop speaking” during
-   the farewell. Verify only the emitted prefix and continued notes. Check five noisy pauses and a quiet final
-   phrase against the recording. Verify a pending request beside a long transcript executes once.
-
-5. On **both direct and group** TestClaw fixtures, repeat on/off/on/off/on twice. End one
-   active, the other after a final off. Place unique markers before, between and after activations.
-   Turn off during a delayed harmless send and again during preparation, reactivating immediately.
-   Check each fresh briefing, permission denial and history recall. During long playback try noise,
-   ordinary speech, “interrupt”, “how do I stop speaking?”, then “stop speaking”. Record activation-to-ready and
-   end-of-keyword-to-last-frame milliseconds, noting group attribution settlement. Check exactly
-   one send receipt, no stale speech, one chronological document with Agent notes and Unfinished
-   work and one originating runner review **at disconnect only**. Repeat with a busy runner.
-   Record SHA, fixture kind, final mode, timings, counts, access outcomes and pass/fail only;
-   never attach audio, text, credentials or user IDs to the evidence report.
+1. In the chat, write a fact. Call, chat a little, then say "okay so um, interactive mode on please". Expect both
+   announcements.
+2. Ask about the written fact. Then ask a long, rambling question with pauses. Expect one answer to all of it.
+3. Ask it to message another test chat. Check that it arrives once.
+4. Try "stop speaking" during a long answer, "just listen", "stop listening", "interactive mode off" and on again.
+5. Say "after the call, post a short summary here", then "hang up the call". Expect one transcript with agent notes, then
+   the agent's summary in the chat.
 
 ## The Signal call kit (install)
 
@@ -694,7 +621,7 @@ Provider options:
 - `channels.signal.textChunkLimit`: outbound chunk size (chars).
 - `channels.signal.chunkMode`: `length` (default) or `newline` to split on blank lines (paragraph boundaries) before length chunking.
 - `channels.signal.mediaMaxMb`: inbound/outbound media cap (MB).
-- `channels.signal.callNotes`: see [Call notes](#call-notes-1-1-voice-calls). Uses message policy, not the deprecated `allowFrom` and `groups` inside call notes. Interactive voice is separately opt-in.
+- `channels.signal.callNotes`: see [Call notes](#call-notes-1-1-voice-calls). Uses message policy, not the deprecated `allowFrom` and `groups` inside call notes.
 
 Related global options:
 

@@ -640,7 +640,6 @@ export function createSignalGroupCallSource(params: {
 
   return {
     id: "signal-group",
-    turnLabel: "Signal group call",
     voicePort: (callId) => (running?.callId === callId ? running.voice?.port : undefined),
     capabilities: { receive: true, send: params.interactive === true },
     accept: join,

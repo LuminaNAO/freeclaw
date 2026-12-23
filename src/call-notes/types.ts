@@ -65,8 +65,6 @@ export interface CallSource {
   /** Stable source name for logs ("signal-direct", "signal-group"). */
   readonly id: string;
   readonly capabilities: CallSourceCapabilities;
-  /** Label for the session turn, e.g. "Signal voice call". */
-  readonly turnLabel: string;
   /** Answer or join. Resolves with the output device when the source knows it by then. */
   accept(callId: string): Promise<{ outputDevice?: string; inputDevice?: string } | void>;
   /** Refuse an offered call (a no-op for sources where nothing rings). */

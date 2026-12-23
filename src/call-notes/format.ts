@@ -33,7 +33,7 @@ export function formatSpeakerAttributionWarning(reason: string): string {
 }
 
 /**
- * The direct-call file or raw group transcript for the internal note-taker turn.
+ * The transcript document: posted as a file, then handed to the session.
  */
 export function formatCallTranscriptDocument(params: {
   text: string | undefined;
@@ -55,30 +55,6 @@ export function formatCallTranscriptDocument(params: {
     params.startedAt.toISOString();
   const warning = params.speakerWarning ? `${params.speakerWarning}\n\n` : "";
   return `Call transcript (${when}, ${duration}${names})\n\n${warning}${body}\n`;
-}
-
-/**
- * The chat post. Operator (12 Dec 2026): a short header line only - the transcript itself is a file
- * (`formatCallTranscriptDocument`). Kept as the fallback when no file could be written.
- */
-export function formatCallTranscriptPost(params: {
-  text: string | undefined;
-  turns?: readonly CallTranscriptTurn[];
-  names?: readonly string[];
-  startedAt: Date;
-  durationMs: number;
-  timeZone?: string;
-}): string {
-  const duration = formatCallDuration(params.durationMs);
-  const names = params.names?.length ? `, ${params.names.join(", ")}` : "";
-  const body = formatCallTranscriptBody(params.text, params.turns);
-  if (!body) {
-    return `Call transcript: no speech detected (${duration}${names})`;
-  }
-  const when =
-    formatZonedTimestamp(params.startedAt, { timeZone: params.timeZone }) ??
-    params.startedAt.toISOString();
-  return `Call transcript (${when}, ${duration}${names})`;
 }
 
 /** The short chat line that accompanies the transcript file. */
@@ -117,25 +93,6 @@ export function formatCallTranscriptBody(
       .join("\n");
   }
   return text?.trim() ?? "";
-}
-
-/** The session turn: `[<label>, <m:ss>] <transcript>` (group: `[<label>, <m:ss>, <names>] ...`). */
-export function formatCallSessionTurn(
-  text: string | undefined,
-  durationMs: number,
-  options: {
-    label?: string;
-    turns?: readonly CallTranscriptTurn[];
-    names?: readonly string[];
-    /** §6.8: the agent is told when the speakers are unknown, so it does not guess. */
-    speakerWarning?: string;
-  } = {},
-): string {
-  const label = options.label ?? "Signal voice call";
-  const names = options.names?.length ? `, ${options.names.join(", ")}` : "";
-  const body = formatCallTranscriptBody(text, options.turns) || "no speech detected";
-  const warning = options.speakerWarning ? `${options.speakerWarning}\n` : "";
-  return `[${label}, ${formatCallDuration(durationMs)}${names}] ${warning}${body}`;
 }
 
 export type SpeakingMark = { atMs: number; id: string; speaking: boolean };
