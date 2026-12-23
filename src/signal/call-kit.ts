@@ -25,11 +25,11 @@ import { setupCallVoice } from "./call-voice-defaults.js";
  * this sha256. Once public, `url` is the repo's release asset.
  */
 export const SIGNAL_CALL_KIT_PIN = {
-  version: "0.14.10-fc5",
+  version: "0.14.10-fc6",
   assets: {
     x86_64: {
       url: null,
-      sha256: "2159e9dd390d24028ce6d15231a66ac5eb80aacca729b1ec6a04d7901de96e7a",
+      sha256: "3df2d5538a849e00a404c62db21aea30e83e133a025ec9eac795dd3afb7095f0",
     },
   } as Partial<Record<CallKitArch, { url: string | null; sha256: string }>>,
 };
