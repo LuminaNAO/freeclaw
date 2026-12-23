@@ -20,8 +20,8 @@ async def main():
     from pipecat.audio.vad.silero import SileroVADAnalyzer
     from pipecat.audio.vad.vad_analyzer import VADParams, VADState
 
-    # Silero alone decides what is speech: the default volume cutoff loses quiet words.
-    vad = SileroVADAnalyzer(params=VADParams(start_secs=0.096, stop_secs=0.8, min_volume=0))
+    # The default volume cutoff (0.6) and confidence (0.7) lose a quiet or detached last word.
+    vad = SileroVADAnalyzer(params=VADParams(confidence=0.3, start_secs=0.096, stop_secs=0.8, min_volume=0))
     vad.set_sample_rate(16000)
     # Smart Turn v3.2 ends a turn; 3 s of silence (Pipecat's default) always does.
     turn = LocalSmartTurnAnalyzerV3()
