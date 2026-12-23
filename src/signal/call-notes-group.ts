@@ -32,8 +32,6 @@ export const SIGNAL_SFU_URL = "https://sfu.voip.signal.org";
 const TUNNEL_EXIT_GRACE_MS = 20_000;
 const TUNNEL_READY_TIMEOUT_MS = 30_000;
 const MAX_TUNNEL_LINE = 64 * 1024;
-/** The most a tunnel's `speaking.agoMs` may move an edge back (its debounce is 1 s at most). */
-const MAX_SPEAKING_AGO_MS = 5_000;
 /** An offer the core has not answered within this time is stale and never blocks the group. */
 const OFFER_STALE_MS = 60_000;
 
@@ -94,6 +92,8 @@ type Running = {
   exited: Promise<void>;
   ended: boolean;
   outputDevice?: string;
+  /** The tunnel hands over every speaker's own audio (kit 0.14.10-fc6 or later). */
+  speakerStreams?: boolean;
   /** The tunnel reported `joined` (the call was really up). */
   joined: boolean;
   /** We asked the tunnel to leave (hang-up, maxMinutes, channel stop). */
@@ -136,6 +136,9 @@ export function formatOpaqueCounts(c: OpaqueCounts): string {
  * never completed) is a failure and must never block the next attempt.
  */
 const CLEAN_END_REASONS = new Set(["leave", "empty", "stdinClosed", "signal"]);
+
+const isDemuxId = (value: unknown): value is number =>
+  Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 0xffff_ffff;
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -323,12 +326,13 @@ export function createSignalGroupCallSource(params: {
       return;
     }
     if (!call.leaving) {
-      call.voice?.observe(msg, now());
+      call.voice?.observe(msg);
     }
     switch (msg.type) {
       case "ready": {
         const device = typeof msg.outputDeviceName === "string" ? msg.outputDeviceName : "";
         call.outputDevice = device.trim() || undefined;
+        call.speakerStreams = msg.speakerStreams === true;
         call.onReady?.(call.outputDevice);
         return;
       }
@@ -354,32 +358,27 @@ export function createSignalGroupCallSource(params: {
         });
         return;
       }
-      case "speaking": {
+      case "speakerAudio": {
+        const { demuxId: stream, at, pcm } = msg;
         const aci = typeof msg.aci === "string" ? msg.aci.toLowerCase() : "";
-        if (
-          ACI_RE.test(aci) &&
-          aci !== selfAci &&
-          (msg.state === "start" || msg.state === "stop")
-        ) {
-          // §6.8: the tunnel dates a debounced edge `agoMs` before its line (capped: a stale or
-          // bogus value must not move a turn by more than the debounce can explain).
-          const ago =
-            typeof msg.agoMs === "number" && Number.isFinite(msg.agoMs)
-              ? Math.min(Math.max(0, msg.agoMs), MAX_SPEAKING_AGO_MS)
-              : 0;
-          params.log(
-            `call notes (signal-group): call ${call.callId}: speaking ${msg.state} at ${new Date(now() - ago).toISOString().slice(11, 23)} for member#${logTag(aci)}`,
-          );
-          sink({
-            type: "speaking",
-            callId: call.callId,
-            participantId: aci,
-            speaking: msg.state === "start",
-            ...(ago > 0 ? { agoMs: ago } : {}),
-          });
+        if (!isDemuxId(stream) || !Number.isFinite(at) || typeof pcm !== "string") {
+          return;
         }
+        sink({
+          type: "audio",
+          callId: call.callId,
+          stream,
+          at: at as number,
+          pcm: Buffer.from(pcm, "base64"),
+          ...(ACI_RE.test(aci) ? { participantId: aci } : {}),
+        });
         return;
       }
+      case "speakerEnd":
+        if (isDemuxId(msg.demuxId)) {
+          sink({ type: "audioEnd", callId: call.callId, stream: msg.demuxId });
+        }
+        return;
       case "mediaKey":
       case "audio": {
         const demux = typeof msg.demuxId === "number" ? msg.demuxId : -1;
@@ -558,8 +557,6 @@ export function createSignalGroupCallSource(params: {
         self: selfAci,
         rpc: params.rpc,
         error: params.error,
-        log: (line) => params.log(`call notes (signal-group): call ${call.callId}: ${line}`),
-        tag: logTag,
         send: (line) => {
           if (
             call.ended ||
@@ -634,6 +631,12 @@ export function createSignalGroupCallSource(params: {
         return join(callId, false);
       }
       throw new Error("the group call tunnel did not report an output device");
+    }
+    if (!call.speakerStreams) {
+      await stopTunnel(call);
+      throw new Error(
+        "the installed Signal call kit is too old for group calls; update it with: openclaw signal call-notes setup",
+      );
     }
     await memberNames;
     const named = auth.members.filter((m) => profileNames.has(m.aci) || seenNames.has(m.aci));

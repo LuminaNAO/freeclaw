@@ -2,17 +2,32 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { isSafeAudioDeviceName } from "./recorder.js";
 import { createVoiceSession, type VoiceOps, type VoicePort } from "./voice.js";
 
-/** A second monitor subscription is a tee: no pipe, disk or child shared with notes.
- * Timestamp the PCM at capture, not when the VAD or STT result arrives. */
+const FRAME = 1024; // 32 ms, what the worker reads
+const GONE_FRAMES = 125; // 4 s of silence always end a segment and its turn
+
+type Peek = { start: number; first: number; last: number; pcm: string };
+/** One speaker's audio. Frames are dated when captured, not when a result arrives. */
+type Stream = {
+  speaker?: string;
+  rest: Buffer;
+  at: number;
+  frames: number;
+  /** When each frame ended. */
+  stamps: Map<number, number>;
+  hearing: Promise<void>;
+};
+
+/** Listens to every speaker of a call in one worker process, each on their own stream. */
 export function startVoiceWorker(params: {
   python: string;
   worker: string;
-  outputDevice: string;
+  /** A direct call has one stream: the tunnel's output device. */
+  monitor?: { outputDevice: string; speaker: string; command?: string };
   ops: VoiceOps;
   port: VoicePort;
-  captureCommand?: string;
 }) {
-  if (!isSafeAudioDeviceName(params.outputDevice)) {
+  const { monitor } = params;
+  if (monitor && !isSafeAudioDeviceName(monitor.outputDevice)) {
     throw new Error("invalid monitor");
   }
   let stopped = false,
@@ -48,15 +63,55 @@ export function startVoiceWorker(params: {
     }
   }
   const listening = new AbortController();
-  let hearing = Promise.resolve();
-  const stamps = new Map<number, number>();
-  let bytes = 0;
-  // Capture at once: speech while the models load waits in the worker's input.
-  function listen() {
+  const streams = new Map<number, Stream>();
+  /** `at` is when the first sample was heard. Speech while the models load waits in the worker's input. */
+  function hear(id: number, speaker: string | undefined, at: number, pcm: Buffer) {
+    if (stopped) {
+      return;
+    }
+    let stream = streams.get(id);
+    if (!stream) {
+      stream = {
+        rest: Buffer.alloc(0),
+        at,
+        frames: 0,
+        stamps: new Map(),
+        hearing: Promise.resolve(),
+      };
+      streams.set(id, stream);
+    }
+    stream.speaker = speaker ?? stream.speaker;
+    if (pcm.length + worker.stdin.writableLength > 1000000 * streams.size) {
+      fail("audio overflow");
+      return;
+    }
+    const start = at - stream.rest.length / 32;
+    const audio = Buffer.concat([stream.rest, pcm]);
+    const whole = audio.length - (audio.length % FRAME);
+    for (let end = FRAME; end <= whole; end += FRAME) {
+      stream.stamps.set(++stream.frames, start + end / 32);
+      stream.stamps.delete(stream.frames - 1800);
+      const record = Buffer.alloc(4 + FRAME);
+      record.writeUInt32LE(id);
+      audio.copy(record, 4, end - FRAME, end);
+      worker.stdin.write(record);
+    }
+    stream.rest = audio.subarray(whole);
+    stream.at = at + pcm.length / 32;
+  }
+  /** The speaker left: finish what they were saying. */
+  function gone(id: number) {
+    const stream = streams.get(id);
+    if (stream) {
+      hear(id, undefined, stream.at, Buffer.alloc(GONE_FRAMES * FRAME));
+    }
+  }
+  /** A second monitor subscription is a tee: no pipe, disk or child shared with notes. */
+  function listen({ outputDevice, speaker, command }: NonNullable<typeof monitor>) {
     const child = spawn(
-      params.captureCommand ?? "parec",
+      command ?? "parec",
       [
-        `--device=${params.outputDevice}.monitor`,
+        `--device=${outputDevice}.monitor`,
         "--raw",
         "--rate=16000",
         "--channels=1",
@@ -68,49 +123,37 @@ export function startVoiceWorker(params: {
     capture = child;
     child.once("error", () => fail("monitor unavailable"));
     child.once("exit", () => fail("monitor stopped"));
-    child.stdout.on("data", (chunk: Buffer) => {
-      if (stopped) {
-        return;
-      }
-      if (chunk.length + worker.stdin.writableLength > 1000000) {
-        fail("monitor overflow");
-        return;
-      }
-      const at = Date.now();
-      const end = bytes + chunk.length;
-      for (let i = Math.floor(bytes / 1024) + 1; i <= Math.floor(end / 1024); i++) {
-        stamps.set(i, at - (end - i * 1024) / 32);
-        stamps.delete(i - 1800);
-      }
-      bytes = end;
-      worker.stdin.write(chunk);
-    });
+    child.stdout.on("data", (chunk: Buffer) =>
+      hear(0, speaker, Date.now() - chunk.length / 32, chunk),
+    );
+  }
+  function span({ stamps }: Stream, first: number, last: number) {
+    const from = stamps.get(first + 1),
+      to = stamps.get(last);
+    return from === undefined || to === undefined ? undefined : { from: from - 32, to };
   }
   // While the agent talks, unfinished speech is recognised too, so that it can be cut at once.
-  // One at a time, always the newest.
-  type Peek = { start: number; first: number; last: number; pcm: string };
-  let peeking = false,
-    newest: Peek | undefined;
+  // One at a time for the whole call: the newest of each speaker, the speakers in turn.
+  let peeking = false;
+  const waiting = new Map<number, Peek>();
   async function peek() {
     if (peeking) {
       return;
     }
     peeking = true;
-    while (newest && !stopped) {
-      const { start, first, last, pcm } = newest;
-      newest = undefined;
-      const begin = stamps.get(start + 1),
-        from = stamps.get(first + 1),
-        to = stamps.get(last);
-      if (begin === undefined || from === undefined || to === undefined || !session.replying()) {
+    while (waiting.size && !stopped) {
+      const [[id, { start, first, last, pcm }]] = waiting;
+      waiting.delete(id);
+      const stream = streams.get(id)!;
+      const begin = span(stream, start, last);
+      if (!begin || !span(stream, first, last) || !session.replying()) {
         continue;
       }
       try {
         const audio = Buffer.from(pcm, "base64");
         const text = (await params.ops.transcribe(audio, listening.signal)).trim();
         if (text && !stopped) {
-          const who = params.port.attribute(from - 32, to);
-          await session.peek({ text, from: begin - 32, to, ...who });
+          await session.peek({ stream: id, speaker: stream.speaker, text, ...begin });
         }
       } catch {
         // The finished segment is still recognised in full.
@@ -122,7 +165,7 @@ export function startVoiceWorker(params: {
   worker.stdout.setEncoding("utf8");
   worker.stdout.on("data", (text: string) => {
     buffer += text;
-    if (buffer.length > 1000000) {
+    if (buffer.length > 1000000 * Math.max(1, streams.size)) {
       fail("Pipecat overflow");
       return;
     }
@@ -136,39 +179,33 @@ export function startVoiceWorker(params: {
           clearTimeout(startup);
           continue;
         }
-        if (!ready) {
+        const id: number = msg.stream;
+        const stream = streams.get(id);
+        if (!ready || !stream) {
           throw new Error("not ready");
         }
         if (msg.type === "end") {
-          hearing = hearing.then(() => session.endTurn());
+          stream.hearing = stream.hearing.then(() => session.endTurn(id));
           continue;
         }
         if (msg.type === "peek" && typeof msg.pcm === "string") {
-          newest = msg;
+          waiting.set(id, msg);
           void peek();
           continue;
         }
-        const from = stamps.get(msg.first + 1),
-          to = stamps.get(msg.last);
-        if (
-          msg.type !== "segment" ||
-          from === undefined ||
-          to === undefined ||
-          typeof msg.pcm !== "string"
-        ) {
+        const said = span(stream, msg.first, msg.last);
+        if (msg.type !== "segment" || !said || typeof msg.pcm !== "string") {
           throw new Error("invalid segment");
         }
         const audio = Buffer.from(msg.pcm, "base64");
-        // Recognise in parallel, deliver in spoken order.
+        // Recognise in parallel, deliver each speaker's segments in spoken order.
         const recognised = params.ops
           .transcribe(audio, listening.signal)
           .catch(() => params.ops.log("voice why=transcription-failed"));
-        hearing = hearing.then(async () => {
+        stream.hearing = stream.hearing.then(async () => {
           const text = (await recognised)?.trim();
           if (text && !stopped) {
-            const who = params.port.attribute(from - 32, to);
-            params.port.named?.(from - 32, to, who.speaker);
-            session.heard({ text, from: from - 32, to, ...who });
+            session.heard({ stream: id, speaker: stream.speaker, text, ...said });
           }
         });
       } catch {
@@ -179,14 +216,16 @@ export function startVoiceWorker(params: {
   worker.stdin.on("error", () => fail("Pipecat input"));
   worker.once("error", () => fail("Pipecat executable"));
   worker.once("exit", () => fail("Pipecat exited; check pinned dependency"));
-  listen();
-  return close;
+  if (monitor) {
+    listen(monitor);
+  }
+  return { close, hear, gone };
 }
 
 // One offline Silero instance for the reconciliation pass, not one Python
 // startup per gap. Requests are sequential and never share recurrent state.
-export function recoveryDetector(python: string, worker: string) {
-  const child = spawn(python, ["-I", worker, "--recover"], {
+export function recoveryDetector(python: string, worker: string, sampleRate: number) {
+  const child = spawn(python, ["-I", worker, "--recover", String(sampleRate)], {
     stdio: ["pipe", "pipe", "ignore"],
     env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, HF_HUB_OFFLINE: "1" },
   });

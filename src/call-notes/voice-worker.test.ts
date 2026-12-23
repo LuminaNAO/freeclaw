@@ -8,41 +8,45 @@ import type { VoiceOps, VoicePort } from "./voice.js";
 
 const session = vi.hoisted(() => ({
   heard: vi.fn(),
-  endTurn: vi.fn(),
+  endTurn: vi.fn((_stream: number) => {}),
   replying: vi.fn(() => true),
-  peek: vi.fn(async () => {}),
+  peek: vi.fn(async (_segment: { speaker?: string }) => {}),
   close: vi.fn(),
   drain: vi.fn(async () => {}),
 }));
 vi.mock("./voice.js", () => ({ createVoiceSession: () => session }));
 
-it("delivers every segment in spoken order and ends the turn after them", async () => {
+function fixture(worker: string) {
+  vi.clearAllMocks();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "voice-"));
   const script = (name: string, body: string) => {
     const file = path.join(root, name);
     fs.writeFileSync(file, `#!/usr/bin/env node\n${body}`, { mode: 0o700 });
     return file;
   };
-  const captureCommand = script(
-    "capture",
-    "setInterval(()=>process.stdout.write(Buffer.alloc(640)),20)",
-  );
-  const python = script(
-    "python",
-    `let n=0,done=false;const say=(m)=>console.log(JSON.stringify(m));
-    process.stdin.on('data',(b)=>{n+=b.length;if(done||n<8192)return;done=true;say({type:'ready'});
-    say({type:'peek',start:1,first:2,last:3,pcm:Buffer.alloc(1024,9).toString('base64')});
-    for(const i of [1,2,3])say({type:'segment',first:i,last:i+1,pcm:Buffer.alloc(1024,i).toString('base64')});
-    say({type:'end'});});`,
-  );
+  return {
+    script,
+    python: script("python", `const say=(m)=>console.log(JSON.stringify(m));${worker}`),
+    remove: () => fs.rmSync(root, { recursive: true, force: true }),
+  };
+}
+
+it("delivers every segment in spoken order and ends the turn after them", async () => {
+  const f = fixture(`let n=0,done=false;
+    process.stdin.on('data',(b)=>{n+=b.length;if(done||n<8224)return;done=true;say({type:'ready'});
+    say({type:'peek',stream:0,start:1,first:2,last:3,pcm:Buffer.alloc(1024,9).toString('base64')});
+    for(const i of [1,2,3])say({type:'segment',stream:0,first:i,last:i+1,pcm:Buffer.alloc(1024,i).toString('base64')});
+    say({type:'end',stream:0});});`);
   const fail = vi.fn();
-  const attribute = vi.fn(() => ({ candidates: ["a", "b"] }));
-  const close = startVoiceWorker({
-    python,
+  const listener = startVoiceWorker({
+    python: f.python,
     worker: "unused",
-    captureCommand,
-    outputDevice: "signal_output_1",
-    port: { attribute } as unknown as VoicePort,
+    monitor: {
+      outputDevice: "signal_output_1",
+      speaker: "peer",
+      command: f.script("capture", "setInterval(()=>process.stdout.write(Buffer.alloc(640)),20)"),
+    },
+    port: {} as VoicePort,
     ops: {
       fail,
       log: vi.fn(),
@@ -59,8 +63,9 @@ it("delivers every segment in spoken order and ends the turn after them", async 
     await vi.waitFor(() => expect(session.endTurn).toHaveBeenCalledTimes(1), { timeout: 5000 });
     expect(session.heard.mock.calls.map(([s]) => s)).toEqual(
       ["part 1", "part 3"].map((text) => ({
+        stream: 0,
+        speaker: "peer",
         text,
-        candidates: ["a", "b"],
         from: expect.any(Number),
         to: expect.any(Number),
       })),
@@ -77,7 +82,75 @@ it("delivers every segment in spoken order and ends the turn after them", async 
     );
     expect(fail).not.toHaveBeenCalled();
   } finally {
-    await close();
-    fs.rmSync(root, { recursive: true, force: true });
+    await listener.close();
+    f.remove();
+  }
+});
+
+it("keeps speakers apart in one worker: names, times, order, and one early check at a time", async () => {
+  // Answers each stream's 3rd frame with a peek and its 4th with a segment.
+  const f = fixture(`let b=Buffer.alloc(0);const n={};say({type:'ready'});
+    process.stdin.on('data',(d)=>{b=Buffer.concat([b,d]);while(b.length>=1028){
+    const stream=b.readUInt32LE(0),pcm=b.subarray(4,1028).toString('base64');b=b.subarray(1028);
+    n[stream]=(n[stream]??0)+1;
+    if(n[stream]<=3)say({type:'peek',stream,start:0,first:0,last:n[stream],pcm});
+    if(n[stream]===4){say({type:'segment',stream,first:0,last:4,pcm});say({type:'end',stream});}}});`);
+  const fail = vi.fn();
+  let checks = 0,
+    most = 0,
+    checking = true;
+  const listener = startVoiceWorker({
+    python: f.python,
+    worker: "unused",
+    port: {} as VoicePort,
+    ops: {
+      fail,
+      log: vi.fn(),
+      transcribe: async (pcm: Buffer) => {
+        if (checking) {
+          most = Math.max(most, ++checks);
+          await delay(60);
+          checks--;
+        } else {
+          await delay(pcm[0] === 32 ? 300 : 0); // the first speaker's recognition is slow
+        }
+        return `said ${pcm[0]}`;
+      },
+    } as unknown as VoiceOps,
+  });
+  const at = 1_700_000_000_000;
+  const speak = (id: number, who: string, frames: number, from: number) => {
+    // 20 ms pieces, as the tunnel sends them.
+    const audio = Buffer.alloc(frames * 1024, id);
+    for (let i = 0; i < audio.length; i += 640) {
+      listener.hear(id, who, from + i / 32, audio.subarray(i, i + 640));
+    }
+  };
+  try {
+    speak(32, "ann", 3, at);
+    speak(64, "bob", 3, at + 500);
+    await vi.waitFor(
+      () =>
+        expect(new Set(session.peek.mock.calls.map(([s]) => s.speaker))).toEqual(
+          new Set(["ann", "bob"]),
+        ),
+      { timeout: 5000 },
+    );
+    await delay(200);
+    expect(most).toBe(1);
+    checking = false;
+    speak(32, "ann", 1, at + 96);
+    speak(64, "bob", 1, at + 596);
+    await vi.waitFor(() => expect(session.endTurn).toHaveBeenCalledTimes(2), { timeout: 5000 });
+    // Bob does not wait for the slow recognition of what Ann said.
+    expect(session.heard.mock.calls.map(([s]) => s)).toEqual([
+      { stream: 64, speaker: "bob", text: "said 64", from: at + 500, to: at + 628 },
+      { stream: 32, speaker: "ann", text: "said 32", from: at, to: at + 128 },
+    ]);
+    expect(session.endTurn.mock.calls).toEqual([[64], [32]]);
+    expect(fail).not.toHaveBeenCalled();
+  } finally {
+    await listener.close();
+    f.remove();
   }
 });

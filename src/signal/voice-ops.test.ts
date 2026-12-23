@@ -54,7 +54,7 @@ it("seeds the chat and the call once, without a model run, in one disposable ses
   try {
     const agent = await f.ops.seed(["Caller: hello there"]);
     expect(run).not.toHaveBeenCalled();
-    const turn = { speaker: "owner", candidates: ["owner"] };
+    const turn = { speaker: "owner" };
     await agent.answer({ ...turn, text: "first question" }, listen());
     await agent.answer({ ...turn, text: "second question" }, listen());
     const [first, second] = run.mock.calls.map(([params]) => params);
@@ -80,7 +80,7 @@ it("seeds the chat and the call once, without a model run, in one disposable ses
   }
 });
 
-it("runs a group turn as the least trusted person who could have spoken", async () => {
+it("runs a group turn as the person whose stream it came from", async () => {
   const f = await fixture(
     { kind: "group", groupId: "FiXture=" },
     "agent:main:signal:group:fixture=",
@@ -88,24 +88,26 @@ it("runs a group turn as the least trusted person who could have spoken", async 
   );
   try {
     const agent = await f.ops.seed([]);
-    const ask = async (speaker: string | undefined, candidates: string[]) => {
-      await agent.answer({ text: "do it", speaker, candidates }, listen());
+    const ask = async (speaker: string) => {
+      await agent.answer({ text: "do it", speaker }, listen());
       return run.mock.calls.at(-1)![0];
     };
-    const owner = await ask("owner", ["owner"]);
-    expect(owner).toMatchObject({ senderIsOwner: true, provider: "other", model: "chosen" });
-    const both = await ask("owner", ["owner", "member"]);
-    expect(both).toMatchObject({
+    expect(await ask("owner")).toMatchObject({
+      senderIsOwner: true,
+      provider: "other",
+      model: "chosen",
+    });
+    const member = await ask("member");
+    expect(member).toMatchObject({
       senderId: "uuid:member",
       senderIsOwner: false,
       disableTools: false,
       messageTo: "group:FiXture=",
     });
-    expect(both.prompt).toContain("Name owner");
-    expect(both.prompt).not.toContain("member");
-    expect(await ask(undefined, ["owner", "stranger"])).toMatchObject({ disableTools: true });
-    expect(await f.ops.allowed(["owner", "stranger"])).toBe(true);
-    expect(await f.ops.allowed(["stranger"])).toBe(false);
+    expect(member.prompt).toContain("Name member");
+    expect(await ask("stranger")).toMatchObject({ disableTools: true });
+    expect(await f.ops.allowed("owner")).toBe(true);
+    expect(await f.ops.allowed("stranger")).toBe(false);
   } finally {
     await f.cleanup();
   }
@@ -130,7 +132,7 @@ it("streams new text per message and reports every tool with its result", async 
     });
     const on = listen();
     const agent = await f.ops.seed([]);
-    await agent.answer({ text: "send", speaker: "owner", candidates: ["owner"] }, on);
+    await agent.answer({ text: "send", speaker: "owner" }, on);
     const said = on.text.mock.calls.map(([delta, done]) => delta + (done ? "|" : "")).join("");
     expect(said).toBe("One moment.||It failed.|");
     expect(on.tool.mock.calls).toEqual([

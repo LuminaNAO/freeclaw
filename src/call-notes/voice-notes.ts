@@ -1,11 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import {
-  buildSpeakerSpans,
-  snapSpansToPauses,
-  type CallTranscriptTurn,
-  type SpeakingMark,
-} from "./format.js";
+import { snapSpansToPauses, type CallTranscriptTurn } from "./format.js";
 import type { CallNotesTranscription } from "./types.js";
 import type { VoiceOutcome } from "./voice.js";
 import { readWavInfo, readWavRms, wavDurationMs, writeWavSegment } from "./wav.js";
@@ -29,13 +24,45 @@ function boundaryDecay(levels: { rms: number }[]) {
   return levels[0].rms > 4 * noise && tail.every((rms) => rms <= noise);
 }
 
+/** One recorded audio stream; `startMs` is where it begins in the call. */
+export type CallRecording = {
+  file: string;
+  stream: number;
+  startMs: number;
+  speaker?: string;
+  /** Several people take turns: cut at pauses, so that each utterance gets its own time. */
+  utterances?: boolean;
+};
+
+const PAUSE_MS = 1000;
+const ONSET_MS = 300; // a quiet beginning precedes the measured one
+
+/** Cuts just before speech resumes after a pause; quiet words in the pause stay whole. */
+function cutAtPauses(levels: { atMs: number; rms: number }[], startMs: number, endMs: number) {
+  const cuts = [startMs];
+  let last = startMs;
+  for (const { atMs, rms } of levels) {
+    if (rms >= SPEECH_RMS) {
+      if (atMs - last >= PAUSE_MS) {
+        cuts.push(atMs - ONSET_MS);
+      }
+      last = atMs;
+    }
+  }
+  return cuts.map((cut, i) => ({ startMs: cut, endMs: cuts[i + 1] ?? endMs }));
+}
+
 // All times are relative to the independent recorder, never ASR completion time.
 export function voiceNotes(
   epoch: number,
   name: (speaker: string | undefined) => string,
-  detector?: () => { detect: (pcm: Buffer) => Promise<boolean>; close: () => void },
+  detector?: (sampleRate: number) => {
+    detect: (pcm: Buffer) => Promise<boolean>;
+    close: () => void;
+  },
 ) {
-  const covered: { start: number; end: number }[] = [];
+  const covered: { stream: number; start: number; end: number; turn?: CallTranscriptTurn }[] = [];
+  const speakers = new Set<string | undefined>();
   const turns: CallTranscriptTurn[] = [];
   // What the agent did with each turn it was given, for the notes under the transcript.
   const agent = new Map<
@@ -61,10 +88,11 @@ export function voiceNotes(
   }
   let partial = false;
   const at = (time: number) => Math.max(0, Math.round(time - epoch));
-  function human(from: number, to: number, speaker: string | undefined, text: string) {
-    covered.push({ start: at(from), end: at(to) });
-    if (text) {
-      turns.push({ startMs: at(from), speaker: name(speaker), text });
+  function human(from: number, to: number, speaker: string | undefined, text: string, stream = 0) {
+    const turn = text ? { startMs: at(from), speaker: name(speaker), text } : undefined;
+    covered.push({ stream, start: at(from), end: at(to), turn });
+    if (turn) {
+      turns.push(turn);
     }
   }
   let prefixes = Promise.resolve(),
@@ -105,9 +133,7 @@ export function voiceNotes(
     });
   }
   async function finish(
-    file: string,
-    speaking: SpeakingMark[],
-    direct: boolean,
+    recordings: CallRecording[],
     transcribe: (file: string) => Promise<CallNotesTranscription>,
   ) {
     await prefixes;
@@ -124,10 +150,10 @@ export function voiceNotes(
       if (!vadDown && !vad) {
         try {
           const info = readWavInfo(segment);
-          if (info.sampleRate !== 48000 || info.channels !== 1 || info.bitsPerSample !== 16) {
+          if (info.sampleRate % 16000 || info.channels !== 1 || info.bitsPerSample !== 16) {
             throw new Error("unsupported recording");
           }
-          vad = detector!();
+          vad = detector!(info.sampleRate);
         } catch {
           vadDown = true;
         }
@@ -143,100 +169,114 @@ export function voiceNotes(
       }
       return loud;
     };
-    const scratch = fs.mkdtempSync(path.join(path.dirname(file), ".recover-"));
-    try {
-      const wav = readWavInfo(file),
-        duration = Math.ceil(wavDurationMs(wav));
-      const loudness = (a: number, b: number) => readWavRms(file, wav, a, b, 20);
-      const spans = direct
-        ? []
-        : snapSpansToPauses(buildSpeakerSpans(speaking, duration), loudness);
-      if (!spans.length) {
-        spans.push({ startMs: 0, endMs: duration, id: "" });
+    async function reconcile({
+      file,
+      stream,
+      startMs: offset,
+      speaker,
+      utterances,
+    }: CallRecording) {
+      const live = covered.filter((c) => c.stream === stream);
+      for (const { turn } of live) {
+        // The member of a stream may have become known after they first spoke.
+        if (turn) {
+          speakers.add(speaker);
+          turn.speaker = name(speaker);
+        }
       }
-      // Partition the complement of the live ASR windows. Do not replay the whole
-      // file and dedupe by string: a repeated phrase may be a real second turn.
-      async function recover(start: number, end: number) {
-        for (const span of spans) {
-          const lo = Math.max(start, span.startMs),
-            hi = Math.min(end, span.endMs);
-          if (hi <= lo) {
-            continue;
-          }
-          const count = Math.ceil((hi - lo) / 24000);
-          const ranges = snapSpansToPauses(
-            Array.from({ length: count }, (_, i) => ({
-              id: span.id,
-              startMs: lo + Math.floor(((hi - lo) * i) / count),
-              endMs: lo + Math.floor(((hi - lo) * (i + 1)) / count),
-            })),
-            loudness,
-          );
-          for (const { startMs, endMs } of ranges) {
-            const segment = path.join(scratch, "part.wav");
-            try {
-              const levels = loudness(startMs, endMs);
-              if (!levels.some((p) => p.rms > 0)) {
-                continue;
-              }
-              // A clipped final consonant can spill past a live ASR boundary.
-              // Do not independently decode a boundary-only burst followed by
-              // near-silence. Keep quiet and later speech eligible for VAD.
-              if (
-                startMs === start &&
-                start > 0 &&
-                covered.some((turn) => turn.end === start && turn.end > turn.start) &&
-                boundaryDecay(levels)
-              ) {
-                continue;
-              }
-              const loud = levels.filter((p) => p.rms >= SPEECH_RMS).length >= SPEECH_WINDOWS;
-              writeWavSegment(file, wav, segment, startMs, endMs);
-              // Silence (VAD says no, or too quiet when no VAD is available) is never a gap.
-              if (!(await heard(segment, loud))) {
-                continue;
-              }
-              let result: CallNotesTranscription;
+      const scratch = fs.mkdtempSync(path.join(path.dirname(file), ".recover-"));
+      try {
+        const wav = readWavInfo(file),
+          duration = Math.ceil(wavDurationMs(wav));
+        const loudness = (a: number, b: number) => readWavRms(file, wav, a, b, 20);
+        const heardLive = live
+          .map(({ start, end }) => ({ start: start - offset, end: end - offset }))
+          .toSorted((a, b) => a.start - b.start);
+        // Partition the complement of the live ASR windows. Do not replay the whole
+        // file and dedupe by string: a repeated phrase may be a real second turn.
+        async function recover(start: number, end: number) {
+          const parts = utterances
+            ? cutAtPauses(loudness(start, end), start, end)
+            : [{ startMs: start, endMs: end }];
+          for (const part of parts) {
+            const length = part.endMs - part.startMs;
+            const count = Math.ceil(length / 24000);
+            const ranges = snapSpansToPauses(
+              Array.from({ length: count }, (_, i) => ({
+                startMs: part.startMs + Math.floor((length * i) / count),
+                endMs: part.startMs + Math.floor((length * (i + 1)) / count),
+              })),
+              loudness,
+            );
+            for (const { startMs, endMs } of ranges) {
+              const segment = path.join(scratch, "part.wav");
               try {
-                result = await transcribe(segment);
+                const levels = loudness(startMs, endMs);
+                if (!levels.some((p) => p.rms > 0)) {
+                  continue;
+                }
+                // A clipped final consonant can spill past a live ASR boundary.
+                // Do not independently decode a boundary-only burst followed by
+                // near-silence. Keep quiet and later speech eligible for VAD.
+                if (
+                  startMs === start &&
+                  start > 0 &&
+                  heardLive.some((turn) => turn.end === start && turn.end > turn.start) &&
+                  boundaryDecay(levels)
+                ) {
+                  continue;
+                }
+                const loud = levels.filter((p) => p.rms >= SPEECH_RMS).length >= SPEECH_WINDOWS;
+                writeWavSegment(file, wav, segment, startMs, endMs);
+                // Silence (VAD says no, or too quiet when no VAD is available) is never a gap.
+                if (!(await heard(segment, loud))) {
+                  continue;
+                }
+                let result: CallNotesTranscription;
+                try {
+                  result = await transcribe(segment);
+                } catch {
+                  result = { text: undefined, outcome: "failed" };
+                }
+                const text = result.text?.trim();
+                if (text) {
+                  speakers.add(speaker);
+                  turns.push({ startMs: offset + startMs, speaker: name(speaker), text });
+                } else if (result.outcome !== "empty") {
+                  // Plausible speech that recovery could not transcribe: label it honestly.
+                  gap(offset + startMs);
+                }
               } catch {
-                result = { text: undefined, outcome: "failed" };
+                // The recording itself could not be read or cut here, so speech cannot be ruled out.
+                gap(offset + startMs);
+              } finally {
+                fs.rmSync(segment, { force: true });
               }
-              const text = result.text?.trim();
-              if (text) {
-                turns.push({
-                  startMs,
-                  speaker: direct ? "Caller" : span.id ? name(span.id) : "Unknown",
-                  text,
-                });
-              } else if (result.outcome !== "empty") {
-                // Plausible speech that recovery could not transcribe: label it honestly.
-                gap(startMs);
-              }
-            } catch {
-              // The recording itself could not be read or cut here, so speech cannot be ruled out.
-              gap(startMs);
-            } finally {
-              fs.rmSync(segment, { force: true });
             }
           }
         }
-      }
-      let cursor = 0;
-      for (const { start, end } of covered.toSorted((a, b) => a.start - b.start)) {
-        if (start > cursor) {
-          await recover(cursor, start);
+        let cursor = 0;
+        for (const { start, end } of heardLive) {
+          if (start > cursor) {
+            await recover(cursor, start);
+          }
+          cursor = Math.max(cursor, end);
         }
-        cursor = Math.max(cursor, end);
+        if (cursor < duration) {
+          await recover(cursor, duration);
+        }
+      } catch {
+        gap(Math.max(0, offset));
+      } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
       }
-      if (cursor < duration) {
-        await recover(cursor, duration);
+    }
+    try {
+      for (const recording of recordings) {
+        await reconcile(recording);
       }
-    } catch {
-      gap(0);
     } finally {
       vad?.close();
-      fs.rmSync(scratch, { recursive: true, force: true });
     }
     turns.sort((a, b) => (a.startMs ?? 0) - (b.startMs ?? 0));
     return { turns, text: turns.map((t) => t.text).join("\n"), partial };
@@ -250,6 +290,8 @@ export function voiceNotes(
     human,
     played,
     finish,
+    /** After finish: everyone with a line in the transcript; undefined for an unknown member. */
+    speakers,
     get used() {
       return covered.length > 0 || turns.length > 0;
     },

@@ -1,4 +1,5 @@
-"""Private listening worker. stdin: 16 kHz mono s16le; stdout: JSONL."""
+"""Private listening worker. stdin: records of a stream id (uint32le) and 32 ms of its audio, 16 kHz mono s16le;
+stdout: JSONL."""
 import asyncio
 import base64
 import json
@@ -27,50 +28,61 @@ async def main():
     from pipecat.audio.vad.silero import SileroVADAnalyzer
     from pipecat.audio.vad.vad_analyzer import VADParams, VADState
 
-    # The default volume cutoff (0.6) and confidence (0.7) lose a quiet or detached last word.
-    vad = SileroVADAnalyzer(params=VADParams(confidence=0.3, start_secs=0.096, stop_secs=0.8, min_volume=0))
-    vad.set_sample_rate(16000)
-    # Smart Turn v3.2 ends a turn; 3 s of silence (Pipecat's default) always does.
-    turn = LocalSmartTurnAnalyzerV3()
-    turn.set_sample_rate(16000)
-    lead = deque(maxlen=12)  # short initial consonants precede the detected onset
-    segment = None
-    index = 0
-    emit('ready')
+    async def listen(stream, frames):
+        """Segments and turns of one speaker's audio; nothing here is shared with another stream."""
+        # The default volume cutoff (0.6) and confidence (0.7) lose a quiet or detached last word.
+        vad = SileroVADAnalyzer(params=VADParams(confidence=0.3, start_secs=0.096, stop_secs=0.8, min_volume=0))
+        vad.set_sample_rate(16000)
+        # Smart Turn v3.2 ends a turn; 3 s of silence (Pipecat's default) always does.
+        turn = LocalSmartTurnAnalyzerV3()
+        turn.set_sample_rate(16000)
+        lead = deque(maxlen=12)  # short initial consonants precede the detected onset
+        segment = None
+        index = 0
 
-    def send(frames, last):
-        emit('segment', first=last - len(frames), last=last,
-             pcm=base64.b64encode(b''.join(frames)).decode('ascii'))
+        def send(kind, frames, last, **fields):
+            emit(kind, stream=stream, first=last - len(frames), last=last,
+                 pcm=base64.b64encode(b''.join(frames)).decode('ascii'), **fields)
 
-    while len(audio := await asyncio.to_thread(sys.stdin.buffer.read, FRAME)) == FRAME:
-        index += 1
-        state = await vad.analyze_audio(audio)
-        ended = turn.append_audio(audio, state == VADState.SPEAKING)
-        if segment is None:
-            lead.append(audio)
-            if state == VADState.SPEAKING:
-                segment = list(lead)
-                lead.clear()
-        else:
-            segment.append(audio)
-            if state == VADState.QUIET:
-                # Keep the trailing pause: a last word too quiet for Silero is in it.
-                send(segment, index)
-                lead.extend(segment)  # a word that begins as the pause ends stays whole
-                segment = None
-                ended, _ = await turn.analyze_end_of_turn()
-            elif len(segment) < MAX_FRAMES:
-                if len(segment) % PEEK_EVERY == 0:
-                    recent = segment[-PEEK_FRAMES:]
-                    emit('peek', start=index - len(segment), first=index - len(recent), last=index,
-                         pcm=base64.b64encode(b''.join(recent)).decode('ascii'))
+        while audio := await frames.get():
+            index += 1
+            state = await vad.analyze_audio(audio)
+            ended = turn.append_audio(audio, state == VADState.SPEAKING)
+            if segment is None:
+                lead.append(audio)
+                if state == VADState.SPEAKING:
+                    segment = list(lead)
+                    lead.clear()
             else:
-                # Cut long speech at the quietest frame of its last 3 s; lose nothing.
-                cut = min(range(MAX_FRAMES - 94, MAX_FRAMES), key=lambda i: level(segment[i]))
-                send(segment[:cut], index - MAX_FRAMES + cut)
-                segment = segment[cut:]
-        if ended == EndOfTurnState.COMPLETE:
-            emit('end')
+                segment.append(audio)
+                if state == VADState.QUIET:
+                    # Keep the trailing pause: a last word too quiet for Silero is in it.
+                    send('segment', segment, index)
+                    lead.extend(segment)  # a word that begins as the pause ends stays whole
+                    segment = None
+                    ended, _ = await turn.analyze_end_of_turn()
+                elif len(segment) < MAX_FRAMES:
+                    if len(segment) % PEEK_EVERY == 0:
+                        send('peek', segment[-PEEK_FRAMES:], index, start=index - len(segment))
+                else:
+                    # Cut long speech at the quietest frame of its last 3 s; lose nothing.
+                    cut = min(range(MAX_FRAMES - 94, MAX_FRAMES), key=lambda i: level(segment[i]))
+                    send('segment', segment[:cut], index - MAX_FRAMES + cut)
+                    segment = segment[cut:]
+            if ended == EndOfTurnState.COMPLETE:
+                emit('end', stream=stream)
+
+    streams = {}
+    emit('ready')
+    async with asyncio.TaskGroup() as speakers:
+        while len(record := await asyncio.to_thread(sys.stdin.buffer.read, 4 + FRAME)) == 4 + FRAME:
+            stream = int.from_bytes(record[:4], 'little')
+            if stream not in streams:
+                streams[stream] = asyncio.Queue()
+                speakers.create_task(listen(stream, streams[stream]))
+            streams[stream].put_nowait(record[4:])
+        for frames in streams.values():
+            frames.put_nowait(None)
 
 
 def level(audio):
@@ -79,7 +91,7 @@ def level(audio):
 
 # Independent inference for each uncovered span. No volume gate: a quiet
 # syllable can be speech even when louder background hiss is not.
-def recover():
+def recover(rate):
     import struct
     import numpy as np
     from importlib.resources import files
@@ -92,8 +104,8 @@ def recover():
         if not 0 < size <= 5760000 or size % 2:
             raise ValueError('invalid PCM')
         samples = np.frombuffer(stream.read(size), dtype='<i2').astype(np.float32)
-        # The private recorder and the agent prefix tee both use 48 kHz mono.
-        samples = samples[:len(samples) // 3 * 3].reshape(-1, 3).mean(axis=1)
+        step = rate // 16000
+        samples = samples[:len(samples) // step * step].reshape(-1, step).mean(axis=1)
         samples -= samples.mean() if samples.size else 0
         samples *= 0.7 / max(1, np.abs(samples).max(initial=0))
         samples = np.pad(samples, (512, 1024 - len(samples) % 512))
@@ -108,7 +120,7 @@ def recover():
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--recover']:
-        recover()
+    if sys.argv[1:2] == ['--recover']:
+        recover(int(sys.argv[2]))
     else:
         asyncio.run(main())

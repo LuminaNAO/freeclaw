@@ -3,9 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { it, expect, vi } from "vitest";
+import { recordStream } from "./recorder.js";
 import { voiceNotes } from "./voice-notes.js";
 import { recoveryDetector } from "./voice-worker.js";
-import { wavHeader } from "./wav.js";
+import { readWavInfo, wavDurationMs, wavHeader } from "./wav.js";
 it.each([true, false])(
   "reconciles only uncovered audio including the final turn (direct=%s)",
   async (direct) => {
@@ -34,11 +35,14 @@ it.each([true, false])(
       const prefix = vi.fn(async () => "partial");
       notes.played(6100, Buffer.alloc(1920), "I’m listening", prefix);
       notes.played(6600, Buffer.alloc(1920), undefined, prefix);
-      const result = await notes.finish(file, [], direct, async (segment) => {
-        const pcm = fs.readFileSync(segment).subarray(44);
-        expect(pcm).toHaveLength(32000);
-        return pcm[0] === 1 ? { text: undefined, outcome: "failed" } : { text: `turn ${pcm[0]}` };
-      });
+      const result = await notes.finish(
+        [{ file, stream: 0, startMs: 0, utterances: !direct }],
+        async (segment) => {
+          const pcm = fs.readFileSync(segment).subarray(44);
+          expect(pcm).toHaveLength(32000);
+          return pcm[0] === 1 ? { text: undefined, outcome: "failed" } : { text: `turn ${pcm[0]}` };
+        },
+      );
       expect(result.partial).toBe(true);
       expect(result.turns.map((t) => [t.startMs, t.text])).toEqual([
         [0, "[transcript gap]"],
@@ -105,8 +109,12 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON).each([true, false])(
       const notes = voiceNotes(
         0,
         () => "Peer",
-        () =>
-          recoveryDetector(process.env.CALL_VOICE_PYTHON!, path.resolve("scripts/call-voice.py")),
+        (rate) =>
+          recoveryDetector(
+            process.env.CALL_VOICE_PYTHON!,
+            path.resolve("scripts/call-voice.py"),
+            rate,
+          ),
       );
       notes.human(1000, 2000, "peer", "first");
       notes.human(3000, 4000, "peer", "second");
@@ -115,7 +123,10 @@ it.skipIf(!process.env.CALL_VOICE_PYTHON).each([true, false])(
           ? "quiet words"
           : "invented",
       }));
-      const result = await notes.finish(file, [], direct, asr);
+      const result = await notes.finish(
+        [{ file, stream: 0, startMs: 0, utterances: !direct }],
+        asr,
+      );
       expect(result.text).toBe("first\nsecond\nquiet words");
       expect(asr).toHaveBeenCalledTimes(1);
       expect(result.text).not.toContain("invented");
@@ -207,7 +218,10 @@ it.each([
         : { text: undefined, outcome: asr };
     });
     for (const direct of [true, false]) {
-      const result = await notes(detector).finish(file, [], direct, transcribe);
+      const result = await notes(detector).finish(
+        [{ file, stream: 0, startMs: 0, utterances: !direct }],
+        transcribe,
+      );
       expect(result.text).not.toContain("[transcript gap]");
       expect(result.text).not.toContain("invented");
       expect(result.turns.at(-1)?.text).toBe("interactive mode off");
@@ -255,7 +269,7 @@ it.each([
       }
       throw new Error("recogniser down");
     });
-    const result = await notes.finish(file, [], true, transcribe);
+    const result = await notes.finish([{ file, stream: 0, startMs: 0 }], transcribe);
     const gaps = result.turns.filter((t) => t.text === "[transcript gap]");
     expect(gaps.map((t) => t.startMs)).toEqual([40000, 60000]);
     expect(result.partial).toBe(true);
@@ -280,7 +294,7 @@ it("recovers loud speech through the loudness fallback when the VAD cannot start
     );
     notes.human(0, 70000, "peer", "earlier");
     const transcribe = vi.fn(async () => ({ text: "late words", outcome: "transcribed" as const }));
-    const result = await notes.finish(file, [], true, transcribe);
+    const result = await notes.finish([{ file, stream: 0, startMs: 0 }], transcribe);
     expect(result.turns.map((t) => [t.startMs, t.text])).toEqual([
       [0, "earlier"],
       [70000, "late words"],
@@ -309,7 +323,7 @@ it.each([0, 2])(
       );
       notes.human(0, 1000, "peer", "When is the launch?");
       const asr = vi.fn(async () => ({ text: "Much." }));
-      const result = await notes.finish(file, [], true, asr);
+      const result = await notes.finish([{ file, stream: 0, startMs: 0 }], asr);
       expect(result.text).toBe("When is the launch?");
       expect(asr).not.toHaveBeenCalled();
     } finally {
@@ -358,7 +372,7 @@ it.each([false, true])(
       );
       notes.human(0, 1000, "alice", "Question?");
       const asr = vi.fn(async () => ({ text: later ? "quiet answer" : "the" }));
-      const result = await notes.finish(file, [], false, asr);
+      const result = await notes.finish([{ file, stream: 0, startMs: 0, utterances: true }], asr);
       expect(result.text).toBe(later ? "Question?\nquiet answer" : "Question?");
       expect(asr).toHaveBeenCalledTimes(later ? 1 : 0);
     } finally {
@@ -366,3 +380,51 @@ it.each([false, true])(
     }
   },
 );
+
+it("rebuilds a group call from each speaker's own stream, in spoken order", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "streams-"));
+  try {
+    const epoch = 1_700_000_000_000;
+    const loud = (ms: number) => {
+      const pcm = Buffer.alloc(ms * 32);
+      for (let i = 0; i < pcm.length; i += 2) {
+        pcm.writeInt16LE(Math.round(6000 * Math.sin(i / 7)), i);
+      }
+      return pcm;
+    };
+    const record = (stream: number, speaker: string | undefined, from: number, at: number[]) => {
+      const file = path.join(dir, `stream-${stream}.wav`);
+      const out = recordStream(file, epoch + from);
+      for (const start of at) {
+        out.write(epoch + start, loud(1000));
+      }
+      out.close();
+      return { file, stream, speaker, startMs: from, utterances: true };
+    };
+    // Ann speaks at 0 and 8 s, Bob at 0.5 s (over Ann) and 4 s; an unknown device at 6 s.
+    const recordings = [
+      record(32, "ann", 0, [0, 8000]),
+      record(64, "bob", 500, [500, 4000]),
+      record(96, undefined, 6000, [6000]),
+    ];
+    const notes = voiceNotes(epoch, (id) => id ?? "Unknown");
+    // Bob's first words were recognised live, before the tunnel knew who he was.
+    notes.human(epoch + 500, epoch + 1500, undefined, "live words", 64);
+    const result = await notes.finish(recordings, async (segment) => ({
+      text: `${Math.round(wavDurationMs(readWavInfo(segment)) / 100) / 10} s`,
+    }));
+    const lines = result.turns.map((t) => [Math.round(t.startMs! / 500) / 2, t.speaker, t.text]);
+    expect(lines.map(([at, who]) => [at, who])).toEqual([
+      [0, "ann"],
+      [0.5, "bob"],
+      [3.5, "bob"],
+      [6, "Unknown"],
+      [7.5, "ann"],
+    ]);
+    expect(lines[1][2]).toBe("live words");
+    expect(notes.speakers).toEqual(new Set(["ann", "bob", undefined]));
+    expect(result.partial).toBe(false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

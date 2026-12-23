@@ -99,6 +99,24 @@ function fakeSource(id: string, opts: { live?: () => boolean; acceptFails?: bool
   return { source, actions, kinds: () => actions.map((a) => a.action) };
 }
 
+/** `ms` of loud audio on one device's stream, in the tunnel's 20 ms pieces. */
+function speak(
+  sink: (event: CallSourceEvent) => void,
+  stream: number,
+  participantId: string | undefined,
+  at: number,
+  ms = 1000,
+) {
+  const pcm = Buffer.alloc(640);
+  for (let i = 0; i < pcm.length; i += 2) {
+    pcm.writeInt16LE(i % 8 < 4 ? 6000 : -6000, i);
+  }
+  for (let t = 0; t < ms; t += 20) {
+    sink({ type: "audio", callId: "g1", stream, participantId, at: at + t, pcm });
+  }
+}
+const silentVoice = { stop: () => {}, hear: () => {}, gone: () => {} };
+
 const direct = (id = PEER): CallConversation => ({ kind: "direct", peer: { id } });
 const group = (groupId = GROUP): CallConversation => ({
   kind: "group",
@@ -574,6 +592,7 @@ describe("call notes core: group calls", () => {
       ],
     });
     await t.core.idle();
+    speak(sink, 32, ALICE, 1_700_000_000_000);
     t.advance(65_000);
     sink({ type: "ended", callId: "g1", reason: "empty" });
     await t.core.idle();
@@ -585,8 +604,7 @@ describe("call notes core: group calls", () => {
     expect(t.posts).toEqual([]);
     expect(t.turns).toHaveLength(1);
     expect(t.turns[0]?.to).toMatchObject(group());
-    expect(t.turnTexts()[0]).toContain("Warning: speaker attribution unavailable");
-    expect(t.turnTexts()[0]).toContain("please move the budget meeting to thursday");
+    expect(t.turnTexts()[0]).toContain("Alice: please move the budget meeting to thursday");
   });
 
   it("a group listed nowhere is joined when its starter may message the agent there", async () => {
@@ -610,17 +628,13 @@ describe("call notes core: group calls", () => {
     expect(s.kinds()).toEqual(["decline"]);
   });
 
-  it("speaker turns: the recording is cut by the speaking timeline and labelled by name", async () => {
-    const said: Record<number, string> = { 0: "hello everyone", 1: "hi alice", 2: "let us start" };
-    let index = 0;
-    const segments: Array<{ file: string; seconds: number }> = [];
+  it("labels every line with the member whose stream it came from, also when they overlap", async () => {
+    const epoch = 1_700_000_000_000;
     const t = setup({
-      recorderSeconds: 9,
-      transcribe: async ({ filePath }) => {
-        const size = fs.statSync(filePath).size;
-        segments.push({ file: path.basename(filePath), seconds: (size - 44) / 96_000 });
-        return { text: said[index++], outcome: "transcribed" };
-      },
+      transcribe: async ({ filePath }) => ({
+        text: path.basename(path.dirname(filePath)).startsWith(".recover-") ? "words" : "whole",
+        outcome: "transcribed",
+      }),
     });
     const s = fakeSource("group");
     const sink = t.core.attach(s.source);
@@ -635,113 +649,35 @@ describe("call notes core: group calls", () => {
       ],
     });
     await t.core.idle();
-    sink({ type: "speaking", callId: "g1", participantId: ALICE, speaking: true });
-    t.advance(3_000);
-    sink({ type: "speaking", callId: "g1", participantId: ALICE, speaking: false });
-    sink({ type: "speaking", callId: "g1", participantId: BOB, speaking: true });
-    t.advance(3_000);
-    sink({ type: "speaking", callId: "g1", participantId: ALICE, speaking: true });
-    t.advance(3_000);
+    speak(sink, 32, ALICE, epoch, 4000);
+    speak(sink, 64, BOB, epoch + 2000, 1000);
+    speak(sink, 32, ALICE, epoch + 9000);
+    // Never named by the source: "Member <hash>", never unlabelled. An unknown device says so.
+    speak(sink, 96, "d5d5d5d5-0000-4000-8000-000000000005", epoch + 6000);
+    speak(sink, 128, undefined, epoch + 7000);
+    t.advance(10_000);
     sink({ type: "ended", callId: "g1" });
     await t.core.idle();
-    expect(segments).toEqual([
-      { file: "turn-0.wav", seconds: 3 },
-      { file: "turn-1.wav", seconds: 3 },
-      { file: "turn-2.wav", seconds: 3 },
-    ]);
-    expect(t.files).toHaveLength(1);
-    expect(t.posts).toEqual([]);
-    expect(t.turns).toHaveLength(1);
-    const raw = t.turnTexts()[0];
-    expect(raw).toContain(
-      "Call transcript (2023-11-14 22:13 UTC, 0:09, Alice, Bob)\n\n" +
-        "[0:00] Alice: hello everyone\n[0:03] Bob: hi alice\n[0:06] Alice: let us start\n",
+    // No mixed recording: each speaker has their own.
+    expect(t.recorder.started).toEqual([]);
+    expect(t.turnTexts()[0]).toContain(
+      "Call transcript (2023-11-14 22:13 UTC, 0:10, Alice, Bob, Member 4bae)\n\n" +
+        "[0:00] Alice: words\n[0:02] Bob: words\n[0:06] Member 4bae: words\n" +
+        "[0:07] Unknown: words\n[0:09] Alice: words\n",
     );
-    // Segments are temporary; the whole call directory is gone after success.
+    // The whole call directory is gone after success.
     expect(fs.existsSync(path.join(root, "call-notes", "g1"))).toBe(false);
   });
 
-  it("without speaking events: one block plus who was in the call, and a warning line", async () => {
-    const t = setup();
-    const sink = t.core.attach(fakeSource("group").source);
-    sink(offered("g1", group()));
-    sink({ type: "connected", callId: "g1" });
-    sink({ type: "participants", callId: "g1", list: [{ id: ALICE, name: "Alice" }] });
-    sink({ type: "participants", callId: "g1", list: [{ id: BOB }] });
-    sink({ type: "ended", callId: "g1" });
-    await t.core.idle();
-    expect(t.transcribe).toHaveBeenCalledTimes(1);
-    expect(t.files).toHaveLength(1);
-    expect(t.turnTexts()[0]).toContain(
-      "Call transcript (2023-11-14 22:13 UTC, 0:00, Alice, Member bdbb)\n\n" +
-        "Warning: speaker attribution unavailable (the call reported no speaking events); the transcript is one block.\n\n" +
-        "please move the budget meeting to thursday\n",
-    );
-  });
-
-  it("a 1:1 call is never split and never carries the attribution warning", async () => {
+  it("a 1:1 call is one recording", async () => {
     const t = setup();
     const sink = t.core.attach(fakeSource("direct").source);
     sink(offered("7"));
     sink({ type: "connected", callId: "7" });
     sink({ type: "ended", callId: "7" });
     await t.core.idle();
-    expect(t.files[0]?.body).not.toContain("Warning");
-    expect(t.turnTexts()[0]).not.toContain("Warning");
-  });
-
-  it("§6.8: three members' turns are labelled; a speaker with no name is a stable Member hash; agoMs dates the edge", async () => {
-    const said = ["good morning", "morning", "who is that", "just me"];
-    let index = 0;
-    const cuts: number[] = [];
-    const t = setup({
-      recorderSeconds: 12,
-      transcribe: async ({ filePath }) => {
-        cuts.push((fs.statSync(filePath).size - 44) / 96_000);
-        return { text: said[index++], outcome: "transcribed" };
-      },
-    });
-    const CAROL = "c4c4c4c4-0000-4000-8000-000000000004";
-    const STRANGER = "d5d5d5d5-0000-4000-8000-000000000005";
-    const sink = t.core.attach(fakeSource("group").source);
-    sink(offered("g1", group()));
-    sink({ type: "connected", callId: "g1" });
-    sink({
-      type: "participants",
-      callId: "g1",
-      list: [
-        { id: ALICE, name: "Alice" },
-        { id: BOB, name: "Bob" },
-        { id: CAROL, name: "Carol" },
-      ],
-    });
-    await t.core.idle();
-    const speak = (id: string, on: boolean, agoMs?: number) =>
-      sink({ type: "speaking", callId: "g1", participantId: id, speaking: on, agoMs });
-    speak(ALICE, true);
-    t.advance(3_400);
-    // Bob started 400 ms before the line (the tunnel's debounce): his turn starts at 3 s.
-    speak(BOB, true, 400);
-    t.advance(2_600);
-    speak(CAROL, true);
-    t.advance(3_000);
-    // Never named by the source: "Member <hash>", the same label on every line, never unlabelled.
-    speak(STRANGER, true);
-    t.advance(3_000);
-    sink({ type: "ended", callId: "g1" });
-    await t.core.idle();
-    expect(cuts).toEqual([3, 3, 3, 3]);
-    expect(t.turnTexts()[0]).toContain(
-      "Call transcript (2023-11-14 22:13 UTC, 0:12, Alice, Bob, Carol, Member 4bae)\n\n" +
-        "[0:00] Alice: good morning\n[0:03] Bob: morning\n[0:06] Carol: who is that\n[0:09] Member 4bae: just me\n",
-    );
-    // Every transcript line is labelled.
-    const parts = t.turnTexts()[0].trimEnd().split("\n\n");
-    expect(parts.at(-1)).toMatch(/^Agent notes: /u);
-    const body = parts.at(-2) ?? "";
-    for (const line of body.trim().split("\n")) {
-      expect(line).toMatch(/^\[\d+:\d{2}\] (Alice|Bob|Carol|Member 4bae): \S/);
-    }
+    expect(t.recorder.started).toHaveLength(1);
+    expect(t.files[0]?.body).toContain("budget meeting");
   });
 
   it("one call at a time across sources; maxMinutes applies to group calls", async () => {
@@ -830,11 +766,12 @@ it("voice failure does not stop the independent recording, and the transcript is
 });
 
 it("posts interactive group notes as one document and prompts the session once", async () => {
-  const t = setup({ startVoice: () => () => {} });
+  const t = setup({ startVoice: () => silentVoice });
   const sink = t.core.attach(fakeSource("group").source);
   sink(offered("g1", group()));
   sink({ type: "connected", callId: "g1" });
   await t.core.idle();
+  speak(sink, 32, ALICE, 1_700_000_000_000);
   t.advance(65000);
   sink({ type: "ended", callId: "g1", reason: "empty" });
   await t.core.idle();
@@ -853,7 +790,7 @@ it.each([direct(), group()])(
     const t = setup({
       startVoice: ({ hangup }) => {
         end = hangup;
-        return () => {};
+        return silentVoice;
       },
     });
     const src = fakeSource(conversation.kind);
@@ -877,54 +814,51 @@ it.each([direct(), group()])(
   },
 );
 
-it.each(["direct", "group"])(
-  "aligns %s repeated control tails with WAV start before recorder readiness",
-  async (kind) => {
-    const epoch = 1700000000000;
-    let now = epoch;
-    const recorder = fakeRecorder(12);
-    const t = setup({
-      now: () => now,
-      startRecorder: async (params) => {
-        const capture = await recorder.start(params);
-        const wav = wavBytes(12);
-        // Each last 150 ms is loud enough for recovery to misread as a separate word.
-        for (const end of [2000, 4000, 6000, 8000, 10000]) {
-          wav.fill(4, 44 + (end - 150) * 96, 44 + end * 96);
-        }
-        fs.writeFileSync(params.filePath, wav);
-        now += 150; // parec startup liveness check, while audio is already recording
-        return capture;
-      },
-      startVoice: ({ notes }) => {
-        for (const end of [2000, 4000, 6000, 8000, 10000]) {
-          notes.human(
-            epoch + end - 1000,
-            epoch + end,
-            PEER,
-            end % 4000 ? "interactive mode on" : "interactive mode off",
-          );
-        }
-        return () => {};
-      },
-    });
-    const sink = t.core.attach(fakeSource(kind).source);
-    sink(offered("42", kind === "direct" ? direct() : group()));
-    sink({ type: "connected", callId: "42" });
-    await t.core.idle();
-    now = epoch + 12000;
-    sink({ type: "ended", callId: "42" });
-    await t.core.idle();
-    expect(t.transcribe).not.toHaveBeenCalled();
-    expect(t.files[0].body.match(/interactive mode (?:on|off)/gu)).toEqual([
-      "interactive mode on",
-      "interactive mode off",
-      "interactive mode on",
-      "interactive mode off",
-      "interactive mode on",
-    ]);
-  },
-);
+it("aligns repeated control tails with WAV start before recorder readiness", async () => {
+  const epoch = 1700000000000;
+  let now = epoch;
+  const recorder = fakeRecorder(12);
+  const t = setup({
+    now: () => now,
+    startRecorder: async (params) => {
+      const capture = await recorder.start(params);
+      const wav = wavBytes(12);
+      // Each last 150 ms is loud enough for recovery to misread as a separate word.
+      for (const end of [2000, 4000, 6000, 8000, 10000]) {
+        wav.fill(4, 44 + (end - 150) * 96, 44 + end * 96);
+      }
+      fs.writeFileSync(params.filePath, wav);
+      now += 150; // parec startup liveness check, while audio is already recording
+      return capture;
+    },
+    startVoice: ({ notes }) => {
+      for (const end of [2000, 4000, 6000, 8000, 10000]) {
+        notes.human(
+          epoch + end - 1000,
+          epoch + end,
+          PEER,
+          end % 4000 ? "interactive mode on" : "interactive mode off",
+        );
+      }
+      return silentVoice;
+    },
+  });
+  const sink = t.core.attach(fakeSource("direct").source);
+  sink(offered("42", direct()));
+  sink({ type: "connected", callId: "42" });
+  await t.core.idle();
+  now = epoch + 12000;
+  sink({ type: "ended", callId: "42" });
+  await t.core.idle();
+  expect(t.transcribe).not.toHaveBeenCalled();
+  expect(t.files[0].body.match(/interactive mode (?:on|off)/gu)).toEqual([
+    "interactive mode on",
+    "interactive mode off",
+    "interactive mode on",
+    "interactive mode off",
+    "interactive mode on",
+  ]);
+});
 
 it.each([
   { conversation: direct(), posted: true },
@@ -950,7 +884,7 @@ it.each([
         notes.outcome(1, "played");
         notes.played(epoch + 500, Buffer.alloc(2), "The invoice is sent.", async () => "");
         notes.human(epoch + 600, epoch + 1000, PEER, "and tell Bob");
-        return () => {};
+        return silentVoice;
       },
     });
     const sink = t.core.attach(fakeSource(conversation.kind).source);
@@ -975,7 +909,7 @@ it.each([
 );
 
 it.each([true, false])(
-  "a group prompt runs as the least trusted member who may have spoken (unknown speaker=%s)",
+  "a group prompt runs as the least trusted member who spoke (unknown speaker=%s)",
   async (unknown) => {
     const epoch = 1_700_000_000_000;
     const trust: Record<string, number> = { [ALICE]: 4, [BOB]: 3, [PEER]: 2 };
@@ -983,10 +917,6 @@ it.each([true, false])(
       checkConversation: async (c) => {
         const level = trust[(c.kind === "group" && c.startedBy?.id) || ALICE];
         return level ? { allowed: true, trust: level } : { allowed: false, reason: "trust" };
-      },
-      startVoice: ({ notes }) => {
-        notes.human(epoch, epoch + 1000, unknown ? undefined : BOB, "please book a room");
-        return () => {};
       },
     });
     const sink = t.core.attach(fakeSource("group").source);
@@ -997,10 +927,9 @@ it.each([true, false])(
       callId: "g1",
       list: [ALICE, BOB, PEER, STRANGER].map((id) => ({ id })),
     });
-    for (const id of [ALICE, BOB]) {
-      sink({ type: "speaking", callId: "g1", participantId: id, speaking: true });
-    }
     await t.core.idle();
+    speak(sink, 32, ALICE, epoch);
+    speak(sink, 64, unknown ? undefined : BOB, epoch + 2000);
     sink({ type: "ended", callId: "g1" });
     await t.core.idle();
     expect(t.turns).toHaveLength(1);
@@ -1008,3 +937,22 @@ it.each([true, false])(
     expect(t.turnTexts()[0].includes("Not permitted to ask")).toBe(unknown);
   },
 );
+
+it("hands each speaker's live audio to the listener with their name and time", async () => {
+  const hear = vi.fn(),
+    gone = vi.fn();
+  const t = setup({ startVoice: () => ({ ...silentVoice, hear, gone }) });
+  const sink = t.core.attach(fakeSource("group").source);
+  sink(offered("g1", group()));
+  sink({ type: "connected", callId: "g1" });
+  await t.core.idle();
+  speak(sink, 32, ALICE, 1_700_000_000_000, 20);
+  speak(sink, 64, BOB, 1_700_000_000_010, 20);
+  sink({ type: "audioEnd", callId: "g1", stream: 32 });
+  expect(hear.mock.calls.map(([stream, who, at]) => [stream, who, at])).toEqual([
+    [32, ALICE, 1_700_000_000_000],
+    [64, BOB, 1_700_000_000_010],
+  ]);
+  expect(gone).toHaveBeenCalledExactlyOnceWith(32);
+  await t.core.stop();
+});

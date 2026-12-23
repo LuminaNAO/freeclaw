@@ -340,16 +340,16 @@ export function startSignalCallNotes(params: {
   }
   const core: CallNotesCore = createCallNotesCore({
     recoveryDetector: configured
-      ? () => recoveryDetector(settings.python, settings.worker)
+      ? (rate) => recoveryDetector(settings.python, settings.worker, rate)
       : undefined,
     startVoice: !configured
       ? undefined
       : ({ callId, conversation, outputDevice, inputDevice, notes, hangup }) => {
           let stopped = false;
-          let close: (() => Promise<void>) | undefined;
+          let listener: ReturnType<typeof startVoiceWorker> | undefined;
           const stop = () => {
             stopped = true;
-            return close?.();
+            return listener?.close();
           };
           const fail = (reason: string) => {
             if (!stopped) {
@@ -365,9 +365,7 @@ export function startSignalCallNotes(params: {
               const port =
                 conversation.kind === "group"
                   ? groupSource?.voicePort(callId)
-                  : directVoice(inputDevice ?? "", conversation.peer.id, () =>
-                      fail("private input"),
-                    );
+                  : directVoice(inputDevice ?? "", () => fail("private input"));
               if (!port) {
                 fail("missing group voice port");
                 return;
@@ -394,10 +392,13 @@ export function startSignalCallNotes(params: {
                     ? group.transcribe({ filePath, groupId: conversation.groupId })
                     : direct.transcribe({ filePath, peer: requirePeer(conversation) }),
               });
-              close = startVoiceWorker({
+              listener = startVoiceWorker({
                 python: settings.python,
                 worker: settings.worker,
-                outputDevice,
+                monitor:
+                  conversation.kind === "direct"
+                    ? { outputDevice: outputDevice ?? "", speaker: conversation.peer.id }
+                    : undefined,
                 port,
                 ops: {
                   ...ops,
@@ -414,7 +415,11 @@ export function startSignalCallNotes(params: {
               });
             })
             .catch(() => fail("check voice configuration and private devices"));
-          return stop;
+          return {
+            stop,
+            hear: (...audio) => listener?.hear(...audio),
+            gone: (stream) => listener?.gone(stream),
+          };
         },
     checkConversation: params.checkCallConversation,
     maxCallMs: overrides?.maxCallMs ?? maxMinutes * 60_000,

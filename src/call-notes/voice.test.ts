@@ -8,6 +8,7 @@ import {
   type VoiceOps,
 } from "./voice.js";
 
+const STREAMS: Record<string, number> = { ann: 1, bob: 2, stranger: 3 };
 type On = Parameters<VoiceAgent["answer"]>[1];
 /** 60 ms of speech per sentence unless it contains "long" (2 s). */
 function call(
@@ -15,7 +16,7 @@ function call(
 ) {
   const spoken: string[] = [];
   const cut: string[] = [];
-  const turns: { text: string; speaker?: string; candidates: string[] }[] = [];
+  const turns: { text: string; speaker: string }[] = [];
   const outcomes: string[] = [];
   const close = vi.fn(async () => {});
   const seed = vi.fn<VoiceOps["seed"]>(async () => ({
@@ -30,10 +31,10 @@ function call(
     tool = vi.fn();
   let at = Date.now();
   const session = createVoiceSession(
-    { frame: () => {}, stop: () => {}, attribute: () => ({ candidates: [] }) },
+    { frame: () => {}, stop: () => {} },
     {
       name: "River",
-      allowed: async (ids) => !ids.includes("stranger"),
+      allowed: async (id) => id !== "stranger",
       transcribe: async () => "",
       synthesize: async (text) => Buffer.alloc(text.includes("long") ? 192000 : 5760),
       played: (_at, _pcm, text) => void (text ? spoken : cut).push(text ?? "cut"),
@@ -48,11 +49,12 @@ function call(
   );
   const segment = (text: string, speaker = "ann") => {
     at = Math.max(at + 1, Date.now());
-    session.heard({ text, speaker, candidates: [speaker], from: at, to: at + 1 });
+    session.heard({ stream: STREAMS[speaker], text, speaker, from: at, to: at + 1 });
   };
+  const end = (speaker = "ann") => session.endTurn(STREAMS[speaker]);
   const say = (text: string, speaker?: string) => {
     segment(text, speaker);
-    session.endTurn();
+    end(speaker);
   };
   const until = (check: () => void) => vi.waitFor(check, { timeout: 4000, interval: 5 });
   const ready = (n = 1) =>
@@ -60,6 +62,7 @@ function call(
   return {
     session,
     segment,
+    end,
     say,
     until,
     ready,
@@ -123,23 +126,53 @@ it("seeds once with the call so far, keeps speech from loading, then sends only 
   expect(c.turns.map((t) => t.text)).toEqual(["what is the code", "and now"]);
 });
 
-it("sends the fragments of one turn as one message with every candidate", async () => {
+it("sends each speaker's own turn, also when they talk at the same time", async () => {
   const c = call();
   c.say("interactive mode on");
   await c.ready();
   c.segment("I was thinking and");
+  c.segment("no", "bob");
+  c.end("bob");
   c.segment("um maybe Tuesday");
-  c.session.endTurn();
-  c.segment("yes");
-  c.session.heard({ text: "no", candidates: ["bob", "cat"], from: 1, to: 2 });
-  c.session.endTurn();
+  c.end();
   await c.until(() => expect(c.turns).toHaveLength(2));
-  expect(c.turns[0]).toMatchObject({ text: "I was thinking and um maybe Tuesday", speaker: "ann" });
-  expect(c.turns[1]).toMatchObject({
-    text: "ann: yes\nUnknown: no",
-    speaker: undefined,
-    candidates: ["ann", "bob", "cat"],
+  expect(c.turns).toMatchObject([
+    { text: "no", speaker: "bob" },
+    { text: "I was thinking and um maybe Tuesday", speaker: "ann" },
+  ]);
+});
+
+it("hears a command across one speaker's segments while another person talks", async () => {
+  const c = call((_, on) => on.text("A long tale.", true));
+  c.say("interactive mode on");
+  await c.ready();
+  c.say("story");
+  await delay(100);
+  c.segment("please stop");
+  c.segment("yes", "bob");
+  await delay(50);
+  expect(c.cut).toEqual([]);
+  c.segment("talking");
+  await c.until(() => expect(c.cut).toHaveLength(1));
+});
+
+it("cuts on unfinished speech although someone who began later has already finished", async () => {
+  const c = call((_, on) => on.text("A long tale.", true));
+  c.say("interactive mode on");
+  await c.ready();
+  c.say("story");
+  await delay(100);
+  const from = Date.now();
+  await delay(20);
+  c.segment("yes", "bob");
+  await c.session.peek({
+    stream: STREAMS.ann,
+    speaker: "ann",
+    text: "stop talking",
+    from,
+    to: from + 1,
   });
+  await c.until(() => expect(c.cut).toHaveLength(1));
 });
 
 it.each(["stop speaking", "stop talking"])("%s cuts everything being said", async (command) => {
@@ -166,7 +199,7 @@ it.each(["stop speaking", "stop talking", "just listen", "interactive mode off"]
   async (command) => {
     const c = call((_, on) => on.text("A long tale. The end.", true));
     const part = (text: string, id = "ann") =>
-      c.session.peek({ text, speaker: id, candidates: [id], from, to: from + 1 });
+      c.session.peek({ stream: STREAMS[id], text, speaker: id, from, to: from + 1 });
     c.say("interactive mode on");
     await c.ready();
     await c.until(() => expect(c.session.replying()).toBe(false));
@@ -199,12 +232,12 @@ it("cuts an answer that is still being prepared, but not the answer to the same 
   c.say("another");
   await c.until(() => expect(c.turns).toHaveLength(1));
   const from = Date.now() + 1000;
-  const segment = { speaker: "ann", candidates: ["ann"], from, to: from + 2 };
+  const segment = { stream: STREAMS.ann, speaker: "ann", from, to: from + 2 };
   await c.session.peek({ ...segment, text: "stop talking" });
   answer();
   await c.until(() => expect(c.outcomes).toEqual(["interrupted", "interrupted"]));
   c.session.heard({ ...segment, text: "stop talking and what is next" });
-  c.session.endTurn();
+  c.end();
   await c.session.peek({ ...segment, text: "stop talking" });
   await c.until(() => expect(c.outcomes.at(-1)).toBe("played"));
   expect(c.spoken.filter((s) => !s.includes("nteractive") && s !== "I'm listening")).toEqual([
@@ -307,7 +340,7 @@ it.each(["interactive mode off", "hang up the call", "hangup the call"])(
   },
 );
 
-it("notes everyone but acts only when a candidate may use the agent", async () => {
+it("notes everyone but acts only for a speaker who may use the agent", async () => {
   const c = call();
   c.say("interactive mode on", "stranger");
   await delay(50);

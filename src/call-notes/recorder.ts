@@ -1,13 +1,14 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { wavHeader } from "./wav.js";
 
 /**
  * signal-call-notes §3 "Recording": `ffmpeg` records the call tunnel's output-device monitor (the
  * remote person's voice) to a WAV file. Fixed argv, no shell, runs as the gateway's user. The
  * tunnel's input device is never touched.
  *
- * Positions in the file are the times of the call: live lines and speaking edges are matched to
+ * Positions in the file are the times of the call: live lines are matched to
  * them. An audio server that stalls delivers nothing for that time, so packets are dated by the
  * clock and the hole is written as silence. Plain `parec` closes the hole, and everything after
  * it moves earlier in the file for the rest of the call.
@@ -163,5 +164,30 @@ async function startRecorderProcess(
       }
       return await exited;
     },
+  };
+}
+
+/** Records one speaker's 16 kHz stream. Positions in the file are times of the call. */
+export function recordStream(filePath: string, startedAt: number) {
+  ensurePrivateDir(path.dirname(filePath));
+  const fd = fs.openSync(
+    filePath,
+    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+    0o600,
+  );
+  const format = {
+    dataOffset: 44,
+    dataBytes: 0,
+    sampleRate: 16_000,
+    channels: 1,
+    bitsPerSample: 16,
+  };
+  fs.writeSync(fd, wavHeader(format, 0x7fff_0000)); // read to the end of the file
+  return {
+    write: (at: number, pcm: Buffer) => {
+      const position = 44 + Math.max(0, Math.round((at - startedAt) * 16)) * 2;
+      fs.writeSync(fd, pcm, 0, pcm.length, position);
+    },
+    close: () => fs.closeSync(fd),
   };
 }

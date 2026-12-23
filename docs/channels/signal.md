@@ -346,12 +346,12 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
 - **Trigger:** signal-cli's `groupCallUpdate` in a group the agent is in. A call whose starter the group policy
   refuses (or `groupPolicy: "disabled"`) is never joined; the log says why. Without `groupTunnelBin` no group call is
   joined.
-- **Speakers:** every transcript line names its speaker. The group tunnel reports who is speaking, from Signal's
-  audio levels, debounced. The recording is cut into turns by that timeline, and each line of the transcript file
-  reads `[m:ss] Name: text`, where `m:ss` is when the turn started in the call. Names come from the group's member
-  list (profile name, then contact name). A speaker with no known name is `Unknown`. When the call reported no
-  speaking at all, the file is one block, its header lists who was in the call, and a warning line says that
-  speaker attribution was unavailable and why.
+- **Speakers:** every transcript line names its speaker. The group tunnel hands over each device's audio separately,
+  together with the member it belongs to, so the name comes from the audio stream itself, also when people talk at the
+  same time. Each line reads `[m:ss] Name: text`, where `m:ss` is when the words started in the call. Names come from
+  the group's member list (profile name, then contact name). A device whose member is not known is `Unknown`; the agent
+  notes what it says but does not act on it. This needs call kit 0.14.10-fc6 or later: with an older kit the agent
+  does not join group calls and says so; `openclaw signal call-notes setup` updates it.
 - **By default:** `signal-group-call-tunnel` uses `--interactive` with automatic receive-only fallback if unavailable. The other members' media keys, which arrive as opaque call messages, are
   passed to it only from members of the group whose call is running.
 - **Ending:**

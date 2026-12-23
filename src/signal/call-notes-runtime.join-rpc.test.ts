@@ -98,7 +98,9 @@ function fakeTunnel(): GroupTunnelProcess {
       lines += 1;
       const msg = JSON.parse(line) as { type?: string };
       if (lines === 1) {
-        stdout.write(`${JSON.stringify({ type: "ready", outputDeviceName: "signal_output_g" })}\n`);
+        stdout.write(
+          `${JSON.stringify({ type: "ready", outputDeviceName: "signal_output_g", speakerStreams: true })}\n`,
+        );
         stdout.write(`${JSON.stringify({ type: "joined" })}\n`);
       }
       if (msg.type === "leave") {

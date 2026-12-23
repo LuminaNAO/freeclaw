@@ -3,15 +3,17 @@ import path from "node:path";
 import {
   formatCallNotesNotice,
   formatCallTranscriptDocument,
-  formatSpeakerAttributionWarning,
   memberLabel,
   UNKNOWN_SPEAKER,
-  type CallTranscriptTurn,
-  type SpeakingMark,
 } from "./format.js";
-import { ensurePrivateDir, type CallRecorder, type StartCallRecorder } from "./recorder.js";
+import {
+  ensurePrivateDir,
+  recordStream,
+  type CallRecorder,
+  type StartCallRecorder,
+} from "./recorder.js";
 import { agentNotes, callPrompt } from "./review.js";
-import { transcribeCallTurns } from "./turns.js";
+import { transcribeRecording } from "./turns.js";
 import type {
   CallConversation,
   CallNotesTranscription,
@@ -19,11 +21,11 @@ import type {
   CallSourceEvent,
   CallSourceSink,
 } from "./types.js";
-import { voiceNotes } from "./voice-notes.js";
+import { voiceNotes, type CallRecording } from "./voice-notes.js";
 
 /**
  * signal-call-notes §6.1: the call notes core. It knows nothing about Signal: call sources feed
- * it `offered / connected / participants / speaking / ended` and carry out `accept / decline /
+ * it `offered / connected / participants / audio / ended` and carry out `accept / decline /
  * hangup`. The core owns everything else.
  *
  * Invariants (audited):
@@ -32,7 +34,7 @@ import { voiceNotes } from "./voice-notes.js";
  *   separate call allow list (operator, 13 Dec 2026); everything else is declined;
  * - one call at a time across every source; a second call is declined as busy;
  * - the core never starts a call and never writes to an input device: it only records the
- *   output device the source reports; only an explicitly armed listener can attach a send-capable source;
+ *   output device (1:1) or the speakers' own streams (group) the source reports; only an explicitly armed listener can attach a send-capable source;
  * - who may be in a call with the agent is decided here, in one place (checkConversation);
  * - ended, maxMinutes and stop always stop the recorder and end the call (hang up / leave);
  * - audio lives in <audioRoot>/<callId>/ (dir 0700, files 0600) and is deleted after a
@@ -73,9 +75,10 @@ export type CallNotesCoreDeps = {
     notes: ReturnType<typeof voiceNotes>;
     callId: string;
     conversation: CallConversation;
-    outputDevice: string;
+    /** A 1:1 call only; a group call is heard through `hear`. */
+    outputDevice?: string;
     inputDevice?: string;
-  }) => () => void | Promise<void>;
+  }) => CallVoice;
   transcribe: (params: {
     filePath: string;
     conversation: CallConversation;
@@ -100,26 +103,35 @@ export type CallNotesCoreDeps = {
   stuckCheckMs?: number;
 };
 
+export type CallVoice = {
+  stop: () => void | Promise<void>;
+  /** One speaker's audio; `at` is when its first sample was heard. */
+  hear: (stream: number, speaker: string | undefined, at: number, pcm: Buffer) => void;
+  gone: (stream: number) => void;
+};
+
 type ActiveCall = {
   source: CallSource;
   callId: string;
   conversation: CallConversation;
   outputDevice?: string;
-  stopVoice?: () => void | Promise<void>;
+  voice?: CallVoice;
   notes?: ReturnType<typeof voiceNotes>;
   inputDevice?: string;
   acceptedAt: number;
   connectedAt?: number;
   recorder?: CallRecorder;
   recorderStarting?: Promise<void>;
-  filePath?: string;
+  /** Where the audio is: the recording (1:1) or the directory of the streams (group). */
+  audioPath?: string;
   failed: boolean;
   maxTimer?: ReturnType<typeof setTimeout>;
   hungUpByUs: boolean;
   finishing?: Promise<void>;
   /** Everyone seen in the call, in order of first appearance (id -> name). */
   participants: Map<string, string | undefined>;
-  speaking: SpeakingMark[];
+  /** Group calls: one recording per device, in order of first sound. */
+  streams: Map<number, CallRecording & ReturnType<typeof recordStream> & { startedAt: number }>;
 };
 
 export type CallNotesCore = {
@@ -155,7 +167,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
 
   const hangup = async (call: ActiveCall): Promise<boolean> => {
     try {
-      void call.stopVoice?.();
+      void call.voice?.stop();
       await call.source.hangup(call.callId);
       return true;
     } catch (err) {
@@ -246,13 +258,46 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
   const callDir = (callId: string) => path.join(deps.audioRoot, callId);
 
   const removeAudio = (call: ActiveCall) => {
-    if (!call.filePath) {
+    if (!call.audioPath) {
       return;
     }
     try {
       fs.rmSync(callDir(call.callId), { recursive: true, force: true });
     } catch (err) {
       deps.error(`${tag(call.source)}: could not delete call audio: ${errorText(err)}`);
+    }
+  };
+
+  const startVoice = (call: ActiveCall) => {
+    call.notes = voiceNotes(
+      call.connectedAt!,
+      (id) =>
+        call.conversation.kind === "direct"
+          ? "Caller"
+          : id
+            ? participantName(call, id)
+            : UNKNOWN_SPEAKER,
+      deps.recoveryDetector,
+    );
+    if (!deps.startVoice || stopped || active !== call || call.finishing) {
+      return;
+    }
+    try {
+      call.voice = deps.startVoice({
+        hangup: () => {
+          if (stopped || active !== call || call.finishing) {
+            return;
+          }
+          void finishCall(call, "spoken hangup");
+        },
+        notes: call.notes,
+        callId: call.callId,
+        conversation: call.conversation,
+        outputDevice: call.outputDevice,
+        inputDevice: call.inputDevice,
+      });
+    } catch {
+      deps.error("call voice unavailable; continuing notes");
     }
   };
 
@@ -271,7 +316,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
     try {
       ensurePrivateDir(deps.audioRoot);
       ensurePrivateDir(callDir(call.callId));
-      call.filePath = filePath;
+      call.audioPath = filePath;
       // The WAV already accumulates samples during the recorder's 150 ms
       // liveness check. Dating it from readiness shifts live coverage earlier
       // in the file, leaving the end of each word exposed to recovery ASR.
@@ -287,39 +332,13 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
       if (active !== call || call.finishing) {
         // Ended while the recorder was starting.
         await recorder.stop();
-      } else if (deps.startVoice && !stopped) {
-        try {
-          call.notes = voiceNotes(
-            call.connectedAt,
-            (id) =>
-              call.conversation.kind === "direct"
-                ? "Caller"
-                : id
-                  ? participantName(call, id)
-                  : UNKNOWN_SPEAKER,
-            deps.recoveryDetector,
-          );
-          call.stopVoice = deps.startVoice({
-            hangup: () => {
-              if (stopped || active !== call || call.finishing) {
-                return;
-              }
-              void finishCall(call, "spoken hangup");
-            },
-            notes: call.notes,
-            callId: call.callId,
-            conversation: call.conversation,
-            outputDevice: call.outputDevice,
-            inputDevice: call.inputDevice,
-          });
-          void recorder.exited.then(() => {
-            if (!recorder.isRunning()) {
-              void call.stopVoice?.();
-            }
-          });
-        } catch {
-          deps.error("call voice unavailable; continuing notes");
-        }
+      } else {
+        startVoice(call);
+        void recorder.exited.then(() => {
+          if (!recorder.isRunning()) {
+            void call.voice?.stop();
+          }
+        });
       }
     } catch (err) {
       call.failed = true;
@@ -332,19 +351,73 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
     }
   };
 
+  /** Group calls: every device is recorded and heard on its own stream. */
+  const onAudio = (
+    source: CallSource,
+    event: Extract<CallSourceEvent, { type: "audio" | "audioEnd" }>,
+  ) => {
+    const call = active;
+    if (!call || call.source !== source || call.callId !== event.callId || call.finishing) {
+      return;
+    }
+    if (event.type === "audioEnd") {
+      call.voice?.gone(event.stream);
+      return;
+    }
+    const { stream, participantId, at, pcm } = event;
+    try {
+      let recording = call.streams.get(stream);
+      if (!recording) {
+        ensurePrivateDir(deps.audioRoot);
+        const file = path.join(callDir(call.callId), `stream-${stream}.wav`);
+        recording = {
+          ...recordStream(file, at),
+          file,
+          stream,
+          startedAt: at,
+          startMs: 0,
+          utterances: true,
+        };
+        call.streams.set(stream, recording);
+        call.audioPath = callDir(call.callId);
+      }
+      if (participantId) {
+        recording.speaker = participantId;
+        if (!call.participants.has(participantId)) {
+          call.participants.set(participantId, undefined);
+        }
+      }
+      recording.write(at, pcm);
+    } catch (err) {
+      deps.error(`${tag(source)}: could not record a speaker: ${errorText(err)}`);
+    }
+    call.voice?.hear(stream, participantId, at, pcm);
+  };
+
   const participantName = (call: ActiveCall, id: string) =>
     call.participants.get(id)?.trim() || memberLabel(id);
 
-  const transcribeCall = (call: ActiveCall, filePath: string) =>
-    transcribeCallTurns({
-      filePath,
-      speaking: call.speaking,
-      direct: call.conversation.kind === "direct",
-      transcribe: (segment) =>
-        deps.transcribe({ filePath: segment, conversation: call.conversation }),
-      speakerName: (id) => participantName(call, id),
+  const transcribeCall = async (call: ActiveCall) => {
+    const transcribe = (filePath: string) =>
+      deps.transcribe({ filePath, conversation: call.conversation });
+    if (call.conversation.kind === "group") {
+      const recordings = [...call.streams.values()].map((r) => ({
+        ...r,
+        startMs: r.startedAt - call.connectedAt!,
+      }));
+      return await call.notes!.finish(recordings, transcribe);
+    }
+    const file = call.audioPath!;
+    if (call.notes && (call.notes.used || deps.recoveryDetector)) {
+      const speaker = call.conversation.peer.id;
+      return await call.notes.finish([{ file, stream: 0, startMs: 0, speaker }], transcribe);
+    }
+    return await transcribeRecording({
+      filePath: file,
+      transcribe,
       log: (message) => deps.log(`${tag(call.source)}: ${message}`),
     });
+  };
 
   const finishCall = (call: ActiveCall, why: string): Promise<void> => {
     if (call.finishing) {
@@ -359,7 +432,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
         if (why === "spoken hangup") {
           call.hungUpByUs = await hangup(call);
         }
-        const drain = call.stopVoice?.();
+        const drain = call.voice?.stop();
         const endedAt = now();
         deps.log(`${tag(call.source)}: call ${call.callId} ended (${why})`);
         try {
@@ -367,6 +440,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
           if (call.recorder) {
             await call.recorder.stop();
           }
+          call.streams.forEach((stream) => stream.close());
           if (stopped) {
             return;
           }
@@ -377,7 +451,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
             removeAudio(call);
             return;
           }
-          if (!call.recorder || !call.filePath || call.connectedAt === undefined) {
+          if (call.connectedAt === undefined) {
             // Ended before it connected: nothing was said, nothing to post.
             deps.log(`${tag(call.source)}: call ${call.callId} ended before it connected`);
             removeAudio(call);
@@ -385,53 +459,36 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
           }
           const durationMs = endedAt - call.connectedAt;
           await drain;
-          const recovered =
-            call.notes && (call.notes.used || deps.recoveryDetector)
-              ? await call.notes.finish(
-                  call.filePath,
-                  call.speaking,
-                  call.conversation.kind === "direct",
-                  (filePath) => deps.transcribe({ filePath, conversation: call.conversation }),
-                )
-              : undefined;
-          const result: Awaited<ReturnType<typeof transcribeCall>> =
-            recovered ?? (await transcribeCall(call, call.filePath));
+          const result = await transcribeCall(call);
           const text = result.text?.trim();
+          const recovered = "turns" in result ? result : undefined;
           const outcome = text
             ? "transcribed"
-            : (result.outcome ?? (recovered ? "empty" : "failed"));
+            : recovered
+              ? "empty"
+              : "outcome" in result && result.outcome
+                ? result.outcome
+                : "failed";
           if (outcome === "failed") {
             await postFailure(
               call.source,
               call.conversation,
-              `could not transcribe the call (${result.reason ?? "no transcript"})`,
+              `could not transcribe the call (${("reason" in result && result.reason) || "no transcript"})`,
             );
-            deps.log(`${tag(call.source)}: audio kept at ${call.filePath}`);
+            deps.log(`${tag(call.source)}: audio kept at ${call.audioPath}`);
             return;
           }
           const names =
             call.conversation.kind === "group"
               ? [...call.participants.keys()].map((id) => participantName(call, id))
               : undefined;
-          // §6.8: a group transcript is labelled by speaker; when it cannot be, it says so (a
-          // 1:1 call has one other speaker and is never split).
-          const speakerWarning =
-            call.conversation.kind === "group" && result.attribution
-              ? formatSpeakerAttributionWarning(result.attribution.unavailable)
-              : undefined;
-          if (speakerWarning) {
-            deps.log(
-              `${tag(call.source)}: call ${call.callId}: speaker attribution unavailable (${result.attribution?.unavailable})`,
-            );
-          }
           const transcript = {
             text,
-            turns: result.turns,
+            turns: recovered?.turns,
             names,
             startedAt: new Date(call.connectedAt),
             durationMs,
             timeZone: deps.userTimezone,
-            speakerWarning,
           };
           if (await isConversationAllowed(call.conversation)) {
             return;
@@ -454,7 +511,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
             active = undefined;
           }
           try {
-            const { sender, denied } = await promptSender(call, result.turns);
+            const { sender, denied } = await promptSender(call);
             await deps.handToSession(sender, callPrompt(document, published, denied));
           } catch {
             deps.error(`${tag(call.source)}: session hand-off uncertain; not retrying`);
@@ -476,17 +533,16 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
    */
   const promptSender = async (
     call: ActiveCall,
-    turns: readonly CallTranscriptTurn[] | undefined,
   ): Promise<{ sender: CallConversation; denied: string[] }> => {
     const { conversation } = call;
     const denied: string[] = [];
     if (conversation.kind === "direct") {
       return { sender: conversation, denied };
     }
-    const heard = new Set(call.speaking.map((mark) => mark.id));
-    const unknown = !turns?.length || turns.some((turn) => turn.speaker === UNKNOWN_SPEAKER);
+    const heard = [...(call.notes?.speakers ?? [])].filter((id) => id !== undefined);
+    const unknown = !heard.length || call.notes?.speakers.has(undefined);
     let least: { sender: CallConversation; trust: number } | undefined;
-    for (const id of unknown || !heard.size ? call.participants.keys() : heard) {
+    for (const id of unknown ? call.participants.keys() : heard) {
       const sender = { ...conversation, startedBy: { id } };
       const access = await deps.checkConversation(sender);
       if (!access.allowed) {
@@ -568,7 +624,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
       failed: false,
       hungUpByUs: false,
       participants: new Map(),
-      speaking: [],
+      streams: new Map(),
     };
     // Claim the slot before any await so a concurrent offer is busy.
     active = call;
@@ -622,6 +678,14 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
           call.outputDevice = event.outputDevice.trim();
         }
         call.inputDevice = event.inputDevice?.trim() || call.inputDevice;
+        if (call.conversation.kind === "group") {
+          if (call.connectedAt === undefined) {
+            call.connectedAt = receivedAt;
+            deps.log(`${tag(source)}: recording call ${call.callId}`);
+            startVoice(call);
+          }
+          return;
+        }
         if (!call.recorder && !call.recorderStarting) {
           call.recorderStarting = startRecording(call);
           await call.recorderStarting;
@@ -632,20 +696,6 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
         for (const participant of event.list) {
           const known = call.participants.get(participant.id);
           call.participants.set(participant.id, participant.name?.trim() || known);
-        }
-        return;
-      case "speaking":
-        if (call.connectedAt !== undefined && !call.finishing) {
-          if (!call.participants.has(event.participantId)) {
-            call.participants.set(event.participantId, undefined);
-          }
-          call.speaking.push({
-            // The source may know the edge happened earlier than it was delivered (a debounced
-            // start is confirmed a few hundred ms late): place it where it really was.
-            atMs: receivedAt - Math.max(0, event.agoMs ?? 0) - call.connectedAt,
-            id: event.participantId,
-            speaking: event.speaking,
-          });
         }
         return;
       case "ended":
@@ -671,6 +721,11 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
         );
       }
       return (event) => {
+        if (event.type === "audio" || event.type === "audioEnd") {
+          // Live audio does not wait behind other events.
+          onAudio(source, event);
+          return;
+        }
         const receivedAt = now();
         chain = chain
           .then(() => handle(source, event, receivedAt))
@@ -697,8 +752,8 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
       if (call && !call.finishing) {
         call.hungUpByUs = await hangup(call);
         await finishCall(call, "channel stopping");
-        if (call.filePath && fs.existsSync(call.filePath)) {
-          deps.log(`${tag(call.source)}: audio kept at ${call.filePath}`);
+        if (call.audioPath && fs.existsSync(call.audioPath)) {
+          deps.log(`${tag(call.source)}: audio kept at ${call.audioPath}`);
         }
       }
     },

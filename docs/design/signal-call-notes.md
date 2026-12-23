@@ -147,17 +147,17 @@ hkdfExtraInfo, membershipProof, members}`. It joins receive-only (outgoing audio
    agent is in whose starter the group policy allows (§6.9), call `getGroupCallAuth`, spawn the group-call tunnel
    (`callNotes.groupTunnelBin`, absolute path), feed events to the core. On end, the core posts the transcript
    to the group and hands it to the group session once (§6.7).
-   Speaker labels: if `speaking` events exist, the transcript is split into turns by the speaking timeline and each
-   turn starts with the member's profile name; otherwise one block plus the list of who was in the call.
+   Speaker labels: the tunnel sends every device's audio as its own 16 kHz stream (`speakerAudio {demuxId, aci, at,
+pcm}`, `speakerEnd {demuxId}`). Each stream is recorded and transcribed on its own; its member names the lines.
    One call at a time across both sources; `maxMinutes` applies to group calls too.
 
 ### 6.4 Tests (no network, no real account)
 
 - Core: every milestone 1 behaviour, now through a fake `CallSource`.
 - signal-group source: a fake signal-cli socket emitting `groupCallUpdate` for an enabled and a not-enabled group,
-  answering `getGroupCallAuth`; a fake group-call tunnel emitting ready/joined/participants/speaking/ended; checks: joins
+  answering `getGroupCallAuth`; a fake group-call tunnel emitting ready/joined/participants/speakerAudio/ended; checks: joins
   where the group policy allows (§6.9), never joins when callNotes is off, no gateway transcript post, one raw turn goes
-  to the group's session, speaker turns built from the speaking timeline, leaves on `ended`, maxMinutes sends `leave`.
+  to the group's session, speaker turns built from the speaker streams, leaves on `ended`, maxMinutes sends `leave`.
 - signal-cli: a unit test for `getGroupCallAuth`'s member list encoding (fixture group, no server).
 - group-call tunnel: Rust unit tests for the stdin/stdout protocol and the leave timer (no SFU).
 
@@ -274,8 +274,8 @@ them from source. This section turns them into one product that FreeClaw install
   for the canonical group `Leaving` packet to member recipients. It acknowledges with `leaveFlushed` after both
   settle. The fork with both RPCs is needed on the note-taker as well as the test accounts.
 - `callNotes.language` defaults to `en`. Keep stderr separate. Transcribe each speaker turn as-is, without
-  extra windows, silence gates or repeat filters. Preserve timestamps, labels, the full
-  transcriber text and any attribution warning.
+  extra windows, silence gates or repeat filters. Preserve timestamps, labels and the full
+  transcriber text.
 - The loop scores only the captioned text attachment received by another account in the test group, not the caption. It requires a successful participant-account peek before and within five seconds of the note-taker's
   departure update, plus at least 80% final-sentence coverage and no transcriber noise. In empty mode the
   observer leaves media but keeps its peek client. Set `LOOP_MAX_MINUTES=1` with a one-minute call cap to

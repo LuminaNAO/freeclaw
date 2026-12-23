@@ -93,19 +93,19 @@ it.each(["direct", "group"] as const)(
       transcribe: local,
     });
     const session = createVoiceSession(
-      { frame, stop, attribute: () => ({ candidates: ["speaker"] }) },
+      { frame, stop },
       { ...ops, human, seed: () => new Promise(() => {}) },
     );
     const turn = async (from: number, to: number) => {
       const text = await ops.transcribe(pcm, new AbortController().signal);
-      session.heard({ text, speaker: "speaker", candidates: ["speaker"], from, to });
-      session.endTurn();
+      session.heard({ stream: 0, text, speaker: "speaker", from, to });
+      session.endTurn(0);
     };
     try {
       await turn(1, 2);
       await session.drain();
       expect(frame).not.toHaveBeenCalled();
-      expect(human).toHaveBeenCalledWith(1, 2, "speaker", "before");
+      expect(human).toHaveBeenCalledWith(1, 2, "speaker", "before", 0);
       await turn(3, 4);
       await vi.waitFor(() => expect(frame).toHaveBeenCalled());
       const first = frame.mock.calls[0][1] as Buffer;

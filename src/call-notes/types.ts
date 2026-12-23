@@ -39,13 +39,15 @@ export type CallSourceEvent =
     }
   | { type: "participants"; callId: string; list: CallParticipant[] }
   | {
-      type: "speaking";
+      /** One device's own audio, 16 kHz mono s16le; `at` is when its first sample was heard. */
+      type: "audio";
       callId: string;
-      participantId: string;
-      speaking: boolean;
-      /** How long before delivery the edge really happened (a debounced detector's delay). */
-      agoMs?: number;
+      stream: number;
+      participantId?: string;
+      at: number;
+      pcm: Buffer;
     }
+  | { type: "audioEnd"; callId: string; stream: number }
   | { type: "ended"; callId: string; reason?: string };
 
 export type CallDeclineReason = "not-allowed" | "busy" | "stopping";

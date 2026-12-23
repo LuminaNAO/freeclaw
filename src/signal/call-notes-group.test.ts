@@ -2,11 +2,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import type { CallSourceEvent } from "../call-notes/types.js";
-import {
-  createSignalGroupCallSource,
-  logTag,
-  type GroupTunnelProcess,
-} from "./call-notes-group.js";
+import { createSignalGroupCallSource, type GroupTunnelProcess } from "./call-notes-group.js";
 
 // The signal-group source on its own: a fake rpc and a fake tunnel process (no spawn).
 
@@ -15,7 +11,7 @@ const MALLORY = "c3c3c3c3-0000-4000-8000-000000000003";
 const SELF = "99999999-9999-4999-8999-999999999999";
 const GROUP = "Z3JvdXAtZW5hYmxlZC0wMDAwMDAwMDAwMDAwMDAwMDA=";
 
-function fakeTunnel(opts: { ready?: boolean; ignoreLeave?: boolean } = {}) {
+function fakeTunnel(opts: { ready?: boolean; ignoreLeave?: boolean; oldKit?: boolean } = {}) {
   const emitter = new EventEmitter();
   const stdin = new PassThrough();
   const stdout = new PassThrough();
@@ -50,7 +46,7 @@ function fakeTunnel(opts: { ready?: boolean; ignoreLeave?: boolean } = {}) {
       written.push(msg);
       if (written.length === 1 && opts.ready !== false) {
         stdout.write(
-          `${JSON.stringify({ type: "ready", outputDeviceName: "signal_output_group_1" })}\n`,
+          `${JSON.stringify({ type: "ready", outputDeviceName: "signal_output_group_1", speakerStreams: !opts.oldKit })}\n`,
         );
         stdout.write(`${JSON.stringify({ type: "joined" })}\n`);
       }
@@ -109,6 +105,17 @@ describe("signal-group source", () => {
     await source.dispose();
   });
 
+  it("refuses a kit without speaker streams and says how to update it", async () => {
+    const t = fakeTunnel({ oldKit: true });
+    const { source, events } = setup(t);
+    source.onGroupCallUpdate({ groupId: GROUP, eraId: "e1", starter: { uuid: ALICE } });
+    await expect(source.accept(offeredId(events))).rejects.toThrow(
+      /too old for group calls; update it with: openclaw signal call-notes setup/,
+    );
+    expect(t.written.filter((m) => m.type === "leave")).toHaveLength(1);
+    await source.dispose();
+  });
+
   it("only members' opaque messages reach the tunnel, and none before or after the call", async () => {
     const t = fakeTunnel();
     const { source, events } = setup(t);
@@ -136,7 +143,7 @@ describe("signal-group source", () => {
     expect(events.at(-1)).toEqual({ type: "ended", callId, reason: "leave" });
   });
 
-  it("§6.8: speaking events carry agoMs (capped) and ignore our own ACI; every member is looked up by name at join", async () => {
+  it("every device is its own stream with its member; every member is looked up by name at join", async () => {
     const t = fakeTunnel();
     const rpc = vi.fn(async (method: string) =>
       method === "getGroupCallAuth"
@@ -170,18 +177,21 @@ describe("signal-group source", () => {
     expect(rpc).toHaveBeenCalledWith("listContacts", { recipient: [ALICE, MALLORY] });
     const out = (o: Record<string, unknown>) =>
       (t.proc.stdout as PassThrough).write(`${JSON.stringify(o)}\n`);
-    out({ type: "speaking", aci: ALICE, demuxId: 32, state: "start", agoMs: 400 });
-    out({ type: "speaking", aci: ALICE, demuxId: 32, state: "stop", agoMs: 999_999 });
-    out({ type: "speaking", aci: ALICE, demuxId: 32, state: "start" });
-    out({ type: "speaking", aci: ALICE, demuxId: 32, state: "start", agoMs: -5 });
-    out({ type: "speaking", aci: SELF, demuxId: 96, state: "start", agoMs: 200 });
+    const pcm = Buffer.alloc(640, 5);
+    const audio = { type: "speakerAudio", at: 1_700_000_000_000, pcm: pcm.toString("base64") };
+    out({ ...audio, demuxId: 32, aci: ALICE.toUpperCase() });
+    out({ ...audio, demuxId: 48, aci: ALICE });
+    out({ ...audio, demuxId: 64 });
+    out({ ...audio, demuxId: -1, aci: ALICE });
+    out({ ...audio, demuxId: 32, aci: ALICE, at: null });
+    out({ type: "speakerEnd", demuxId: 32 });
     await new Promise((r) => setTimeout(r, 20));
-    const speaking = events.filter((e) => e.type === "speaking");
-    expect(speaking).toEqual([
-      { type: "speaking", callId, participantId: ALICE, speaking: true, agoMs: 400 },
-      { type: "speaking", callId, participantId: ALICE, speaking: false, agoMs: 5_000 },
-      { type: "speaking", callId, participantId: ALICE, speaking: true },
-      { type: "speaking", callId, participantId: ALICE, speaking: true },
+    const heard = { type: "audio", callId, at: 1_700_000_000_000, pcm };
+    expect(events.filter((e) => e.type === "audio" || e.type === "audioEnd")).toEqual([
+      { ...heard, stream: 32, participantId: ALICE },
+      { ...heard, stream: 48, participantId: ALICE },
+      { ...heard, stream: 64 },
+      { type: "audioEnd", callId, stream: 32 },
     ]);
     await source.dispose();
   });
@@ -566,7 +576,6 @@ it("interactive fixture: member key forwarding, ready gate, exact frames and inc
       ? { membershipProof: "AQ==", groupId: "AAEC", members: [{ aci: ALICE, memberId: "AA==" }] }
       : [],
   );
-  const log = vi.fn();
   const source = createSignalGroupCallSource({
     interactive: true,
     selfAci: SELF,
@@ -574,7 +583,7 @@ it("interactive fixture: member key forwarding, ready gate, exact frames and inc
     rpc,
     spawnTunnel,
     sink: () => (e) => events.push(e),
-    log,
+    log: vi.fn(),
     error: vi.fn(),
   });
   source.onGroupCallUpdate({ groupId: GROUP, starter: { uuid: ALICE } });
@@ -605,17 +614,6 @@ it("interactive fixture: member key forwarding, ready gate, exact frames and inc
     { type: "voiceStop", generation: 1 },
   ]);
   expect(() => port.frame(1, audio)).toThrow();
-  // Why a segment got its name can be read from the log, without the id or a word of it.
-  emit({ type: "speaking", aci: ALICE, demuxId: 32, state: "start", agoMs: 400 });
-  const at = Date.now();
-  port.named?.(at - 100, at, ALICE);
-  const lines = log.mock.calls.map(([line]) => String(line));
-  const who = `member#${logTag(ALICE)}`;
-  expect(lines.some((l) => l.includes("speaking start at ") && l.endsWith(`for ${who}`))).toBe(
-    true,
-  );
-  expect(lines.at(-1)).toContain(`named ${who}; speaking edges: ${who} 100 ms`);
-  expect(lines.join()).not.toContain(ALICE);
   await source.dispose();
   expect(() => port.frame(2, audio)).toThrow();
 });

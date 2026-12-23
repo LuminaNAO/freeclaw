@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildSpeakerSpans,
   formatCallDuration,
   formatCallNotesNotice,
   formatCallTranscriptDocument,
-  formatSpeakerAttributionWarning,
   memberLabel,
   snapSpansToPauses,
 } from "./format.js";
@@ -61,71 +59,10 @@ describe("call notes formatting", () => {
     ).toBe(
       "Call transcript (2026-12-01 03:04 UTC, 1:15, Alice)\n\n[0:00] Alice: one\n[1:05] Unknown: two\n",
     );
-    expect(
-      formatCallTranscriptDocument({
-        text: "all of it",
-        names: ["Alice", "Bob"],
-        startedAt: new Date("2026-12-01T03:04:00Z"),
-        durationMs: 9_000,
-        timeZone: "UTC",
-        speakerWarning: formatSpeakerAttributionWarning("no speaking events"),
-      }),
-    ).toBe(
-      "Call transcript (2026-12-01 03:04 UTC, 0:09, Alice, Bob)\n\n" +
-        "Warning: speaker attribution unavailable (no speaking events); the transcript is one block.\n\nall of it\n",
-    );
   });
 });
 
-describe("speaker spans from the speaking timeline", () => {
-  const A = "a";
-  const B = "b";
-
-  it("runs each turn until the next speaker starts; the first starts at 0, the last ends with the call", () => {
-    expect(
-      buildSpeakerSpans(
-        [
-          { atMs: 1_000, id: A, speaking: true },
-          { atMs: 4_000, id: A, speaking: false },
-          { atMs: 5_000, id: B, speaking: true },
-          { atMs: 9_000, id: A, speaking: true },
-        ],
-        12_000,
-      ),
-    ).toEqual([
-      { id: A, startMs: 0, endMs: 5_000 },
-      { id: B, startMs: 5_000, endMs: 9_000 },
-      { id: A, startMs: 9_000, endMs: 12_000 },
-    ]);
-  });
-
-  it("folds short interjections into the previous turn and merges same-speaker neighbours", () => {
-    expect(
-      buildSpeakerSpans(
-        [
-          { atMs: 0, id: A, speaking: true },
-          { atMs: 5_000, id: B, speaking: true },
-          { atMs: 5_400, id: A, speaking: true },
-        ],
-        10_000,
-      ),
-    ).toEqual([{ id: A, startMs: 0, endMs: 10_000 }]);
-  });
-
-  it("a short first turn joins the next speaker; no marks = no spans", () => {
-    expect(
-      buildSpeakerSpans(
-        [
-          { atMs: 0, id: A, speaking: true },
-          { atMs: 300, id: B, speaking: true },
-        ],
-        6_000,
-      ),
-    ).toEqual([{ id: B, startMs: 0, endMs: 6_000 }]);
-    expect(buildSpeakerSpans([], 6_000)).toEqual([]);
-    expect(buildSpeakerSpans([{ atMs: 0, id: A, speaking: false }], 6_000)).toEqual([]);
-  });
-
+describe("names and pauses", () => {
   it("§6.8: memberLabel is a short stable hash of the id, never the id", () => {
     const id = "d5d5d5d5-0000-4000-8000-000000000005";
     expect(memberLabel(id)).toBe("Member 4bae");

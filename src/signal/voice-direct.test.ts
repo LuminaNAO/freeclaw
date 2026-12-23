@@ -15,9 +15,8 @@ it("plays only to the private direct input and rejects stopped frames", async ()
       { mode: 0o700 },
     );
     const fail = vi.fn();
-    expect(() => directVoice("default", "peer", fail)).toThrow();
-    const port = directVoice("signal_input_1", "peer", fail, command);
-    expect(port.attribute(0, 1)).toEqual({ speaker: "peer", candidates: ["peer"] });
+    expect(() => directVoice("default", fail)).toThrow();
+    const port = directVoice("signal_input_1", fail, command);
     const frame = Buffer.alloc(1920, 7);
     port.frame(1, frame);
     port.drain?.();

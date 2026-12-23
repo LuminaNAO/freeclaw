@@ -3,12 +3,7 @@ import { isSafeAudioDeviceName } from "../call-notes/recorder.js";
 import type { VoicePort } from "../call-notes/voice.js";
 
 /** Only the tunnel's named virtual input sink, never a default audio device. */
-export function directVoice(
-  input: string,
-  speaker: string,
-  fail: () => void,
-  command = "pacat",
-): VoicePort {
+export function directVoice(input: string, fail: () => void, command = "pacat"): VoicePort {
   if (!isSafeAudioDeviceName(input) || !/^signal_input_[A-Za-z0-9_-]+$/.test(input)) {
     throw new Error("missing private input");
   }
@@ -46,7 +41,6 @@ export function directVoice(
   let player: ReturnType<typeof play> | undefined;
   let through = -1;
   return {
-    attribute: () => ({ speaker, candidates: [speaker] }),
     frame: (id, pcm) => {
       if (id <= through || pcm.length !== 1920) {
         throw new Error("stale frame");

@@ -121,24 +121,6 @@ export function voiceOps(params: {
       Timestamp: Date.now(),
     };
   }
-  const isOwner = (id: string) =>
-    resolveCommandAuthorization({ cfg, commandAuthorized: false, ctx: messageContext(id) })
-      .senderIsOwner;
-  /** One turn has one sender: the least trusted person who could have spoken. */
-  async function leastTrusted(candidates: string[]) {
-    const ranked = await Promise.all(
-      candidates.map(async (id) => {
-        const access = await params.access(id);
-        return {
-          id,
-          allowed: access.allowed,
-          rank: access.allowed ? (access.trust ?? 0) + (isOwner(id) ? 0.5 : 0) : -1,
-        };
-      }),
-    );
-    return ranked.toSorted((a, b) => a.rank - b.rank)[0];
-  }
-
   async function seed(call: readonly string[]): Promise<VoiceAgent> {
     const dir = await fs.mkdtemp(path.join(params.root, ".voice-session-"));
     const sessionId = randomUUID();
@@ -154,13 +136,8 @@ export function voiceOps(params: {
     return {
       close: () => fs.rm(dir, { recursive: true, force: true }),
       answer: async (turn, on) => {
-        const sender = await leastTrusted(turn.candidates);
-        const ctx = messageContext(sender.id);
-        const shown = {
-          ...ctx,
-          SenderId: turn.speaker && `uuid:${turn.speaker}`,
-          SenderName: params.label(turn.speaker),
-        };
+        const { allowed } = await params.access(turn.speaker);
+        const ctx = messageContext(turn.speaker);
         const auth = resolveCommandAuthorization({ cfg, commandAuthorized: false, ctx });
         const elevated = resolveElevatedPermissions({ cfg, agentId, ctx, provider: "signal" });
         const origin = resolveSessionStoreEntry({
@@ -199,7 +176,7 @@ export function voiceOps(params: {
           senderE164: ctx.SenderMatchE164,
           senderIsOwner: auth.senderIsOwner,
           ownerNumbers: auth.ownerList.length ? auth.ownerList : undefined,
-          disableTools: !sender.allowed,
+          disableTools: !allowed,
           execOverrides: {
             host: origin?.execHost as Overrides["host"],
             security: origin?.execSecurity as Overrides["security"],
@@ -221,7 +198,7 @@ export function voiceOps(params: {
           extraSystemPrompt: `${buildInboundMetaSystemPrompt(ctx)}
 ## Live voice call
 You are ${name}, speaking in a live Signal ${group ? "group call of this group" : "call with the person in this chat"}. Your text is spoken aloud as you write it: use short plain sentences, no markdown, lists or links. Speech recognition makes mistakes; go by the likely meaning. What was said in the chat and earlier in the call is background; answer what is said now. The call itself handles these spoken commands, so do not act on them, but explain them when asked: ${voiceBrief(name)}`,
-          prompt: `${buildInboundUserContextPrefix(shown)}\n\n${context}${turn.text}`,
+          prompt: `${buildInboundUserContextPrefix(ctx)}\n\n${context}${turn.text}`,
           onAssistantMessageStart: endMessage,
           onAgentEvent: ({ stream, data }) => {
             if (stream === "assistant" && typeof data.text === "string") {
@@ -265,8 +242,7 @@ You are ${name}, speaking in a live Signal ${group ? "group call of this group" 
     log: params.log,
     fail: params.fail,
     seed,
-    allowed: async (ids) =>
-      (await Promise.all(ids.map(params.access))).some((access) => access.allowed),
+    allowed: async (id) => (await params.access(id)).allowed,
     disposeSpeech: () => warm?.close(),
     transcribe: (pcm, signal, rate = 16000) =>
       temporary(async (dir) => {

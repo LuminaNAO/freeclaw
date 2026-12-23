@@ -25,14 +25,6 @@ export function memberLabel(id: string): string {
 }
 
 /**
- * §6.8: the warning line a group transcript carries when it could not be split by speaker. The
- * transcript is then one block; the header already lists who was in the call.
- */
-export function formatSpeakerAttributionWarning(reason: string): string {
-  return `Warning: speaker attribution unavailable (${reason}); the transcript is one block.`;
-}
-
-/**
  * The transcript document: posted as a file, then handed to the session.
  */
 export function formatCallTranscriptDocument(params: {
@@ -42,8 +34,6 @@ export function formatCallTranscriptDocument(params: {
   startedAt: Date;
   durationMs: number;
   timeZone?: string;
-  /** §6.8: a group call that could not be split by speaker says so in one line. */
-  speakerWarning?: string;
 }): string {
   const duration = formatCallDuration(params.durationMs);
   const names = params.names?.length ? `, ${params.names.join(", ")}` : "";
@@ -53,8 +43,7 @@ export function formatCallTranscriptDocument(params: {
   const when =
     formatZonedTimestamp(params.startedAt, { timeZone: params.timeZone }) ??
     params.startedAt.toISOString();
-  const warning = params.speakerWarning ? `${params.speakerWarning}\n\n` : "";
-  return `Call transcript (${when}, ${duration}${names})\n\n${warning}${body}\n`;
+  return `Call transcript (${when}, ${duration}${names})\n\n${body}\n`;
 }
 
 /** The short chat line that accompanies the transcript file. */
@@ -95,27 +84,23 @@ export function formatCallTranscriptBody(
   return text?.trim() ?? "";
 }
 
-export type SpeakingMark = { atMs: number; id: string; speaking: boolean };
-export type SpeakerSpan = { id: string; startMs: number; endMs: number };
+type Span = { startMs: number; endMs: number };
 
-/** Turns shorter than this are folded into a neighbour (one word is not worth a segment). */
-export const MIN_SPEAKER_TURN_MS = 1_500;
-
-/** How far a turn boundary may move to reach a pause (§6.8 polish, operator 14 Dec). */
+/** How far a boundary may move to reach a pause (§6.8 polish, operator 14 Dec). */
 export const PAUSE_SNAP_MS = 1_500;
 
 /**
- * §6.8: move each boundary between two speakers to the quietest point within `maxShiftMs` of it
- * (a pause), so a sentence is not split across two speakers. `loudness(fromMs, toMs)` returns
+ * §6.8: move each boundary between two parts to the quietest point within `maxShiftMs` of it
+ * (a pause), so a sentence is not split. `loudness(fromMs, toMs)` returns
  * loudness samples (`atMs`, `rms`) over that range; nearer pauses win a tie. A boundary never
- * moves past the middle of its neighbouring turns, so no turn disappears. Without samples the
+ * moves past the middle of its neighbouring parts, so no part disappears. Without samples the
  * spans are returned unchanged.
  */
 export function snapSpansToPauses(
-  spans: readonly SpeakerSpan[],
+  spans: readonly Span[],
   loudness: (fromMs: number, toMs: number) => ReadonlyArray<{ atMs: number; rms: number }>,
   maxShiftMs: number = PAUSE_SNAP_MS,
-): SpeakerSpan[] {
+): Span[] {
   const out = spans.map((span) => ({ ...span }));
   for (let i = 1; i < out.length; i += 1) {
     const prev = out[i - 1];
@@ -152,58 +137,4 @@ export function snapSpansToPauses(
     }
   }
   return out;
-}
-
-/**
- * §6.3 speaker labels: split the recording into turns by the speaking timeline. A turn starts
- * when a different member starts speaking and runs until the next one does (pauses stay with
- * the last speaker, so no audio is dropped); the first turn starts at 0 and the last ends with
- * the call. Short turns are folded into the previous one, then same-speaker neighbours merge.
- */
-export function buildSpeakerSpans(
-  marks: readonly SpeakingMark[],
-  totalMs: number,
-  minTurnMs: number = MIN_SPEAKER_TURN_MS,
-): SpeakerSpan[] {
-  const end = Math.max(0, totalMs);
-  const starts = marks
-    .filter((mark) => mark.speaking)
-    .map((mark) => ({ ...mark, atMs: Math.min(Math.max(0, mark.atMs), end) }))
-    .toSorted((a, b) => a.atMs - b.atMs);
-  const spans: SpeakerSpan[] = [];
-  for (const start of starts) {
-    const last = spans.at(-1);
-    if (last && last.id === start.id) {
-      continue;
-    }
-    if (last) {
-      last.endMs = start.atMs;
-    }
-    spans.push({ id: start.id, startMs: spans.length === 0 ? 0 : start.atMs, endMs: end });
-  }
-  // Fold short turns into the previous speaker (or the next one when it is the first).
-  const folded: SpeakerSpan[] = [];
-  for (const span of spans) {
-    const prev = folded.at(-1);
-    if (prev && (span.endMs - span.startMs < minTurnMs || prev.id === span.id)) {
-      prev.endMs = span.endMs;
-      continue;
-    }
-    if (prev && prev.endMs - prev.startMs < minTurnMs) {
-      // The previous one was short and first: it joins this turn.
-      folded[folded.length - 1] = { id: span.id, startMs: prev.startMs, endMs: span.endMs };
-      continue;
-    }
-    folded.push({ ...span });
-  }
-  const merged: SpeakerSpan[] = [];
-  for (const span of folded) {
-    const prev = merged.at(-1);
-    if (prev && prev.id === span.id) {
-      prev.endMs = span.endMs;
-    } else if (span.endMs > span.startMs) {
-      merged.push(span);
-    }
-  }
-  return merged;
 }

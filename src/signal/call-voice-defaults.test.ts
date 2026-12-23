@@ -78,14 +78,12 @@ exec "${process.env.CALL_VOICE_PYTHON}" "$@"`,
 const fs=require('node:fs');let i=0,b=Buffer.alloc(0);setInterval(()=>{const f=__filename+i;if(!b.length&&fs.existsSync(f)){b=fs.readFileSync(f);i++}process.stdout.write(b.subarray(0,640));b=b.subarray(640)},20);`,
       { mode: 0o700 },
     );
-    const close = startVoiceWorker({
+    const listener = startVoiceWorker({
       ...settings,
-      captureCommand: capture,
-      outputDevice: "signal_output_1",
+      monitor: { outputDevice: "signal_output_1", speaker: "peer", command: capture },
       port: {
         frame: () => {},
         stop: () => {},
-        attribute: () => ({ speaker: "peer", candidates: ["peer"] }),
       },
       ops: {
         ...ops,
@@ -121,7 +119,7 @@ const fs=require('node:fs');let i=0,b=Buffer.alloc(0);setInterval(()=>{const f=_
       }
       expect(fail).not.toHaveBeenCalled();
     } finally {
-      await close();
+      await listener.close();
       fs.rmSync(root, { recursive: true, force: true });
     }
   },

@@ -35,7 +35,7 @@ vi.mock("../config/sessions.js", async (original) => ({
 }));
 
 const { monitorSignalProvider } = await import("./monitor.js");
-const { buildCallRecorderArgs, createCallRecorder } = await import("../call-notes/recorder.js");
+const { createCallRecorder } = await import("../call-notes/recorder.js");
 
 const ACCOUNT = "+15550001111";
 const SELF = "99999999-9999-4999-8999-999999999999";
@@ -160,6 +160,16 @@ const log = (o) => fs.appendFileSync(process.env.FAKE_TUNNEL_LOG, JSON.stringify
 log({ argv: process.argv.slice(2) });
 const mode = process.env.FAKE_TUNNEL_MODE;
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
+// Live 16 kHz audio on one device's stream; the level tells the fake recogniser who spoke.
+const say = (at, aci, demuxId, ms) => setTimeout(() => {
+  const pcm = Buffer.alloc(640);
+  for (let i = 0; i < 640; i += 2) pcm.writeInt16LE((i % 8 < 4 ? 1 : -1) * demuxId * 100, i);
+  let start = Date.now(), sent = 0;
+  const timer = setInterval(() => {
+    for (; sent < ms && start + sent <= Date.now(); sent += 20) out({ type: "speakerAudio", demuxId, aci, at: start + sent, pcm: pcm.toString("base64") });
+    if (sent >= ms) clearInterval(timer);
+  }, 20);
+}, at);
 let configured = false;
 let run = 1;
 if (process.env.FAKE_TUNNEL_COUNT) {
@@ -174,7 +184,7 @@ rl.on("line", (line) => {
   log({ stdin: msg });
   if (!configured) {
     configured = true;
-    out({ type: "ready", outputDeviceName: "signal_output_group_4242" });
+    out({ type: "ready", outputDeviceName: "signal_output_group_4242", speakerStreams: true });
     if (mode === "crashFirst" && run === 1) {
       // 2 Dec: SIGSEGV in the tunnel ~0.2 s after ready, before joined.
       setTimeout(() => process.kill(process.pid, "SIGSEGV"), 20);
@@ -188,20 +198,16 @@ rl.on("line", (line) => {
       const p = (aci, demuxId) => ({ aci, demuxId });
       setTimeout(() => out({ type: "participants", participants: [p("${ALICE}", 32), p("${BOB}", 64), p("${SELF}", 96), p("${CAROL}", 128)],
         joined: [p("${CAROL}", 128)], left: [] }), 100);
-      const say = (at, aci, demuxId, state) => setTimeout(() => out({ type: "speaking", aci, demuxId, state, agoMs: 200 }), at);
-      say(250, "${ALICE}", 32, "start"); say(2200, "${ALICE}", 32, "stop");
-      say(2300, "${BOB}", 64, "start"); say(4200, "${BOB}", 64, "stop");
-      say(4300, "${CAROL}", 128, "start"); say(6200, "${CAROL}", 128, "stop");
+      // Bob starts while Alice is still talking.
+      say(250, "${ALICE}", 32, 2500); say(2000, "${BOB}", 64, 2000); say(4300, "${CAROL}", 128, 1900);
       setTimeout(() => out({ type: "participants", participants: [p("${SELF}", 96)], joined: [],
         left: [p("${ALICE}", 32), p("${BOB}", 64), p("${CAROL}", 128)] }), 6400);
       setTimeout(() => end("empty"), 6500);
       return;
     }
     if (mode !== "noSpeaking") {
-      setTimeout(() => out({ type: "speaking", aci: "${ALICE}", state: "start" }), 150);
-      setTimeout(() => out({ type: "speaking", aci: "${ALICE}", state: "stop" }), 2200);
-      setTimeout(() => out({ type: "speaking", aci: "${BOB}", state: "start" }), 2300);
-      setTimeout(() => out({ type: "speaking", aci: "${BOB}", state: "stop" }), 4300);
+      say(150, "${ALICE}", 32, 2000);
+      say(2300, "${BOB}", 64, 2000);
     }
     if (mode !== "untilLeave") {
       setTimeout(() => out({ type: "participants", participants: [{ aci: "${SELF}", demuxId: 96 }] }), 4400);
@@ -216,24 +222,12 @@ rl.on("close", () => end("stdinClosed"));
 process.on("SIGTERM", () => process.exit(0));
 `;
 
+// A group call has no mixed recording: this must never run.
 const FAKE_RECORDER = String.raw`#!/usr/bin/env node
-const fs = require("fs");
-fs.appendFileSync(process.env.FAKE_RECORDER_LOG, JSON.stringify(process.argv.slice(2)) + "\n");
-const header = Buffer.alloc(44);
-header.write("RIFF", 0); header.writeUInt32LE(0x7fffffff, 4); header.write("WAVEfmt ", 8);
-header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22);
-header.writeUInt32LE(48000, 24); header.writeUInt32LE(96000, 28); header.writeUInt16LE(2, 32);
-header.writeUInt16LE(16, 34); header.write("data", 36); header.writeUInt32LE(0x7fffffff, 40);
-process.stdout.write(header);
-const timer = setInterval(() => process.stdout.write(Buffer.alloc(4800, 1)), 50);
-process.on("SIGTERM", () => {
-  clearInterval(timer);
-  fs.appendFileSync(process.env.FAKE_RECORDER_LOG, JSON.stringify(["stopped"]) + "\n");
-  process.exit(0);
-});
+require("fs").appendFileSync(process.env.FAKE_RECORDER_LOG, "[]\n");
 `;
 
-// Fake STT: the file name tells which turn it is (turn-<n>.wav or call.wav).
+// Fake STT: the level of the audio tells whose stream it is.
 const FAKE_STT = String.raw`#!/usr/bin/env node
 const fs = require("fs");
 const file = process.argv[2];
@@ -241,9 +235,11 @@ if (process.argv[3] !== "--language" || process.argv[4] !== (process.env.FAKE_TU
 process.stderr.write("unrelated diagnostic\n");
 if (process.env.FAKE_TUNNEL_MODE === "join") process.stdout.write("echo\necho\necho\n");
 fs.appendFileSync(process.env.FAKE_STT_LOG, file + "\n");
-const m = /turn-(\d+)\.wav$/.exec(file);
-const said = ["let us move the launch to friday", "friday works for me", "then I will book the room"];
-process.stdout.write((m ? said[Number(m[1])] ?? "and more" : "the whole call in one block") + "\n");
+const said = { 32: "let us move the launch to friday", 64: "friday works for me", 128: "then I will book the room" };
+const wav = fs.readFileSync(file).subarray(44);
+let level = 0;
+for (let i = 0; i + 1 < wav.length; i += 2) level = Math.max(level, Math.abs(wav.readInt16LE(i)));
+process.stdout.write((said[level / 100] ?? "a mix of voices") + "\n");
 `;
 
 const roots: string[] = [];
@@ -395,19 +391,14 @@ async function startHarness(params: {
     tunnelLog()
       .map((e) => e.stdin)
       .filter((m): m is Record<string, unknown> => Boolean(m));
-  const recorderRuns = () =>
-    lines(files.recorder)
-      .map((l) => JSON.parse(l) as string[])
-      .filter((a) => a[0] !== "stopped");
-  const recorderStops = () => lines(files.recorder).filter((l) => l.includes("stopped")).length;
+  const recorderRuns = () => lines(files.recorder);
   const stop = async () => {
     abort.abort();
     await done;
     // Audit invariants: never a call of our own, never a Signal message other than the posts,
-    // never the input device, every recorder stopped, the tunnel only ever in receive-only mode.
+    // no mixed recording, the tunnel only ever in receive-only mode.
     expect(methods()).not.toContain("startCall");
-    expect(JSON.stringify(recorderRuns())).not.toContain("signal_input");
-    expect(recorderStops()).toBe(recorderRuns().length);
+    expect(recorderRuns()).toEqual([]);
     for (const entry of tunnelLog()) {
       if (entry.argv) {
         expect(entry.argv).toEqual(["--receive-only"]);
@@ -458,8 +449,6 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
           { aci: SELF, memberId: "U0VMRg==" },
         ],
       });
-      // Recorder on the tunnel's output device monitor.
-      expect(h.recorderRuns()).toEqual([buildCallRecorderArgs("signal_output_group_4242")]);
       const [reply] = h.sends();
       expect(reply?.recipient).toBeUndefined();
       expect(reply?.message).toContain("transcript attached");
@@ -626,13 +615,13 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
     }
   }, 30_000);
 
-  it("without speaking events: one block plus who was in the call, and a warning line", async () => {
+  it("a call in which nobody spoke says so and lists who was there", async () => {
     const h = await startHarness({ scenario: "noSpeaking" });
     try {
       await waitFor(() => h.sends().length >= 1 && replyMock.mock.calls.length > 0);
       expect(h.attachments()).toHaveLength(1);
       expect(replyMock.mock.calls[0]?.[0].BodyForAgent).toMatch(
-        /Call transcript \([^)]*, Alice Archer, Bob B\)\n\nWarning: speaker attribution unavailable \(the call reported no speaking events\); the transcript is one block\.\n\nthe whole call in one block\n\nAgent notes: [^\n]+\s*$/,
+        /Call transcript \([^)]*, Alice Archer, Bob B\)\n\nno speech detected\n\nAgent notes: [^\n]+\s*$/,
       );
     } finally {
       await h.stop();
@@ -664,7 +653,6 @@ describe("signal-group call notes over a fake signal-cli socket and a fake group
       for (const line of lines) {
         expect(line).toMatch(/^\[\d+:\d{2}\] (Alice Archer|Bob B|Carol): \S/);
       }
-      expect(ctx.BodyForAgent).not.toContain("Warning");
     } finally {
       await h.stop();
     }

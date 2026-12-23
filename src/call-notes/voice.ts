@@ -5,20 +5,17 @@ export type VoicePort = {
   frame: (generation: number, pcm: Buffer) => void;
   stop: (generation: number) => void;
   drain?: () => void;
-  attribute: (from: number, to: number) => { speaker?: string; candidates: string[] };
-  /** Logs why a segment got its name. */
-  named?: (from: number, to: number, speaker: string | undefined) => void;
 };
-/** One recognised speech segment; `candidates` is everyone who could have said it. */
+/** One recognised speech segment; `speaker` is the member whose stream it came from. */
 export type VoiceSegment = {
+  stream: number;
   text: string;
   speaker?: string;
-  candidates: string[];
   from: number;
   to: number;
 };
 export type VoiceOutcome = "played" | "silent" | "failed" | "interrupted" | "suppressed";
-export type VoiceTurn = { text: string; speaker?: string; candidates: string[] };
+export type VoiceTurn = { text: string; speaker: string };
 /** The disposable agent session of one activation. */
 export type VoiceAgent = {
   answer: (
@@ -34,8 +31,8 @@ export type VoiceAgent = {
 };
 export type VoiceOps = {
   name: string;
-  /** May any of these people use the agent in a call? */
-  allowed: (ids: string[]) => Promise<boolean>;
+  /** May this person use the agent in a call? */
+  allowed: (id: string) => Promise<boolean>;
   label?: (speaker: string | undefined) => string;
   transcribe: (pcm: Buffer, signal: AbortSignal, rate?: number) => Promise<string>;
   synthesize: (text: string, signal: AbortSignal) => Promise<Buffer>;
@@ -45,7 +42,13 @@ export type VoiceOps = {
   request?: (seq: number, from: number) => void;
   outcome?: (seq: number, result: VoiceOutcome) => void;
   tool?: (seq: number, id: string, name: string, ok?: boolean) => void;
-  human?: (from: number, to: number, speaker: string | undefined, text: string) => void;
+  human?: (
+    from: number,
+    to: number,
+    speaker: string | undefined,
+    text: string,
+    stream: number,
+  ) => void;
   played?: (at: number, pcm: Buffer, completeText?: string) => void;
   log: (message: string) => void;
   fail: (reason: string) => void;
@@ -128,9 +131,9 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     running.add(work);
     void work.finally(() => running.delete(work));
   }
-  const transcript: string[] = [];
+  const transcript: { at: number; text: string }[] = [];
   const label = (speaker: string | undefined) => ops.label?.(speaker) ?? speaker ?? "Unknown";
-  const line = (s: VoiceTurn) => `${label(s.speaker)}: ${s.text}`;
+  const line = (s: { speaker?: string; text: string }) => `${label(s.speaker)}: ${s.text}`;
 
   // Speaking: sentences are synthesised ahead and played strictly one after the other.
   let generation = 0,
@@ -192,7 +195,10 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       const complete = sent >= pcm.length;
       if (sent) {
         ops.played?.(at, pcm.subarray(0, sent), complete ? text : undefined);
-        transcript.push(`${ops.name}: ${text}${complete ? "" : " [interrupted]"}`);
+        transcript.push({
+          at,
+          text: `${ops.name}: ${text}${complete ? "" : " [interrupted]"}`,
+        });
       }
     }
   }
@@ -232,7 +238,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     ops.log("voice why=mode-on");
     try {
       const [agent] = await Promise.all([
-        ops.seed([...transcript]),
+        ops.seed(transcript.toSorted((a, b) => a.at - b.at).map(({ text }) => text)),
         announce("Interactive mode enabled, building context"),
       ]);
       a.agent = agent;
@@ -340,20 +346,25 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     );
   }
 
-  // Listening: controls act per segment, the agent gets whole turns.
-  let turn: VoiceSegment[] = [];
-  let previous: { speaker?: string; words: string } | undefined;
-  let heardFrom = -1;
+  // Listening: controls act per segment, the agent gets whole turns. Each stream has its own.
+  type Listener = { turn: (VoiceSegment & { speaker: string })[]; before: string; from: number };
+  const listeners = new Map<number, Listener>();
+  function listener(stream: number) {
+    let l = listeners.get(stream);
+    if (!l) {
+      l = { turn: [], before: "", from: -1 };
+      listeners.set(stream, l);
+    }
+    return l;
+  }
+  const forgetTurns = () => listeners.forEach((l) => (l.turn = []));
 
   const echoed = (phrase: string, from: number, to: number) =>
     spoken.some((s) => s.from < to && s.to > from && find(s.words, phrase).length > 0);
 
   /** Commands that end in this segment, in spoken order; they may begin in the one before. */
   function commands(segment: VoiceSegment) {
-    const before =
-      previous && previous.speaker === segment.speaker && previous.words
-        ? `${previous.words} `
-        : "";
+    const { before } = listener(segment.stream);
     const text = words(segment.text);
     const found = voiceControls(ops.name)
       .filter((c) => !c.alone)
@@ -386,21 +397,24 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     const { ids } = commands(segment);
     if (
       ids.some((id) => id === "cut" || id === "quiet" || id === "off") &&
-      (await ops.allowed(segment.candidates)) &&
+      segment.speaker &&
+      (await ops.allowed(segment.speaker)) &&
       // The finished segment has acted by itself; what is said now may be its answer.
-      segment.from > heardFrom
+      segment.from > listener(segment.stream).from
     ) {
       cutReplies();
     }
   }
 
   async function hear(segment: VoiceSegment) {
-    transcript.push(line(segment));
-    if (closed || !(await ops.allowed(segment.candidates))) {
+    const { stream, speaker } = segment;
+    transcript.push({ at: segment.from, text: line(segment) });
+    if (closed || !speaker || !(await ops.allowed(speaker))) {
       return;
     }
     const { ids, bare } = commands(segment);
-    previous = { speaker: segment.speaker, words: words(segment.text) };
+    const text = words(segment.text);
+    listener(stream).before = text && `${text} `;
     for (const id of ids) {
       ops.log(`voice why=command-${id}`);
       if (id === "hangup") {
@@ -409,13 +423,13 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         return;
       }
       if (id === "off" && active) {
-        turn = [];
+        forgetTurns();
         deactivate();
         void announce("Goodbye");
         return;
       }
       if (id === "on" && !active) {
-        turn = [];
+        forgetTurns();
         void activate();
         return;
       }
@@ -436,18 +450,19 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     }
     // A bare command is not something to answer.
     if (!bare) {
-      turn.push(segment);
+      listener(stream).turn.push({ ...segment, speaker });
     }
   }
-  function finishTurn() {
-    const segments = turn;
-    turn = [];
+  function finishTurn(stream: number) {
+    const l = listener(stream);
+    const segments = l.turn;
+    l.turn = [];
     if (closed || !segments.length) {
       return;
     }
-    const { from } = segments[0];
+    const { from, speaker } = segments[0];
+    const text = segments.map((s) => s.text).join(" ");
     if (!active) {
-      const text = segments.map((s) => s.text).join(" ");
       const start = voiceControls(ops.name).find((c) => c.alone && isOnly(text, c.phrase));
       if (start && !echoed(start.phrase, from, segments.at(-1)!.to)) {
         void activate();
@@ -458,8 +473,6 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       active.missed.push(...segments.map(line));
       return;
     }
-    const single = segments.every((s) => s.speaker === segments[0].speaker);
-    const text = segments.map(single ? (s) => s.text : line).join(single ? " " : "\n");
     const missed = active.missed.splice(0);
     const message: Message = {
       seq: seq++,
@@ -468,8 +481,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       text: missed.length
         ? `Said while you were just listening:\n${missed.join("\n")}\n\nSaid now:\n${text}`
         : text,
-      speaker: single ? segments[0].speaker : undefined,
-      candidates: [...new Set(segments.flatMap((s) => s.candidates))],
+      speaker,
     };
     ops.request?.(message.seq, from);
     active.queue.push(message);
@@ -489,14 +501,14 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   }
   return {
     heard: (segment: VoiceSegment) => {
-      ops.human?.(segment.from, segment.to, segment.speaker, segment.text);
-      heardFrom = segment.from;
+      ops.human?.(segment.from, segment.to, segment.speaker, segment.text, segment.stream);
+      listener(segment.stream).from = segment.from;
       next(() => hear(segment));
     },
     /** Is there anything that "stop speaking" could cut? */
     replying: () => replies.size > 0,
     peek,
-    endTurn: () => next(finishTurn),
+    endTurn: (stream: number) => next(() => finishTurn(stream)),
     close,
     /** After close: wait for the step that was still running, so the notes can report it. */
     drain: async () => {
