@@ -61,8 +61,10 @@ export function voiceControls(name: string): Control[] {
     { id: "on", phrase: `hey ${name} interactive mode`, alone: true, effect: on },
     { id: "off", phrase: "interactive mode off", effect: "ends it; the call goes on" },
     { id: "quiet", phrase: "just listen", effect: "you hear everything but do not reply" },
-    { id: "talk", phrase: "stop listening", effect: "you reply again" },
-    { id: "cut", phrase: "stop speaking", effect: "cuts what you are saying now" },
+    { id: "talk", phrase: "start talking", effect: "you reply again after just listen" },
+    { id: "talk", phrase: "continue talking", effect: "you reply again after just listen" },
+    { id: "cut", phrase: "stop speaking", effect: "cuts what you are saying or about to say" },
+    { id: "cut", phrase: "stop talking", effect: "cuts what you are saying or about to say" },
     { id: "hangup", phrase: "hang up the call", effect: "ends the call" },
   ];
 }
@@ -102,9 +104,9 @@ const FRAME_BYTES = 1920; // 20 ms
 const LEAD_MS = 60; // frames sent ahead so that timer jitter is not audible
 const STEP_MS = 5000; // how long a running tool may still take after off or hangup
 
-type Message = VoiceTurn & { seq: number; from: number };
-/** `drop`: no further sentences. `cut`: the sentence being played stops too. */
-type Reply = { drop: AbortController; cut: AbortController; failed?: boolean };
+type Message = VoiceTurn & { seq: number; from: number; reply: Reply };
+/** Opened when the turn is queued; `drop` stops the sentence being played and everything after it. */
+type Reply = { drop: AbortController; failed?: boolean };
 type Activation = {
   agent?: VoiceAgent;
   work: AbortController;
@@ -133,14 +135,13 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     clock = 0,
     waiting = 0,
     seq = 0;
-  let current: Reply | undefined;
   let synthesis: Promise<unknown> = Promise.resolve();
   let playback = Promise.resolve();
   const replies = new Set<Reply>();
   const spoken: { words: string; from: number; to: number }[] = [];
 
   function open(): Reply {
-    const reply = { drop: new AbortController(), cut: new AbortController() };
+    const reply = { drop: new AbortController() };
     replies.add(reply);
     return reply;
   }
@@ -154,7 +155,6 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       try {
         const pcm = await audio;
         if (pcm && !reply.drop.signal.aborted) {
-          current = reply;
           await play(reply, text, pcm);
         }
       } catch {
@@ -177,7 +177,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     spoken.push(sentence);
     ops.log("voice why=playback-start");
     try {
-      while (sent < pcm.length && !reply.cut.signal.aborted) {
+      while (sent < pcm.length && !reply.drop.signal.aborted) {
         const frame = Buffer.alloc(FRAME_BYTES);
         pcm.copy(frame, 0, sent);
         port.frame(generation, frame);
@@ -198,25 +198,23 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   async function finished(reply: Reply) {
     await playback;
     replies.delete(reply);
-    if (current === reply) {
-      current = undefined;
-    }
   }
   async function announce(text: string) {
     const reply = open();
     void say(reply, text);
     await finished(reply);
   }
-  function cut(reply: Reply) {
-    reply.drop.abort();
-    reply.cut.abort();
-    port.stop(generation++);
-    clock = 0;
-  }
-  function dropReplies() {
+  /** Stops the sentence being played, everything behind it and the answers still to come. */
+  function cutReplies() {
+    if (!replies.size) {
+      return;
+    }
     for (const reply of replies) {
       reply.drop.abort();
     }
+    replies.clear();
+    port.stop(generation++);
+    clock = 0;
   }
 
   async function activate() {
@@ -249,6 +247,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       ops.log("voice why=context-failed");
       if (a === active) {
         active = undefined;
+        a.queue.forEach(({ reply }) => replies.delete(reply));
       }
     }
   }
@@ -256,7 +255,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   function deactivate() {
     const a = active;
     active = undefined;
-    dropReplies();
+    cutReplies();
     if (!a) {
       return;
     }
@@ -287,7 +286,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     );
   }
   async function respond(a: Activation, agent: VoiceAgent, message: Message) {
-    const reply = open();
+    const { reply } = message;
     let buffer = "",
       said = false;
     ops.log("voice why=agent-start");
@@ -342,6 +341,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   // Listening: controls act per segment, the agent gets whole turns.
   let turn: VoiceSegment[] = [];
   let previous: { speaker?: string; words: string } | undefined;
+  let heardFrom = -1;
 
   const echoed = (phrase: string, from: number, to: number) =>
     spoken.some((s) => s.from < to && s.to > from && find(s.words, phrase).length > 0);
@@ -353,7 +353,6 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         ? `${previous.words} `
         : "";
     const text = words(segment.text);
-    previous = { speaker: segment.speaker, words: text };
     const found = voiceControls(ops.name)
       .filter((c) => !c.alone)
       .flatMap((c) =>
@@ -361,6 +360,8 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
           .filter(({ end }) => end > before.length)
           .map(({ start, end }) => ({
             id: c.id,
+            // While replies are on, "continue talking" is a request to the agent.
+            ask: c.id === "talk" && !active?.quiet,
             echo: echoed(c.phrase, segment.from, segment.to),
             start: start - before.length,
             end: end - before.length,
@@ -374,8 +375,21 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     const ids = found.filter((c) => !c.echo).map((c) => c.id);
     return {
       ids: ids.includes("off") ? ids.filter((id) => id !== "on") : ids,
-      bare: found.length > 0 && !rest.trim(),
+      bare: found.length > 0 && !rest.trim() && !found.some((c) => c.ask),
     };
+  }
+
+  /** Unfinished speech: only silence acts early, the finished segment does the rest. */
+  async function peek(segment: VoiceSegment) {
+    const { ids } = commands(segment);
+    if (
+      ids.some((id) => id === "cut" || id === "quiet" || id === "off") &&
+      (await ops.allowed(segment.candidates)) &&
+      // The finished segment has acted by itself; what is said now may be its answer.
+      segment.from > heardFrom
+    ) {
+      cutReplies();
+    }
   }
 
   async function hear(segment: VoiceSegment) {
@@ -384,6 +398,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       return;
     }
     const { ids, bare } = commands(segment);
+    previous = { speaker: segment.speaker, words: words(segment.text) };
     for (const id of ids) {
       ops.log(`voice why=command-${id}`);
       if (id === "hangup") {
@@ -402,12 +417,12 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         void activate();
         return;
       }
-      if (id === "cut" && current) {
-        cut(current);
+      if (id === "cut") {
+        cutReplies();
       }
       if (id === "quiet" && active) {
         active.quiet = true;
-        dropReplies();
+        cutReplies();
         for (const message of active.queue.splice(0)) {
           active.missed.push(message.text);
           ops.outcome?.(message.seq, "suppressed");
@@ -447,6 +462,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     const message: Message = {
       seq: seq++,
       from,
+      reply: open(),
       text: missed.length
         ? `Said while you were just listening:\n${missed.join("\n")}\n\nSaid now:\n${text}`
         : text,
@@ -467,16 +483,17 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     }
     closed = true;
     deactivate();
-    for (const reply of replies) {
-      cut(reply);
-    }
     ops.disposeSpeech?.();
   }
   return {
     heard: (segment: VoiceSegment) => {
       ops.human?.(segment.from, segment.to, segment.speaker, segment.text);
+      heardFrom = segment.from;
       next(() => hear(segment));
     },
+    /** Is there anything that "stop speaking" could cut? */
+    replying: () => replies.size > 0,
+    peek,
     endTurn: () => next(finishTurn),
     close,
     /** After close: wait for the step that was still running, so the notes can report it. */

@@ -403,8 +403,8 @@ Say, anywhere in a sentence:
   the chat and the call so far, then says "I'm listening". While it is off, saying only "interactive mode" or
   "hey &lt;name&gt; interactive mode" also turns it on.
 - **"Interactive mode off"**: the agent says "Goodbye" and goes back to taking notes. On and off work repeatedly.
-- **"Stop speaking"**: cuts the current speech only.
-- **"Just listen"** silences replies; **"stop listening"** ends that.
+- **"Stop speaking"** or **"stop talking"**: cuts what the agent is saying or about to say, while you are still talking.
+- **"Just listen"** silences replies; **"start talking"** or **"continue talking"** ends that.
 - **"Hang up the call"**: the agent leaves the call, in any mode.
 
 The agent has the tools, permissions and approvals of an ordinary session of that chat for that speaker, including
@@ -425,7 +425,7 @@ Live answers use the routed agent's default model unless `callNotes.interactive.
    announcements.
 2. Ask about the written fact. Then ask a long, rambling question with pauses. Expect one answer to all of it.
 3. Ask it to message another test chat. Check that it arrives once.
-4. Try "stop speaking" during a long answer, "just listen", "stop listening", "interactive mode off" and on again.
+4. Try "stop speaking" during a long answer, "just listen", "start talking", "interactive mode off" and on again.
 5. Say "after the call, post a short summary here", then "hang up the call". Expect one transcript with agent notes, then
    the agent's summary in the chat.
 

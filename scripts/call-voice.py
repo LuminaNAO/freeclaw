@@ -12,6 +12,8 @@ def emit(event, **fields):
 
 FRAME = 1024  # 32 ms
 MAX_FRAMES = 468  # 15 s, well inside the recogniser's 30 s window
+PEEK_EVERY = 8  # 256 ms
+PEEK_FRAMES = 94  # the last 3 s are enough for a spoken command
 
 
 async def main():
@@ -52,7 +54,12 @@ async def main():
                 lead.extend(segment)  # a word that begins as the pause ends stays whole
                 segment = None
                 ended, _ = await turn.analyze_end_of_turn()
-            elif len(segment) == MAX_FRAMES:
+            elif len(segment) < MAX_FRAMES:
+                if len(segment) % PEEK_EVERY == 0:
+                    recent = segment[-PEEK_FRAMES:]
+                    emit('peek', start=index - len(segment), first=index - len(recent), last=index,
+                         pcm=base64.b64encode(b''.join(recent)).decode('ascii'))
+            else:
                 # Cut long speech at the quietest frame of its last 3 s; lose nothing.
                 cut = min(range(MAX_FRAMES - 94, MAX_FRAMES), key=lambda i: level(segment[i]))
                 send(segment[:cut], index - MAX_FRAMES + cut)

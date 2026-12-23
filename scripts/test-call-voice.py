@@ -18,7 +18,10 @@ def run(audio):
     events = list(map(json.loads, output.splitlines()))
     assert events[0]['type'] == 'ready' and events[-1]['type'] == 'end'
     segments = [event for event in events if event['type'] == 'segment']
-    for segment in segments:
+    peeks = [event for event in events if event['type'] == 'peek']
+    assert peeks and all(p['last'] - p['first'] <= 94 for p in peeks)
+    assert {p['start'] for p in peeks} <= {s['first'] for s in segments}
+    for segment in segments + peeks:
         pcm = base64.b64decode(segment['pcm'], validate=True)
         assert pcm == (audio + bytes(160 * 1024))[segment['first'] * 1024:segment['last'] * 1024]
     return segments

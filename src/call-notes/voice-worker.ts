@@ -86,6 +86,38 @@ export function startVoiceWorker(params: {
       worker.stdin.write(chunk);
     });
   }
+  // While the agent talks, unfinished speech is recognised too, so that it can be cut at once.
+  // One at a time, always the newest.
+  type Peek = { start: number; first: number; last: number; pcm: string };
+  let peeking = false,
+    newest: Peek | undefined;
+  async function peek() {
+    if (peeking) {
+      return;
+    }
+    peeking = true;
+    while (newest && !stopped) {
+      const { start, first, last, pcm } = newest;
+      newest = undefined;
+      const begin = stamps.get(start + 1),
+        from = stamps.get(first + 1),
+        to = stamps.get(last);
+      if (begin === undefined || from === undefined || to === undefined || !session.replying()) {
+        continue;
+      }
+      try {
+        const audio = Buffer.from(pcm, "base64");
+        const text = (await params.ops.transcribe(audio, listening.signal)).trim();
+        if (text && !stopped) {
+          const who = params.port.attribute(from - 32, to);
+          await session.peek({ text, from: begin - 32, to, ...who });
+        }
+      } catch {
+        // The finished segment is still recognised in full.
+      }
+    }
+    peeking = false;
+  }
   let buffer = "";
   worker.stdout.setEncoding("utf8");
   worker.stdout.on("data", (text: string) => {
@@ -109,6 +141,11 @@ export function startVoiceWorker(params: {
         }
         if (msg.type === "end") {
           hearing = hearing.then(() => session.endTurn());
+          continue;
+        }
+        if (msg.type === "peek" && typeof msg.pcm === "string") {
+          newest = msg;
+          void peek();
           continue;
         }
         const from = stamps.get(msg.first + 1),

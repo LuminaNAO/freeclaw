@@ -9,6 +9,8 @@ import type { VoiceOps, VoicePort } from "./voice.js";
 const session = vi.hoisted(() => ({
   heard: vi.fn(),
   endTurn: vi.fn(),
+  replying: vi.fn(() => true),
+  peek: vi.fn(async () => {}),
   close: vi.fn(),
   drain: vi.fn(async () => {}),
 }));
@@ -29,6 +31,7 @@ it("delivers every segment in spoken order and ends the turn after them", async 
     "python",
     `let n=0,done=false;const say=(m)=>console.log(JSON.stringify(m));
     process.stdin.on('data',(b)=>{n+=b.length;if(done||n<8192)return;done=true;say({type:'ready'});
+    say({type:'peek',start:1,first:2,last:3,pcm:Buffer.alloc(1024,9).toString('base64')});
     for(const i of [1,2,3])say({type:'segment',first:i,last:i+1,pcm:Buffer.alloc(1024,i).toString('base64')});
     say({type:'end'});});`,
   );
@@ -63,6 +66,10 @@ it("delivers every segment in spoken order and ends the turn after them", async 
       })),
     );
     const [[first], [last]] = session.heard.mock.calls;
+    // Unfinished speech carries the start of its segment, which is how the session matches the two.
+    expect(session.peek).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ text: "part 9", from: first.from }),
+    );
     expect(first.to - first.from).toBeGreaterThanOrEqual(32);
     expect(last.from).toBeGreaterThan(first.from);
     expect(session.endTurn.mock.invocationCallOrder[0]).toBeGreaterThan(

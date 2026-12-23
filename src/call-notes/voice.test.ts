@@ -142,7 +142,7 @@ it("sends the fragments of one turn as one message with every candidate", async 
   });
 });
 
-it("only stop speaking cuts speech, and only the current reply", async () => {
+it.each(["stop speaking", "stop talking"])("%s cuts everything being said", async (command) => {
   const c = call((text, on) => on.text(text === "story" ? "A long tale. The end." : "Next.", true));
   c.say("interactive mode on");
   await c.ready();
@@ -151,25 +151,94 @@ it("only stop speaking cuts speech, and only the current reply", async () => {
   c.say("wait, stop, be quiet");
   await delay(100);
   expect(c.cut).toEqual([]);
-  c.say("stop speaking");
-  await c.until(() => expect(c.spoken.at(-1)).toBe("Next."));
+  c.say(command);
+  await c.until(() => expect(c.outcomes).toEqual(["interrupted", "interrupted"]));
   expect(c.cut).toHaveLength(1);
   expect(c.spoken).not.toContain("The end.");
-  expect(c.turns.map((t) => t.text)).toEqual(["story", "wait, stop, be quiet"]);
-  expect(c.outcomes).toEqual(["interrupted", "played"]);
+  expect(c.spoken).not.toContain("Next.");
+  c.say("go on");
+  await c.until(() => expect(c.spoken.at(-1)).toBe("Next."));
+  expect(c.turns.map((t) => t.text)).toEqual(["story", "wait, stop, be quiet", "go on"]);
 });
 
-it("just listen silences replies but not hearing; stop listening ends it", async () => {
+it.each(["stop speaking", "stop talking", "just listen", "interactive mode off"])(
+  "%s cuts while the sentence is still being spoken",
+  async (command) => {
+    const c = call((_, on) => on.text("A long tale. The end.", true));
+    const part = (text: string, id = "ann") =>
+      c.session.peek({ text, speaker: id, candidates: [id], from, to: from + 1 });
+    c.say("interactive mode on");
+    await c.ready();
+    await c.until(() => expect(c.session.replying()).toBe(false));
+    c.say("story");
+    const from = Date.now() + 1000;
+    await delay(100);
+    expect(c.session.replying()).toBe(true);
+    await part(command, "stranger");
+    await part("okay stop");
+    await delay(50);
+    expect(c.cut).toEqual([]);
+    await part(`okay ${command}`);
+    await c.until(() => expect(c.outcomes).toEqual(["interrupted"]));
+    expect(c.cut).toHaveLength(1);
+    expect(c.spoken).not.toContain("Goodbye");
+  },
+);
+
+it("cuts an answer that is still being prepared, but not the answer to the same sentence", async () => {
+  let answer = () => {};
+  const c = call(async (text, on) => {
+    if (text === "story") {
+      await new Promise<void>((resolve) => (answer = resolve));
+    }
+    on.text(text === "story" ? "A long tale." : "Next.", true);
+  });
+  c.say("interactive mode on");
+  await c.ready();
+  c.say("story");
+  c.say("another");
+  await c.until(() => expect(c.turns).toHaveLength(1));
+  const from = Date.now() + 1000;
+  const segment = { speaker: "ann", candidates: ["ann"], from, to: from + 2 };
+  await c.session.peek({ ...segment, text: "stop talking" });
+  answer();
+  await c.until(() => expect(c.outcomes).toEqual(["interrupted", "interrupted"]));
+  c.session.heard({ ...segment, text: "stop talking and what is next" });
+  c.session.endTurn();
+  await c.session.peek({ ...segment, text: "stop talking" });
+  await c.until(() => expect(c.outcomes.at(-1)).toBe("played"));
+  expect(c.spoken.filter((s) => !s.includes("nteractive") && s !== "I'm listening")).toEqual([
+    "Next.",
+  ]);
+});
+
+it.each(["just listen", "interactive mode off"])("%s stops mid-sentence", async (command) => {
+  const c = call((_, on) => on.text("A long tale.", true));
+  c.say("interactive mode on");
+  await c.ready();
+  c.say("story");
+  await delay(100);
+  c.say(command);
+  await c.until(() => expect(c.outcomes).toEqual(["interrupted"]));
+  expect(c.cut).toHaveLength(1);
+});
+
+it.each(["start talking", "continue talking"])("%s ends just listen", async (resume) => {
   const c = call();
   c.say("interactive mode on");
   await c.ready();
   c.say("just listen");
   c.say("the budget is nine");
   await delay(50);
+  c.say("stop listening");
+  await delay(50);
   expect(c.turns).toEqual([]);
-  c.say("stop listening. What is the budget?");
+  c.say(`${resume}. What is the budget?`);
   await c.until(() => expect(c.turns).toHaveLength(1));
   expect(c.turns[0].text).toContain("ann: the budget is nine");
+  // With replies on it is a request like any other.
+  c.say(resume);
+  await c.until(() => expect(c.turns).toHaveLength(2));
 });
 
 it("ignores a command only while the agent is saying it", async () => {
