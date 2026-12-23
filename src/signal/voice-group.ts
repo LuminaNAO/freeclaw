@@ -1,6 +1,6 @@
 import type { VoicePort } from "../call-notes/voice.js";
 import type { CallRpc } from "./call-notes-rpc.js";
-import { mixedTrack, EDGE_SETTLE_MS } from "./voice-attribution.js";
+import { speakerTrack } from "./voice-attribution.js";
 
 export function groupVoice(params: {
   members: Set<string>;
@@ -9,7 +9,7 @@ export function groupVoice(params: {
   send: (line: Record<string, unknown>) => boolean;
   error: (message: string) => void;
 }) {
-  const track = mixedTrack(params.members, params.self);
+  const track = speakerTrack(params.self);
   let ready = false,
     failed = false,
     pending = 0,
@@ -23,14 +23,7 @@ export function groupVoice(params: {
     failed = true;
   };
   const port: VoicePort = {
-    settleMs: EDGE_SETTLE_MS,
-    speaker: (from, to) => (ready && !failed && !pending ? track.speaker(from, to) : undefined),
-    attribute: (from, to, pcm) => {
-      if (failed || !ready) {
-        return { reason: failed ? "transport-failed" : "not-ready" };
-      }
-      return pending ? { reason: "signalling-pending" } : track.attribute(from, to, pcm);
-    },
+    attribute: track.attribute,
     frame: (generation, pcm) => {
       if (
         !ready ||
@@ -56,10 +49,11 @@ export function groupVoice(params: {
   }, 30000);
   timer.unref();
   function observe(msg: Record<string, unknown>, at: number) {
+    // Listening goes on when playback is unavailable.
+    track.observe(msg, at);
     if (failed) {
       return;
     }
-    track.observe(msg, at);
     if (msg.type === "voiceReady") {
       ready = true;
       clearTimeout(timer);

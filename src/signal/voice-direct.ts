@@ -46,8 +46,7 @@ export function directVoice(
   let player: ReturnType<typeof play> | undefined;
   let through = -1;
   return {
-    settleMs: 0,
-    speaker: () => speaker,
+    attribute: () => ({ speaker, candidates: [speaker] }),
     frame: (id, pcm) => {
       if (id <= through || pcm.length !== 1920) {
         throw new Error("stale frame");

@@ -35,6 +35,7 @@ export function startVoiceWorker(params: {
     }
     stopped = true;
     clearTimeout(startup);
+    listening.abort();
     session.close();
     capture?.kill("SIGKILL");
     worker.kill("SIGKILL");
@@ -46,11 +47,12 @@ export function startVoiceWorker(params: {
       params.ops.fail(reason);
     }
   }
+  const listening = new AbortController();
+  let hearing = Promise.resolve();
   const stamps = new Map<number, number>();
   let bytes = 0;
+  // Capture at once: speech while the models load waits in the worker's input.
   function listen() {
-    ready = true;
-    clearTimeout(startup);
     const child = spawn(
       params.captureCommand ?? "parec",
       [
@@ -70,7 +72,7 @@ export function startVoiceWorker(params: {
       if (stopped) {
         return;
       }
-      if (chunk.length + worker.stdin.writableLength > 64000) {
+      if (chunk.length + worker.stdin.writableLength > 1000000) {
         fail("monitor overflow");
         return;
       }
@@ -78,7 +80,7 @@ export function startVoiceWorker(params: {
       const end = bytes + chunk.length;
       for (let i = Math.floor(bytes / 1024) + 1; i <= Math.floor(end / 1024); i++) {
         stamps.set(i, at - (end - i * 1024) / 32);
-        stamps.delete(i - 900);
+        stamps.delete(i - 1800);
       }
       bytes = end;
       worker.stdin.write(chunk);
@@ -98,34 +100,38 @@ export function startVoiceWorker(params: {
         const msg = JSON.parse(buffer.slice(0, n));
         buffer = buffer.slice(n + 1);
         if (!ready && msg.type === "ready") {
-          listen();
+          ready = true;
+          clearTimeout(startup);
           continue;
         }
         if (!ready) {
           throw new Error("not ready");
         }
-        if (msg.type === "start") {
-          // Segmentation only. A verified transcript controls playback.
-          continue;
-        }
-        if (msg.type === "discard") {
+        if (msg.type === "end") {
+          hearing = hearing.then(() => session.endTurn());
           continue;
         }
         const from = stamps.get(msg.first + 1),
           to = stamps.get(msg.last);
         if (
-          msg.type !== "turn" ||
+          msg.type !== "segment" ||
           from === undefined ||
           to === undefined ||
           typeof msg.pcm !== "string"
         ) {
-          throw new Error("invalid turn");
+          throw new Error("invalid segment");
         }
         const audio = Buffer.from(msg.pcm, "base64");
-        if (audio.length !== (msg.last - msg.first) * 1024 || audio.length > 640000) {
-          throw new Error("invalid PCM");
-        }
-        session.turn(audio, Math.min(from - 32, to - audio.length / 32), to);
+        // Recognise in parallel, deliver in spoken order.
+        const recognised = params.ops
+          .transcribe(audio, listening.signal)
+          .catch(() => params.ops.log("voice why=transcription-failed"));
+        hearing = hearing.then(async () => {
+          const text = (await recognised)?.trim();
+          if (text && !stopped) {
+            session.heard({ text, from: from - 32, to, ...params.port.attribute(from - 32, to) });
+          }
+        });
       } catch {
         fail("Pipecat protocol");
       }
@@ -134,6 +140,7 @@ export function startVoiceWorker(params: {
   worker.stdin.on("error", () => fail("Pipecat input"));
   worker.once("error", () => fail("Pipecat executable"));
   worker.once("exit", () => fail("Pipecat exited; check pinned dependency"));
+  listen();
   return close;
 }
 

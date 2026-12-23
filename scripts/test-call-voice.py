@@ -8,14 +8,29 @@ from pathlib import Path
 wav = subprocess.check_output(['espeak', '--stdout', 'Hey assistant, interactive mode off'])
 raw = subprocess.check_output(['ffmpeg', '-loglevel', 'error', '-i', '-', '-ar', '16000',
                                '-ac', '1', '-f', 's16le', '-'], input=wav)
-audio = bytes(32000) + raw + bytes(64000)
-output = subprocess.check_output([sys.executable, Path(__file__).with_name('call-voice.py')],
-                                 input=audio, timeout=30)
-events = list(map(json.loads, output.splitlines()))
-assert [event['type'] for event in events] == ['ready', 'start', 'turn']
-turn = base64.b64decode(events[-1]['pcm'], validate=True)
-assert turn == audio[events[-1]['first'] * 1024:events[-1]['last'] * 1024]
-# No audible final consonant should be left for the recovery transcriber.
-assert max(map(abs, memoryview(audio[events[-1]['last'] * 1024:]).cast('h')), default=0) < 100
-assert len(turn) > 16000 and turn in audio and any(turn)
-print(f'OK: {len(turn)} bytes of segmented speech')
+speech = raw + bytes(-len(raw) % 1024)
+quiet = b''.join((v // 40).to_bytes(2, 'little', signed=True) for v in memoryview(speech).cast('h'))
+
+
+def run(audio):
+    output = subprocess.check_output([sys.executable, Path(__file__).with_name('call-voice.py')],
+                                     input=audio + bytes(160 * 1024), timeout=60)
+    events = list(map(json.loads, output.splitlines()))
+    assert events[0]['type'] == 'ready' and events[-1]['type'] == 'end'
+    segments = [event for event in events if event['type'] == 'segment']
+    for segment in segments:
+        pcm = base64.b64decode(segment['pcm'], validate=True)
+        assert pcm == (audio + bytes(160 * 1024))[segment['first'] * 1024:segment['last'] * 1024]
+    return segments
+
+
+assert len(run(bytes(32768) + speech)) == 1
+assert run(bytes(32768) + quiet), 'quiet speech was lost'
+# Speech without a pause for 40 s is cut into consecutive segments, never dropped.
+talk = subprocess.check_output(['ffmpeg', '-loglevel', 'error', '-f', 's16le', '-ar', '16000', '-ac', '1',
+                                '-i', '-', '-af', 'silenceremove=stop_periods=-1:stop_duration=0.1:stop_threshold=-40dB',
+                                '-f', 's16le', '-'], input=raw * 24)
+long = run(bytes(32768) + talk)
+assert len(talk) > 1280000 and len(long) > 2
+assert all(a['last'] == b['first'] for a, b in zip(long, long[1:]))
+print(f'OK: {len(long)} segments of continuous speech')

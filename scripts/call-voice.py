@@ -1,84 +1,67 @@
-"""Private single-speaker worker. stdin: 16 kHz mono s16le; stdout: JSONL."""
+"""Private listening worker. stdin: 16 kHz mono s16le; stdout: JSONL."""
 import asyncio
 import base64
 import json
 import sys
 from collections import deque
 
-from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.audio.vad.vad_analyzer import VADParams, VADState
-from pipecat.frames.frames import InputAudioRawFrame
-from pipecat.pipeline.pipeline import Pipeline
-from pipecat.pipeline.runner import PipelineRunner
-from pipecat.pipeline.task import PipelineTask
-from pipecat.processors.frame_processor import FrameProcessor
-
 
 def emit(event, **fields):
     print(json.dumps(dict(type=event, **fields)), flush=True)
 
 
-STOP_FRAMES = 36
-# Silero can release before an unvoiced final consonant (notably /f/ in off).
-# Keep 192 ms of the already buffered debounce; no extra wait for commands.
-TRIM_FRAMES = STOP_FRAMES - 6
-
-
-class Segmenter(FrameProcessor):
-    def __init__(self):
-        super().__init__()
-        self.vad = SileroVADAnalyzer(params=VADParams(start_secs=0.096, stop_secs=STOP_FRAMES * 0.032))
-        self.vad.set_sample_rate(16000)
-        # Preserve short initial consonants across Silero onset latency. Include
-        # all 384 ms in the reported interval for group attribution too.
-        self.lead = deque(maxlen=12)
-        self.turn = None
-        self.index = 0
-        self.consumed = asyncio.Event()
-
-    async def process_frame(self, frame, direction):
-        await super().process_frame(frame, direction)
-        if not isinstance(frame, InputAudioRawFrame):
-            await self.push_frame(frame, direction)
-            return
-        self.index += 1
-        state = await self.vad.analyze_audio(frame.audio)
-        if self.turn is None:
-            self.lead.append(frame.audio)
-            if state == VADState.SPEAKING:
-                emit('start')
-                self.turn = list(self.lead)
-                self.lead.clear()
-        else:
-            # Reject overlong turns whole rather than treating a suffix as a command.
-            if len(self.turn) <= 625:
-                self.turn.append(frame.audio)
-            if state == VADState.QUIET:
-                if len(self.turn) <= 625:
-                    # Use the same trailing frames for recognition, attribution and coverage.
-                    emit('turn', first=self.index-len(self.turn), last=self.index-TRIM_FRAMES,
-                         pcm=base64.b64encode(b''.join(self.turn[:-TRIM_FRAMES])).decode('ascii'))
-                else:
-                    emit('discard')
-                self.turn = None
-        self.consumed.set()
+FRAME = 1024  # 32 ms
+MAX_FRAMES = 468  # 15 s, well inside the recogniser's 30 s window
 
 
 async def main():
-    processor = Segmenter()
-    task = PipelineTask(Pipeline([processor]), idle_timeout_secs=None)
-    runner = PipelineRunner(handle_sigint=False)
-    async with asyncio.TaskGroup() as group:
-        group.create_task(runner.run(task))
-        emit('ready')
-        while True:
-            audio = await asyncio.to_thread(sys.stdin.buffer.read, 1024)
-            if len(audio) < 1024:
-                break
-            processor.consumed.clear()
-            await task.queue_frame(InputAudioRawFrame(audio, 16000, 1))
-            await asyncio.wait_for(processor.consumed.wait(), timeout=5)
-        await task.stop_when_done()
+    from pipecat.audio.turn.base_turn_analyzer import EndOfTurnState
+    from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
+    from pipecat.audio.vad.silero import SileroVADAnalyzer
+    from pipecat.audio.vad.vad_analyzer import VADParams, VADState
+
+    # Silero alone decides what is speech: the default volume cutoff loses quiet words.
+    vad = SileroVADAnalyzer(params=VADParams(start_secs=0.096, stop_secs=0.8, min_volume=0))
+    vad.set_sample_rate(16000)
+    # Smart Turn v3.2 ends a turn; 3 s of silence (Pipecat's default) always does.
+    turn = LocalSmartTurnAnalyzerV3()
+    turn.set_sample_rate(16000)
+    lead = deque(maxlen=12)  # short initial consonants precede the detected onset
+    segment = None
+    index = 0
+    emit('ready')
+
+    def send(frames, last):
+        emit('segment', first=last - len(frames), last=last,
+             pcm=base64.b64encode(b''.join(frames)).decode('ascii'))
+
+    while len(audio := await asyncio.to_thread(sys.stdin.buffer.read, FRAME)) == FRAME:
+        index += 1
+        state = await vad.analyze_audio(audio)
+        ended = turn.append_audio(audio, state == VADState.SPEAKING)
+        if segment is None:
+            lead.append(audio)
+            if state == VADState.SPEAKING:
+                segment = list(lead)
+                lead.clear()
+        else:
+            segment.append(audio)
+            if state == VADState.QUIET:
+                # Keep the trailing pause: a last word too quiet for Silero is in it.
+                send(segment, index)
+                segment = None
+                ended, _ = await turn.analyze_end_of_turn()
+            elif len(segment) == MAX_FRAMES:
+                # Cut long speech at the quietest frame of its last 3 s; lose nothing.
+                cut = min(range(MAX_FRAMES - 94, MAX_FRAMES), key=lambda i: level(segment[i]))
+                send(segment[:cut], index - MAX_FRAMES + cut)
+                segment = segment[cut:]
+        if ended == EndOfTurnState.COMPLETE:
+            emit('end')
+
+
+def level(audio):
+    return sum(sample * sample for sample in memoryview(audio).cast('h'))
 
 
 # Independent inference for each uncovered span. No volume gate: a quiet
