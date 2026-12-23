@@ -1,4 +1,4 @@
-type Span = { id: string; start: number; end: number };
+type Span = { id: string; device: unknown; start: number; end: number };
 
 /** The group call is one mixed track: label it from the speaking edges, never refuse it. */
 export function speakerTrack(self: string) {
@@ -35,9 +35,9 @@ export function speakerTrack(self: string) {
       return;
     }
     const time = at - (typeof msg.agoMs === "number" ? msg.agoMs : 0);
-    const open = spans.find((s) => s.id === id && s.end === Infinity);
+    const open = spans.find((s) => s.id === id && s.device === msg.demuxId && s.end === Infinity);
     if (msg.state === "start" && !open) {
-      spans.push({ id, start: time, end: Infinity });
+      spans.push({ id, device: msg.demuxId, start: time, end: Infinity });
     } else if (msg.state === "stop" && open) {
       open.end = time;
     }
