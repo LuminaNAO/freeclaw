@@ -853,14 +853,22 @@ it.each([true, false])(
       const say = vi.fn(),
         action = vi.fn();
       const turn = { signal, activation: signal, speaker: "alice", action };
-      await rig.ops.answer({ ...turn, text: "What time is it?" }, say);
-      expect(rig.bodies[0]).toContain("Current local date and time for this turn:");
+      await rig.ops.answer(
+        { ...turn, text: direct ? "What time is it?" : "Do you know the time?" },
+        say,
+      );
+      expect(rig.bodies[0]).toContain("Current local clock reading for this turn:");
       expect(rig.bodies[0]).not.toContain("run session_status");
       expect(
         JSON.parse(rig.bodies[0]).tools?.map(
           (t: { function: { name: string } }) => t.function.name,
         ) ?? [],
       ).not.toContain("no_action");
+      expect(
+        JSON.parse(rig.bodies[0]).tools.map(
+          (tool: { function: { name: string } }) => tool.function.name,
+        ),
+      ).not.toContain("tts");
       expect(say).toHaveBeenCalledExactlyOnceWith("I couldn’t answer that just now.");
       await rig.ops.answer({ ...turn, text: "I was thinking about" }, say);
       expect(say).toHaveBeenCalledTimes(1);
@@ -903,6 +911,148 @@ it.each([true, false])(
       expect(JSON.parse(rig.bodies[2]).tools ?? []).toEqual([]);
       expect(say).toHaveBeenCalledExactlyOnceWith("Tuesday.");
       expect(action).not.toHaveBeenCalled();
+    } finally {
+      controller.abort();
+      await rig.close();
+    }
+  },
+  30000,
+);
+
+it.each([true, false])(
+  "keeps the clock out of repeated missing-event questions and retries (direct=%s)",
+  async (direct) => {
+    const replies: Reply[] = [];
+    const rig = await summaryRig(replies, [], direct);
+    const controller = new AbortController();
+    try {
+      const signal = controller.signal;
+      await rig.ops.prepare!(signal);
+      await rig.ops.catchUp!(signal, []);
+      const say = vi.fn();
+      for (const text of [
+        "which day of the week is the launch.",
+        "Sam, what date is the launch?",
+        "What time is the meeting?",
+        "What time is it scheduled for?",
+      ]) {
+        replies.push(
+          [{ role: "assistant", content: "NO_REPLY" }],
+          [{ role: "assistant", content: "The date is unavailable." }],
+        );
+        await rig.ops.answer({ signal, activation: signal, speaker: "alice", text }, say);
+      }
+      expect(say).toHaveBeenCalledTimes(4);
+      expect(rig.bodies).toHaveLength(8);
+      for (const body of rig.bodies) {
+        expect(body).not.toMatch(/Current local clock reading for this turn:|Current time: /u);
+        expect(body).toContain("Never infer the date or weekday of an event");
+      }
+    } finally {
+      controller.abort();
+      await rig.close();
+    }
+  },
+  30000,
+);
+
+it("supplies a time-only clock for varied wording on both live and retry requests", async () => {
+  const replies: Reply[] = [];
+  const rig = await summaryRig(replies, [], true);
+  const controller = new AbortController();
+  try {
+    const signal = controller.signal;
+    await rig.ops.prepare!(signal);
+    await rig.ops.catchUp!(signal, []);
+    for (const text of [
+      "What's the time?",
+      "Can you tell me what time it is?",
+      "Do you know what time it is?",
+      "What time is it in Perth?",
+      "Hey, what time is it, Sam?",
+    ]) {
+      replies.push(
+        [{ role: "assistant", content: "NO_REPLY" }],
+        [{ role: "assistant", content: "Clock answer." }],
+      );
+      await rig.ops.answer({ signal, activation: signal, speaker: "alice", text }, vi.fn());
+    }
+    expect(rig.bodies).toHaveLength(10);
+    for (const body of rig.bodies) {
+      expect(body).toMatch(/Current local clock reading for this turn: \d{2}:\d{2} \(/u);
+    }
+  } finally {
+    controller.abort();
+    await rig.close();
+  }
+}, 30000);
+
+it("provides the local calendar for loose date questions in live and recovery turns", async () => {
+  const replies: Reply[] = [];
+  const rig = await summaryRig(replies, [], true);
+  const controller = new AbortController();
+  try {
+    const signal = controller.signal;
+    await rig.ops.prepare!(signal);
+    await rig.ops.catchUp!(signal, []);
+    for (const text of [
+      "What's today?",
+      "What month is it?",
+      "What day is tomorrow?",
+      "What day are we on?",
+      "Is it Wednesday today?",
+    ]) {
+      replies.push(
+        [{ role: "assistant", content: "NO_REPLY" }],
+        [{ role: "assistant", content: "Calendar answer." }],
+      );
+      await rig.ops.answer({ signal, activation: signal, speaker: "alice", text }, vi.fn());
+    }
+    expect(rig.bodies).toHaveLength(10);
+    for (const body of rig.bodies) {
+      expect(body).toMatch(
+        /Current local clock reading for this turn: [A-Za-z]+day, [A-Za-z]+ \d/u,
+      );
+    }
+  } finally {
+    controller.abort();
+    await rig.close();
+  }
+}, 30000);
+
+it.each([true, false])(
+  "withholds calendar evidence on picnic follow-ups in live and retry turns (direct=%s)",
+  async (direct) => {
+    const replies: Reply[] = [
+      [{ role: "assistant", content: "The picnic fruit is mango." }],
+      [{ role: "assistant", content: "Mango." }],
+    ];
+    const rig = await summaryRig(replies, ["The picnic fruit is mango."], direct);
+    const controller = new AbortController();
+    try {
+      const signal = controller.signal;
+      await rig.ops.prepare!(signal);
+      await rig.ops.catchUp!(signal, []);
+      const turn = { signal, activation: signal, speaker: "alice" };
+      await rig.ops.answer({ ...turn, text: "Which fruit is for the picnic?" }, vi.fn());
+      for (const text of [
+        "What date is it on?",
+        "What day is it on?",
+        "What date did we pick?",
+        "What day did we agree on?",
+      ]) {
+        replies.push(
+          [{ role: "assistant", content: "NO_REPLY" }],
+          [{ role: "assistant", content: "The date is unavailable." }],
+        );
+        await rig.ops.answer({ ...turn, text }, vi.fn());
+      }
+      expect(rig.bodies).toHaveLength(10);
+      for (const body of rig.bodies.slice(2)) {
+        expect(body).toContain("No clock reading is supplied");
+        expect(body).not.toContain("Current local clock reading for this turn:");
+        expect(body).toContain("mango");
+      }
     } finally {
       controller.abort();
       await rig.close();

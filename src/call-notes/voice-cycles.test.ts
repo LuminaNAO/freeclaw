@@ -206,3 +206,22 @@ it("keeps passive facts out of unfinished work without dropping outstanding requ
   expect(footer).toContain("[0:03] review request (pending)");
   expect(footer).not.toMatch(/0:0[12]/u);
 });
+
+it("does not treat omitted group remarks as missing confirmation or follow-up authority", async () => {
+  const notes = voiceNotes(0, () => "Caller");
+  notes.human(1000, 2000, "alice", "The locker is purple.");
+  notes.request(2, "alice", "Sam, what color is the locker?", 3000);
+  notes.emittedClause(2, "Purple.");
+  notes.outcome(2, "played");
+  const review = await callReview(
+    { kind: "group", groupId: "fixture" },
+    notes.takeRequests(),
+    "The locker is purple.",
+    async () => undefined,
+  );
+  expect(review.readOnly).toBe(true);
+  expect(review.text).toContain("Absence from the ledger is not evidence of absence from the call");
+  expect(review.text).toContain("Do not fact-check or reopen played answers");
+  expect(review.text).not.toContain("The locker is purple.");
+  expect(review.text).toContain('"emitted":["Purple."]');
+});

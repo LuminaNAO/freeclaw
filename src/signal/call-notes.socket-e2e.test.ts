@@ -578,6 +578,11 @@ describe("signal call notes over a fake signal-cli socket daemon", () => {
       await waitFor(() => replyMock.mock.calls.length > 0);
       await waitFor(() => h.sends().length >= 1);
       expect(h.sends()[0]?.message).toMatch(/^Call notes \(0:0\d\): transcript attached\.$/);
+      // WAV cleanup does not join the asynchronous session review. Wait for
+      // this call's review before resetting the shared mock for the failure case.
+      await waitFor(() => replyMock.mock.calls.length > 0);
+      expect(replyMock).toHaveBeenCalledTimes(1);
+      expect(replyMock.mock.calls[0][0].BodyForAgent).toContain("no speech detected");
       await waitFor(() => !fs.existsSync(path.join(h.audioRoot, CALL_ID)));
     } finally {
       await h.stop();

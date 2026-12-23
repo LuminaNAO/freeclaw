@@ -1592,7 +1592,7 @@ export async function runEmbeddedAttempt(
     // Set by the tool-result context guard when it is over the prune trigger
     // with nothing left to prune — run.ts escalates to compaction once per run.
     let pruneExhausted = false;
-    const baseTools = params.disableTools
+    const configuredTools = params.disableTools
       ? []
       : createOpenClawCodingTools({
           agentId: sessionAgentId,
@@ -1666,6 +1666,11 @@ export async function runEmbeddedAttempt(
                 silentReplyReason ??= "no_action";
               },
         });
+    // Live call playback owns synthesis. The attachment TTS tool instead
+    // instructs the model to end the turn silently after generating a file.
+    const baseTools = params.liveVoice
+      ? configuredTools.filter((tool) => tool.name !== "tts")
+      : configuredTools;
     const guard = params.singlePassToolGuard;
     // Never mutate plugin-owned tool objects. Claim before dispatch, including
     // failed/ambiguous executions: a repeated provider event cannot run twice.
