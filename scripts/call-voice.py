@@ -2,8 +2,13 @@
 import asyncio
 import base64
 import json
+import os
 import sys
 from collections import deque
+
+# Smart Turn's features otherwise spin one BLAS thread per core at every turn end. Under a CPU quota that
+# freezes the whole user, audio server included, and the live capture never catches up again.
+os.environ['OPENBLAS_NUM_THREADS'] = '1'
 
 
 def emit(event, **fields):
