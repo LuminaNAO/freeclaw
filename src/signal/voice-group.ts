@@ -2,12 +2,17 @@ import type { VoicePort } from "../call-notes/voice.js";
 import type { CallRpc } from "./call-notes-rpc.js";
 import { speakerTrack } from "./voice-attribution.js";
 
+const clock = (at: number) => new Date(at).toISOString().slice(11, 23);
+
 export function groupVoice(params: {
   members: Set<string>;
   self: string;
   rpc: CallRpc;
   send: (line: Record<string, unknown>) => boolean;
   error: (message: string) => void;
+  log: (message: string) => void;
+  /** Log-safe tag of a member id. */
+  tag: (id: string) => string;
 }) {
   const track = speakerTrack(params.self);
   let ready = false,
@@ -24,6 +29,12 @@ export function groupVoice(params: {
   };
   const port: VoicePort = {
     attribute: track.attribute,
+    named: (from, to, speaker) => {
+      const edges = track.overlaps(from, to).map(([id, ms]) => `member#${params.tag(id)} ${ms} ms`);
+      params.log(
+        `segment ${clock(from)} to ${clock(to)} named ${speaker ? `member#${params.tag(speaker)}` : "unknown"}; speaking edges: ${edges.join(", ") || "none"}`,
+      );
+    },
     frame: (generation, pcm) => {
       if (
         !ready ||

@@ -42,7 +42,8 @@ export function speakerTrack(self: string) {
       open.end = time;
     }
   }
-  function attribute(from: number, to: number): { speaker?: string; candidates: string[] } {
+  /** How long each person's speaking edges overlap this time, in ms. */
+  function overlaps(from: number, to: number) {
     const heard = new Map<string, number>();
     for (const s of spans) {
       const overlap = Math.min(s.end, to) - Math.max(s.start, from);
@@ -50,10 +51,13 @@ export function speakerTrack(self: string) {
         heard.set(s.id, (heard.get(s.id) ?? 0) + overlap);
       }
     }
-    const candidates = [...heard].toSorted((a, b) => b[1] - a[1]).map(([id]) => id);
+    return [...heard].toSorted((a, b) => b[1] - a[1]);
+  }
+  function attribute(from: number, to: number): { speaker?: string; candidates: string[] } {
+    const candidates = overlaps(from, to).map(([id]) => id);
     return candidates.length
       ? { speaker: candidates[0], candidates }
       : { candidates: [...left].filter(([, time]) => time >= from).map(([id]) => id) };
   }
-  return { observe, attribute };
+  return { observe, attribute, overlaps };
 }

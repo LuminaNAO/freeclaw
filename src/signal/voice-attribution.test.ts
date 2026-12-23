@@ -19,6 +19,10 @@ it("labels the longest overlap and keeps everyone who could have spoken as a can
   t.edge("b", "start", 700);
   t.edge("b", "stop", 900);
   expect(t.attribute(0, 1000)).toEqual({ speaker: "a", candidates: ["a", "b"] });
+  expect(t.overlaps(0, 1000)).toEqual([
+    ["a", 900],
+    ["b", 200],
+  ]);
   t.edge("a", "stop", 1100);
   expect(t.attribute(850, 1000)).toEqual({ speaker: "a", candidates: ["a", "b"] });
 });

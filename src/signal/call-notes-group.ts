@@ -367,6 +367,9 @@ export function createSignalGroupCallSource(params: {
             typeof msg.agoMs === "number" && Number.isFinite(msg.agoMs)
               ? Math.min(Math.max(0, msg.agoMs), MAX_SPEAKING_AGO_MS)
               : 0;
+          params.log(
+            `call notes (signal-group): call ${call.callId}: speaking ${msg.state} at ${new Date(now() - ago).toISOString().slice(11, 23)} for member#${logTag(aci)}`,
+          );
           sink({
             type: "speaking",
             callId: call.callId,
@@ -555,6 +558,8 @@ export function createSignalGroupCallSource(params: {
         self: selfAci,
         rpc: params.rpc,
         error: params.error,
+        log: (line) => params.log(`call notes (signal-group): call ${call.callId}: ${line}`),
+        tag: logTag,
         send: (line) => {
           if (
             call.ended ||

@@ -2,7 +2,11 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import type { CallSourceEvent } from "../call-notes/types.js";
-import { createSignalGroupCallSource, type GroupTunnelProcess } from "./call-notes-group.js";
+import {
+  createSignalGroupCallSource,
+  logTag,
+  type GroupTunnelProcess,
+} from "./call-notes-group.js";
 
 // The signal-group source on its own: a fake rpc and a fake tunnel process (no spawn).
 
@@ -562,6 +566,7 @@ it("interactive fixture: member key forwarding, ready gate, exact frames and inc
       ? { membershipProof: "AQ==", groupId: "AAEC", members: [{ aci: ALICE, memberId: "AA==" }] }
       : [],
   );
+  const log = vi.fn();
   const source = createSignalGroupCallSource({
     interactive: true,
     selfAci: SELF,
@@ -569,7 +574,7 @@ it("interactive fixture: member key forwarding, ready gate, exact frames and inc
     rpc,
     spawnTunnel,
     sink: () => (e) => events.push(e),
-    log: vi.fn(),
+    log,
     error: vi.fn(),
   });
   source.onGroupCallUpdate({ groupId: GROUP, starter: { uuid: ALICE } });
@@ -600,6 +605,17 @@ it("interactive fixture: member key forwarding, ready gate, exact frames and inc
     { type: "voiceStop", generation: 1 },
   ]);
   expect(() => port.frame(1, audio)).toThrow();
+  // Why a segment got its name can be read from the log, without the id or a word of it.
+  emit({ type: "speaking", aci: ALICE, demuxId: 32, state: "start", agoMs: 400 });
+  const at = Date.now();
+  port.named?.(at - 100, at, ALICE);
+  const lines = log.mock.calls.map(([line]) => String(line));
+  const who = `member#${logTag(ALICE)}`;
+  expect(lines.some((l) => l.includes("speaking start at ") && l.endsWith(`for ${who}`))).toBe(
+    true,
+  );
+  expect(lines.at(-1)).toContain(`named ${who}; speaking edges: ${who} 100 ms`);
+  expect(lines.join()).not.toContain(ALICE);
   await source.dispose();
   expect(() => port.frame(2, audio)).toThrow();
 });

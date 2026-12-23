@@ -6,6 +6,8 @@ export type VoicePort = {
   stop: (generation: number) => void;
   drain?: () => void;
   attribute: (from: number, to: number) => { speaker?: string; candidates: string[] };
+  /** Logs why a segment got its name. */
+  named?: (from: number, to: number, speaker: string | undefined) => void;
 };
 /** One recognised speech segment; `candidates` is everyone who could have said it. */
 export type VoiceSegment = {

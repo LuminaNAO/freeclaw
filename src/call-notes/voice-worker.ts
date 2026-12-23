@@ -166,7 +166,9 @@ export function startVoiceWorker(params: {
         hearing = hearing.then(async () => {
           const text = (await recognised)?.trim();
           if (text && !stopped) {
-            session.heard({ text, from: from - 32, to, ...params.port.attribute(from - 32, to) });
+            const who = params.port.attribute(from - 32, to);
+            params.port.named?.(from - 32, to, who.speaker);
+            session.heard({ text, from: from - 32, to, ...who });
           }
         });
       } catch {
