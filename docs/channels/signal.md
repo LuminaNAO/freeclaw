@@ -347,7 +347,7 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
   together with the member it belongs to, so the name comes from the audio stream itself, also when people talk at the
   same time. Each line reads `[m:ss] Name: text`, where `m:ss` is when the words started in the call. Names come from
   the group's member list (profile name, then contact name). A device whose member is not known is `Unknown`; the agent
-  notes what it says but does not act on it.
+  answers it with the permissions of the least trusted person in the call.
 - **By default:** `signal-group-call-tunnel` uses `--interactive`, or `--receive-only` when call voice is not set up. The other members' media keys, which arrive as opaque call messages, are
   passed to it only from members of the group whose call is running.
 - **Ending:**

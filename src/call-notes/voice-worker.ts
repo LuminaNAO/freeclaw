@@ -44,15 +44,14 @@ export function startVoiceWorker(params: {
     },
   });
   // An early check only serves to cut a reply: it ends with the last one.
-  let checking = new AbortController();
+  let check: { id: number; abort: AbortController } | undefined;
   const waiting = new Map<number, Peek>();
   const session = createVoiceSession(params.port, {
     ...params.ops,
     fail,
     silent: () => {
       waiting.clear();
-      checking.abort();
-      checking = new AbortController();
+      check?.abort.abort();
     },
   });
   const startup = setTimeout(() => fail("Pipecat startup timeout"), 30000);
@@ -63,7 +62,7 @@ export function startVoiceWorker(params: {
     stopped = true;
     clearTimeout(startup);
     listening.abort();
-    checking.abort();
+    check?.abort.abort();
     session.close();
     capture?.kill("SIGKILL");
     worker.kill("SIGKILL");
@@ -118,6 +117,9 @@ export function startVoiceWorker(params: {
     if (stream) {
       stream.gone = true;
       waiting.delete(id);
+      if (check?.id === id) {
+        check.abort.abort();
+      }
       hear(id, undefined, stream.at, Buffer.alloc(GONE_FRAMES * FRAME));
     }
   }
@@ -149,12 +151,10 @@ export function startVoiceWorker(params: {
   }
   // While the agent talks, unfinished speech is recognised too, so that it can be cut at once.
   // One at a time for the whole call: the newest of each speaker, the speakers in turn.
-  let peeking = false;
   async function peek() {
-    if (peeking) {
+    if (check) {
       return;
     }
-    peeking = true;
     while (waiting.size && !stopped) {
       const [[id, { start, first, last, pcm }]] = waiting;
       waiting.delete(id);
@@ -163,9 +163,11 @@ export function startVoiceWorker(params: {
       if (!begin || !span(stream, first, last) || !session.replying()) {
         continue;
       }
+      const abort = new AbortController();
+      check = { id, abort };
       try {
         const audio = Buffer.from(pcm, "base64");
-        const text = (await params.ops.transcribe(audio, checking.signal)).trim();
+        const text = (await params.ops.transcribe(audio, abort.signal)).trim();
         if (text && !stopped) {
           await session.peek({ stream: id, speaker: stream.speaker, text, ...begin });
         }
@@ -173,7 +175,7 @@ export function startVoiceWorker(params: {
         // The finished segment is still recognised in full.
       }
     }
-    peeking = false;
+    check = undefined;
   }
   let buffer = "";
   worker.stdout.setEncoding("utf8");

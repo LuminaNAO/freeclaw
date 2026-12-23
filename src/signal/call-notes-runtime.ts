@@ -330,7 +330,7 @@ export function startSignalCallNotes(params: {
       : undefined,
     startVoice: !configured
       ? undefined
-      : ({ callId, conversation, outputDevice, inputDevice, notes, hangup }) => {
+      : ({ callId, conversation, members, outputDevice, inputDevice, notes, hangup }) => {
           let stopped = false;
           let listener: ReturnType<typeof startVoiceWorker> | undefined;
           const stop = () => {
@@ -363,6 +363,7 @@ export function startSignalCallNotes(params: {
                 accountId: params.accountId,
                 settings,
                 conversation,
+                members,
                 root: audioRoot,
                 log: (line) => log(`${new Date().toISOString()} ${line}`),
                 fail,

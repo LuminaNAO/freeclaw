@@ -75,6 +75,8 @@ export type CallNotesCoreDeps = {
     notes: ReturnType<typeof voiceNotes>;
     callId: string;
     conversation: CallConversation;
+    /** Everyone seen in a group call. */
+    members: () => string[];
     /** A 1:1 call only; a group call is heard through `hear`. */
     outputDevice?: string;
     inputDevice?: string;
@@ -293,6 +295,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
         notes: call.notes,
         callId: call.callId,
         conversation: call.conversation,
+        members: () => [...call.participants.keys()],
         outputDevice: call.outputDevice,
         inputDevice: call.inputDevice,
       });

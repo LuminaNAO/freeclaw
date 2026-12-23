@@ -199,9 +199,15 @@ it("ends early checks when nothing is left to cut, and drops those of a speaker 
     expect(checks).toHaveLength(1);
     speak(3);
     await vi.waitFor(() => expect(checks).toHaveLength(2));
-    expect(checks[1]).toMatchObject({ who: 3, signal: { aborted: false } });
-    await listener.close();
+    expect(checks[1].who).toBe(3);
+    expect(checks[1].signal.aborted).toBe(false);
+    listener.gone(3);
     expect(checks[1].signal.aborted).toBe(true);
+    speak(4);
+    await vi.waitFor(() => expect(checks).toHaveLength(3));
+    expect(checks[2].signal.aborted).toBe(false);
+    await listener.close();
+    expect(checks[2].signal.aborted).toBe(true);
   } finally {
     await listener.close();
     f.remove();

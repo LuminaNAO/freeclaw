@@ -108,6 +108,7 @@ process.stdin.on("data", (b) => {
       settings: {},
       conversation: { kind: "direct", peer: { id: "peer" } },
       root: f.root,
+      members: () => [],
       access: async () => ({ allowed: true }),
       label: () => "Caller",
       log: () => {},

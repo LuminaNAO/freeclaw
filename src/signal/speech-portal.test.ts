@@ -86,6 +86,7 @@ it.each(["direct", "group"] as const)(
       settings: { name: "TestClaw" },
       conversation:
         kind === "direct" ? { kind, peer: { id: "speaker" } } : { kind, groupId: "Z3JvdXA=" },
+      members: () => [],
       access: async () => ({ allowed: true }),
       label: (speaker) => speaker ?? "Unknown",
       log: () => {},

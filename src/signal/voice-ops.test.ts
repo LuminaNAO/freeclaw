@@ -11,7 +11,12 @@ const run = vi.hoisted(() =>
 );
 vi.mock("../agents/pi-embedded.js", () => ({ runEmbeddedPiAgent: run }));
 
-async function fixture(conversation: CallConversation, key: string, model?: string) {
+async function fixture(
+  conversation: CallConversation,
+  key: string,
+  model?: string,
+  members: string[] = [],
+) {
   run.mockClear();
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "voice-ops-"));
   const store = path.join(root, "sessions.json");
@@ -35,6 +40,7 @@ async function fixture(conversation: CallConversation, key: string, model?: stri
     settings: { model },
     accountId: "test",
     conversation,
+    members: () => members,
     access: async (id) =>
       trust[id] ? { allowed: true, trust: trust[id] } : { allowed: false, reason: "trust" },
     label: (id) => (id ? `Name ${id}` : "Unknown"),
@@ -80,15 +86,16 @@ it("seeds the chat and the call once, without a model run, in one disposable ses
   }
 });
 
-it("runs a group turn as the person whose stream it came from", async () => {
+it("runs a group turn as its speaker, or as the least trusted person in the call when unknown", async () => {
   const f = await fixture(
     { kind: "group", groupId: "FiXture=" },
     "agent:main:signal:group:fixture=",
     "other/chosen",
+    ["owner", "member"],
   );
   try {
     const agent = await f.ops.seed([]);
-    const ask = async (speaker: string) => {
+    const ask = async (speaker?: string) => {
       await agent.answer({ text: "do it", speaker }, listen());
       return run.mock.calls.at(-1)![0];
     };
@@ -105,6 +112,11 @@ it("runs a group turn as the person whose stream it came from", async () => {
       messageTo: "group:FiXture=",
     });
     expect(member.prompt).toContain("Name member");
+    const unknown = await ask();
+    expect(unknown).toMatchObject({ senderId: "uuid:member", senderIsOwner: false });
+    expect(unknown.prompt).toContain("Unknown");
+    expect(unknown.prompt).not.toContain("member");
+    expect(await f.ops.allowed(undefined)).toBe(true);
     expect(await ask("stranger")).toMatchObject({ disableTools: true });
     expect(await f.ops.allowed("owner")).toBe(true);
     expect(await f.ops.allowed("stranger")).toBe(false);

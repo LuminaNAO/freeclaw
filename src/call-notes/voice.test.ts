@@ -16,7 +16,7 @@ function call(
 ) {
   const spoken: string[] = [];
   const cut: string[] = [];
-  const turns: { text: string; speaker: string }[] = [];
+  const turns: { text: string; speaker?: string }[] = [];
   const outcomes: string[] = [];
   const close = vi.fn(async () => {});
   const seed = vi.fn<VoiceOps["seed"]>(async () => ({
@@ -353,4 +353,27 @@ it("briefs the agent from the list that drives recognition", () => {
     expect(voiceBrief("River")).toContain(phrase);
     expect(voiceBrief("River")).toContain(effect);
   }
+});
+
+it("answers and obeys a device whose member is not known yet", async () => {
+  const c = call((text, on) => on.text(text === "story" ? "A long tale." : "Fine.", true));
+  const unknown = (text: string, speaker?: string) => {
+    const at = Date.now();
+    c.session.heard({ stream: 9, text, speaker, from: at, to: at + 1 });
+  };
+  unknown("interactive mode on");
+  await c.ready();
+  unknown("story");
+  c.session.endTurn(9);
+  await delay(100);
+  unknown("stop talking");
+  await c.until(() => expect(c.cut).toHaveLength(1));
+  unknown("what is");
+  unknown("the time", "bob");
+  c.session.endTurn(9);
+  await c.until(() => expect(c.turns).toHaveLength(2));
+  expect(c.turns.map((t) => [t.text, t.speaker])).toEqual([
+    ["story", undefined],
+    ["what is the time", "bob"],
+  ]);
 });
