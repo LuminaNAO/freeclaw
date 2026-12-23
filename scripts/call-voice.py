@@ -49,6 +49,7 @@ async def main():
             if state == VADState.QUIET:
                 # Keep the trailing pause: a last word too quiet for Silero is in it.
                 send(segment, index)
+                lead.extend(segment)  # a word that begins as the pause ends stays whole
                 segment = None
                 ended, _ = await turn.analyze_end_of_turn()
             elif len(segment) == MAX_FRAMES:
