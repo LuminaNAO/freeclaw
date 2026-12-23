@@ -985,18 +985,13 @@ const SignalGroupEntrySchema = z
   })
   .strict();
 
-function stripLegacyVoiceSwitch(value: unknown) {
-  if (
-    value &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    "enabled" in value &&
-    typeof value.enabled === "boolean"
-  ) {
-    const { enabled: _obsolete, ...rest } = value;
-    return rest;
+/** Keys that released versions accepted: dropped at load so that old configs still load. */
+function stripLegacyVoiceKeys(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return value;
   }
-  return value;
+  const { enabled, classifierModel: _classifierModel, ...rest } = value as Record<string, unknown>;
+  return enabled === undefined || typeof enabled === "boolean" ? rest : value;
 }
 
 // signal-call-notes §3: off by default; when enabled, an absolute tunnelBin is required, so an
@@ -1023,13 +1018,12 @@ export const SignalCallNotesSchema = z
       .optional(),
     interactive: z
       .preprocess(
-        stripLegacyVoiceSwitch,
+        stripLegacyVoiceKeys,
         z
           .object({
             model: z.string().trim().min(1).optional(),
             python: z.string().optional(),
             worker: z.string().optional(),
-            classifierModel: z.string().trim().min(1).optional(),
             name: z.string().trim().min(1).optional(),
           })
           .strict(),

@@ -136,13 +136,12 @@ it("allows a provider ID but no inline speech URL, credential object or empty re
 });
 
 it.each([true, false])(
-  "migrates only the obsolete listener boolean (%s) in channel and account",
+  "drops the obsolete listener keys (enabled=%s) in channel and account",
   (enabled) => {
     const interactive = {
       python: "/custom/python",
       worker: "/custom/worker",
       name: "Sam",
-      classifierModel: "legacy",
     };
     const notes = {
       enabled: true,
@@ -154,7 +153,10 @@ it.each([true, false])(
       maxMinutes: 25,
       interactive,
     };
-    const callNotes = { ...notes, interactive: { ...interactive, enabled } };
+    const callNotes = {
+      ...notes,
+      interactive: { ...interactive, enabled, classifierModel: "legacy" },
+    };
     const signal = SignalConfigSchema.parse({ callNotes, accounts: { work: { callNotes } } });
     expect(signal.callNotes).toEqual(notes);
     expect(signal.accounts?.work?.callNotes).toEqual(notes);

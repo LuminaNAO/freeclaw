@@ -43,8 +43,6 @@ export type SignalCallNotesConfig = {
     model?: string;
     python?: string;
     worker?: string;
-    /** @deprecated Ignored; accepted for migration only. */
-    classifierModel?: string;
     name?: string;
   };
   /** Answer and transcribe calls. Written true by the call kit setup; false = off, never overwritten. */
