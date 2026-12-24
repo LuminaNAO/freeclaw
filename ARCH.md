@@ -118,6 +118,18 @@ replies.
 Synthetic clean speech alone never passes. First show the rig reproduces today's failures on base d532ac6498, then run
 the same input on the final build. Count words that arrive live, not words recovered after the call.
 
+## Call voice quality (24 Dec 2026)
+
+The agent must sound at least as clear on a call as a person does, and as close to its own voice notes as the call allows.
+
+- Speech from the engine (24 kHz) becomes 48 kHz with a proper band-limited resampler, never by linear interpolation, which
+  adds false sound above 12 kHz and dulls the real highs. One helper serves Signal calls and local Talk, on the portal path
+  and the local fallback path. No audible seam between sentences or pieces, and no added delay that a listener would notice.
+- The level on a call matches a person speaking normally: loud enough, never clipped.
+- Nothing else in the path between the engine and the tunnel changes the sound.
+- The call kit is pinned to 0.14.10-fc7, which sends the agent's voice without microphone processing and at a higher
+  bitrate (kit ARCH 3.6).
+
 ## Local Talk (24 Dec 2026)
 
 `openclaw gateway talk start|stop|state` runs interactive mode with the agent's main session through this machine's default
