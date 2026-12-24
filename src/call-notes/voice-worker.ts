@@ -24,6 +24,7 @@ export function startVoiceWorker(params: {
   worker: string;
   /** A direct call has one stream: the tunnel's output device. */
   monitor?: { outputDevice: string; speaker: string; command?: string };
+  ready?: (listening: () => void) => void;
   ops: VoiceOps;
   port: VoicePort;
 }) {
@@ -192,7 +193,11 @@ export function startVoiceWorker(params: {
         buffer = buffer.slice(n + 1);
         if (!ready && msg.type === "ready") {
           ready = true;
-          clearTimeout(startup);
+          if (params.ready) {
+            params.ready(() => clearTimeout(startup));
+          } else {
+            clearTimeout(startup);
+          }
           continue;
         }
         const id: number = msg.stream;
@@ -217,9 +222,12 @@ export function startVoiceWorker(params: {
         }
         const audio = Buffer.from(msg.pcm, "base64");
         // Recognise in parallel, deliver each speaker's segments in spoken order.
-        const recognised = params.ops
-          .transcribe(audio, listening.signal)
-          .catch(() => params.ops.log("voice why=transcription-failed"));
+        const recognised = params.ops.transcribe(audio, listening.signal).catch(() => {
+          params.ops.log("voice why=transcription-failed");
+          if (!stopped) {
+            params.ops.onError?.("Recognition unavailable");
+          }
+        });
         stream.hearing = stream.hearing.then(async () => {
           const text = (await recognised)?.trim();
           if (text && !stopped) {
@@ -237,7 +245,7 @@ export function startVoiceWorker(params: {
   if (monitor) {
     listen(monitor);
   }
-  return { close, hear, gone };
+  return { close, hear, gone, activate: session.activate, off: session.off };
 }
 
 // One offline Silero instance for the reconciliation pass, not one Python

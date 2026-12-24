@@ -86,6 +86,7 @@ const METHOD_SCOPE_GROUPS: Record<OperatorScope, readonly string[]> = {
     "config.get",
     "config.schema.lookup",
     "talk.config",
+    "talk.state",
     "agents.files.list",
     "agents.files.get",
   ],
@@ -109,6 +110,8 @@ const METHOD_SCOPE_GROUPS: Record<OperatorScope, readonly string[]> = {
     "node.pending.enqueue",
   ],
   [ADMIN_SCOPE]: [
+    "talk.start",
+    "talk.stop",
     "channels.logout",
     "agents.create",
     "agents.update",

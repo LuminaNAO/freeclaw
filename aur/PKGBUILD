@@ -11,6 +11,9 @@ arch=(x86_64)
 url="https://codeberg.org/LuminaNAO/freeclaw"
 license=(MIT)
 depends=(nodejs npm)
+optdepends=('plasma5support: Plasma widget command runner'
+            'pipewire-audio: local Talk audio and WebRTC echo cancellation'
+            'wireplumber: default audio device routing for Talk')
 # node_modules ships ~2 GB with dozens of prebuilt .node/Go/Rust binaries;
 # strip/debugedit over that tree takes many minutes and can corrupt prebuilt
 # binaries. Nothing here benefits from stripping.

@@ -4,7 +4,11 @@ import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { resolveAgentDir, resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import {
+  resolveDefaultAgentId,
+  resolveAgentDir,
+  resolveAgentWorkspaceDir,
+} from "../agents/agent-scope.js";
 import { resolveAgentIdentity } from "../agents/identity.js";
 import {
   resolveDefaultModelForAgent,
@@ -27,6 +31,7 @@ import { wavHeader } from "../call-notes/wav.js";
 import { normalizeSignalMessagingTarget } from "../channels/plugins/normalize/signal.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {
+  resolveMainSessionKey,
   loadSessionStore,
   resolveSessionStoreEntry,
   resolveStorePath,
@@ -35,28 +40,32 @@ import type { SignalCallNotesConfig } from "../config/types.signal.js";
 import type { speechPortal } from "../media/speech-portal.js";
 import { kokoroTTS } from "../tts/tts-core.js";
 import { resolveTtsConfig } from "../tts/tts.js";
+import { INTERNAL_MESSAGE_CHANNEL, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { resolveSignalInboundRoute } from "./inbound-route.js";
 import { readChatContext } from "./voice-context.js";
 import { warmSpeech } from "./voice-warm.js";
 
-export function voiceOps(params: {
-  cfg: OpenClawConfig;
+type SignalVoice = {
   accountId: string;
-  settings: NonNullable<SignalCallNotesConfig["interactive"]>;
   conversation: CallConversation;
+  members: () => string[];
+  access: (id: string) => Promise<CallConversationAccess>;
+};
+type LocalVoice = { conversation: { kind: "local"; scopes: string[] } };
+type VoiceParams = {
+  cfg: OpenClawConfig;
+  settings: NonNullable<SignalCallNotesConfig["interactive"]>;
   root: string;
   synthesis?: { python: string; companion: string };
   portal?: ReturnType<typeof speechPortal>;
   transcribe: (filePath: string, signal: AbortSignal) => Promise<CallNotesTranscription>;
-  /** Everyone in the call. */
-  members: () => string[];
-  /** The call gate of the trust graph for one person. */
-  access: (id: string) => Promise<CallConversationAccess>;
   label: (speaker: string | undefined) => string;
   log: VoiceOps["log"];
   fail: VoiceOps["fail"];
-}): VoiceOps {
-  const { cfg, accountId, settings, conversation } = params;
+};
+
+function signalChat(params: VoiceParams & SignalVoice) {
+  const { cfg, accountId, conversation } = params;
   const group = conversation.kind === "group" ? conversation : undefined;
   const peer = conversation.kind === "direct" ? conversation.peer : undefined;
   const chat = group ? `group:${group.groupId}` : `signal:${peer?.id}`;
@@ -68,42 +77,6 @@ export function voiceOps(params: {
     groupId: group?.groupId,
     senderPeerId: group ? `group:${group.groupId}` : `uuid:${peer?.id}`,
   });
-  const fallback = resolveDefaultModelForAgent({ cfg, agentId });
-  const model = settings.model
-    ? resolveModelRefFromString({ raw: settings.model, defaultProvider: fallback.provider })?.ref
-    : fallback;
-  if (!model) {
-    throw new Error("invalid interactive model");
-  }
-  const selected = model;
-  const storePath = resolveStorePath(cfg.session?.store, { agentId });
-  const name = settings.name || resolveAgentIdentity(cfg, agentId)?.name || agentId;
-  const kokoro = resolveTtsConfig(cfg).kokoro;
-  if (!params.portal && !params.synthesis && (!kokoro.enabled || !kokoro.scriptPath)) {
-    throw new Error("missing Kokoro");
-  }
-  async function temporary<T>(fn: (dir: string) => Promise<T>) {
-    const dir = await fs.mkdtemp(path.join(params.root, ".voice-"));
-    try {
-      return await fn(dir);
-    } finally {
-      await fs.rm(dir, { recursive: true, force: true });
-    }
-  }
-  const companion =
-    params.synthesis?.companion ??
-    (settings.worker && path.join(path.dirname(settings.worker), "call-voice-tts.py"));
-  // Started with the call: loading the voice takes seconds.
-  const warm =
-    !params.portal && companion && existsSync(companion)
-      ? warmSpeech(
-          params.synthesis?.python ?? kokoro.python,
-          companion,
-          [kokoro.lang, kokoro.voice, String(kokoro.speed)],
-          kokoro.timeoutMs,
-        )
-      : undefined;
-
   /** The message context an ordinary Signal message from this person would have. */
   function messageContext(id: string) {
     return {
@@ -142,6 +115,109 @@ export function voiceOps(params: {
     return ranked.toSorted((a, b) => a.rank - b.rank)[0];
   }
 
+  return {
+    agentId,
+    sessionKey,
+    sender,
+    messageContext,
+    description: `Signal ${group ? "group call of this group" : "call with the person in this chat"}`,
+    allowed: async (speaker: string | undefined) =>
+      (await Promise.all(candidates(speaker).map(params.access))).some((access) => access.allowed),
+    delivery: {
+      messageChannel: "signal",
+      messageProvider: "signal",
+      agentAccountId: accountId,
+      messageTo: target,
+      currentChannelId: target,
+      groupId: group?.groupId,
+      groupChannel: group?.groupName,
+      // Approval prompts and files go to the chat, as they do for a typed message.
+      onToolResult: async (
+        payload: Parameters<NonNullable<RunEmbeddedPiAgentParams["onToolResult"]>>[0],
+      ) => {
+        await routeReply({
+          payload,
+          channel: "signal",
+          to: target,
+          sessionKey,
+          accountId,
+          cfg,
+        });
+      },
+    },
+  };
+}
+
+function localChat({ cfg, conversation }: VoiceParams & LocalVoice) {
+  const sessionKey = resolveMainSessionKey(cfg);
+  const id = GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT;
+  return {
+    agentId: resolveDefaultAgentId(cfg),
+    sessionKey,
+    description: "conversation with the local operator",
+    allowed: async () => true,
+    sender: async () => ({ id, allowed: true }),
+    messageContext: () => ({
+      Provider: INTERNAL_MESSAGE_CHANNEL,
+      Surface: INTERNAL_MESSAGE_CHANNEL,
+      OriginatingChannel: INTERNAL_MESSAGE_CHANNEL,
+      ChatType: "direct" as const,
+      SessionKey: sessionKey,
+      SenderId: id,
+      SenderName: "openclaw-tui",
+      SenderUsername: "openclaw-tui",
+      SenderMatchE164: undefined,
+      GatewayClientScopes: conversation.scopes,
+      CommandAuthorized: true,
+      Timestamp: Date.now(),
+    }),
+    delivery: {
+      messageChannel: INTERNAL_MESSAGE_CHANNEL,
+      messageProvider: INTERNAL_MESSAGE_CHANNEL,
+    },
+  };
+}
+
+export function voiceOps(params: VoiceParams & (SignalVoice | LocalVoice)): VoiceOps {
+  const { cfg, settings } = params;
+  const chat = "accountId" in params ? signalChat(params) : localChat(params);
+  const { agentId, sessionKey, sender, messageContext } = chat;
+  const fallback = resolveDefaultModelForAgent({ cfg, agentId });
+  const model = settings.model
+    ? resolveModelRefFromString({ raw: settings.model, defaultProvider: fallback.provider })?.ref
+    : fallback;
+  if (!model) {
+    throw new Error("invalid interactive model");
+  }
+  const selected = model;
+  const storePath = resolveStorePath(cfg.session?.store, { agentId });
+  const name = settings.name || resolveAgentIdentity(cfg, agentId)?.name || agentId;
+  const kokoro = resolveTtsConfig(cfg).kokoro;
+  if (!params.portal && !params.synthesis && (!kokoro.enabled || !kokoro.scriptPath)) {
+    throw new Error("missing Kokoro");
+  }
+  async function temporary<T>(fn: (dir: string) => Promise<T>) {
+    const dir = await fs.mkdtemp(path.join(params.root, ".voice-"));
+    try {
+      return await fn(dir);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+  const companion =
+    params.synthesis?.companion ??
+    (settings.worker && path.join(path.dirname(settings.worker), "call-voice-tts.py"));
+  // Started with the call: loading the voice takes seconds.
+  const warm =
+    !params.portal && companion && existsSync(companion)
+      ? warmSpeech(
+          params.synthesis?.python ?? kokoro.python,
+          companion,
+          [kokoro.lang, kokoro.voice, String(kokoro.speed)],
+          kokoro.timeoutMs,
+        )
+      : undefined;
+
   async function seed(call: readonly string[]): Promise<VoiceAgent> {
     const dir = await fs.mkdtemp(path.join(params.root, ".voice-session-"));
     const sessionId = randomUUID();
@@ -164,8 +240,12 @@ export function voiceOps(params: {
           SenderId: turn.speaker && ctx.SenderId,
           SenderName: params.label(turn.speaker),
         };
-        const auth = resolveCommandAuthorization({ cfg, commandAuthorized: false, ctx });
-        const elevated = resolveElevatedPermissions({ cfg, agentId, ctx, provider: "signal" });
+        const auth = resolveCommandAuthorization({
+          cfg,
+          commandAuthorized: params.conversation.kind === "local",
+          ctx,
+        });
+        const elevated = resolveElevatedPermissions({ cfg, agentId, ctx, provider: ctx.Provider });
         const origin = resolveSessionStoreEntry({
           store: loadSessionStore(storePath),
           sessionKey,
@@ -190,13 +270,7 @@ export function voiceOps(params: {
           runId: randomUUID(),
           // The chat's own turns must not hold up the call.
           enqueue: (task) => task(),
-          messageChannel: "signal",
-          messageProvider: "signal",
-          agentAccountId: accountId,
-          messageTo: target,
-          currentChannelId: target,
-          groupId: group?.groupId,
-          groupChannel: group?.groupName,
+          ...chat.delivery,
           senderId: ctx.SenderId,
           senderName: ctx.SenderName,
           senderE164: ctx.SenderMatchE164,
@@ -223,7 +297,7 @@ export function voiceOps(params: {
           hasReplyTarget: true,
           extraSystemPrompt: `${buildInboundMetaSystemPrompt(ctx)}
 ## Live voice call
-You are ${name}, speaking in a live Signal ${group ? "group call of this group" : "call with the person in this chat"}. Your text is spoken aloud as you write it: use short plain sentences, no markdown, lists or links. Speech recognition makes mistakes; go by the likely meaning. What was said in the chat and earlier in the call is background; answer what is said now. The call itself handles these spoken commands, so do not act on them, but explain them when asked: ${voiceBrief(name)}`,
+You are ${name}, speaking in a live ${chat.description}. Your text is spoken aloud as you write it: use short plain sentences, no markdown, lists or links. Speech recognition makes mistakes; go by the likely meaning. What was said in the chat and earlier in the call is background; answer what is said now. The call itself handles these spoken commands, so do not act on them, but explain them when asked: ${voiceBrief(name)}`,
           prompt: `${buildInboundUserContextPrefix(shown)}\n\n${context}${turn.text}`,
           onAssistantMessageStart: endMessage,
           onAgentEvent: ({ stream, data }) => {
@@ -236,17 +310,6 @@ You are ${name}, speaking in a live Signal ${group ? "group call of this group" 
             } else if (stream === "tool" && data.phase === "result") {
               on.tool(String(data.toolCallId), String(data.name), data.isError !== true);
             }
-          },
-          // Approval prompts and files go to the chat, as they do for a typed message.
-          onToolResult: async (payload) => {
-            await routeReply({
-              payload,
-              channel: "signal",
-              to: target,
-              sessionKey,
-              accountId,
-              cfg,
-            });
           },
         });
         endMessage();
@@ -268,8 +331,7 @@ You are ${name}, speaking in a live Signal ${group ? "group call of this group" 
     log: params.log,
     fail: params.fail,
     seed,
-    allowed: async (speaker) =>
-      (await Promise.all(candidates(speaker).map(params.access))).some((access) => access.allowed),
+    allowed: chat.allowed,
     disposeSpeech: () => warm?.close(),
     transcribe: (pcm, signal, rate = 16000) =>
       temporary(async (dir) => {

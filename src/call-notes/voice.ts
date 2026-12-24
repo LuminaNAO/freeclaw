@@ -40,6 +40,8 @@ export type VoiceOps = {
   disposeSpeech?: () => void;
   /** Nothing is being said or about to be said any more. */
   silent?: () => void;
+  onError?: (reason: string) => void;
+  onOff?: () => void;
   hangup?: () => void;
   request?: (seq: number, from: number) => void;
   outcome?: (seq: number, result: VoiceOutcome) => void;
@@ -168,6 +170,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         if (!reply.drop.signal.aborted) {
           reply.failed = true;
           ops.log("voice why=speech-failed");
+          ops.onError?.("Speech unavailable");
         }
       } finally {
         if (!--waiting) {
@@ -258,6 +261,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       pump(a);
     } catch {
       ops.log("voice why=context-failed");
+      ops.onError?.("Context unavailable");
       if (a === active) {
         active = undefined;
         a.queue.forEach(({ reply }) => replies.delete(reply));
@@ -333,6 +337,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       if (!a.work.signal.aborted) {
         reply.failed = true;
         ops.log("voice why=response-failed");
+        ops.onError?.("Agent unavailable");
       }
     }
     // The next turn may start thinking while this one is still being spoken.
@@ -430,9 +435,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         return;
       }
       if (id === "off" && active) {
-        forgetTurns();
-        deactivate();
-        void announce("Goodbye");
+        off();
         return;
       }
       if (id === "on" && !active) {
@@ -499,6 +502,11 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     hearing = hearing.then(step).catch(() => ops.log("voice why=turn-failed"));
   }
 
+  function off() {
+    forgetTurns();
+    deactivate();
+    void announce("Goodbye").then(() => ops.onOff?.());
+  }
   function close() {
     if (closed) {
       return;
@@ -508,6 +516,8 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     ops.disposeSpeech?.();
   }
   return {
+    activate,
+    off,
     heard: (segment: VoiceSegment) => {
       ops.human?.(segment.from, segment.to, segment.speaker, segment.text, segment.stream);
       listener(segment.stream).from = segment.from;

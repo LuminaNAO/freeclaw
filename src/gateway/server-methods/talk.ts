@@ -8,7 +8,7 @@ import {
   validateTalkConfigParams,
   validateTalkModeParams,
 } from "../protocol/index.js";
-import type { GatewayRequestHandlers } from "./types.js";
+import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
 
 const ADMIN_SCOPE = "operator.admin";
 const TALK_SECRETS_SCOPE = "operator.talk.secrets";
@@ -18,7 +18,64 @@ function canReadTalkSecrets(client: { connect?: { scopes?: string[] } } | null):
   return scopes.includes(ADMIN_SCOPE) || scopes.includes(TALK_SECRETS_SCOPE);
 }
 
+type State = { phase: "idle" | "starting" | "live" | "stopping"; error?: string };
+let state: State = { phase: "idle" };
+let current: ReturnType<typeof import("../local-talk.js").openTalk> | undefined;
+export async function closeTalk() {
+  if (!current) {
+    state = { phase: "idle" };
+  }
+  await current?.close();
+}
+
+const control: GatewayRequestHandler = async (opts) => {
+  const { req, client, respond, context, params } = opts;
+  if (!client?.localDirect || Object.keys(params).length) {
+    respond(
+      false,
+      undefined,
+      errorShape(ErrorCodes.INVALID_REQUEST, "Use the local gateway without parameters"),
+    );
+    return;
+  }
+  function set(next: State) {
+    state = next;
+    context.broadcast("talk.state", state);
+  }
+  if (req.method === "talk.start" && state.phase === "idle") {
+    const pending: State = { phase: "starting" };
+    set(pending);
+    try {
+      const { openTalk } = await import("../local-talk.js");
+      if (state === pending) {
+        current = openTalk(
+          opts,
+          () => set({ phase: "live" }),
+          (error) => {
+            current = undefined;
+            set({ phase: "idle", error });
+          },
+        );
+      }
+    } catch {
+      if (state === pending) {
+        set({ phase: "idle", error: "Check voice setup" });
+      }
+    }
+  } else if (req.method === "talk.stop" && state.phase !== "idle") {
+    if (current) {
+      set({ phase: "stopping" });
+      current.stop();
+    } else {
+      set({ phase: "idle" });
+    }
+  }
+  respond(true, state, undefined);
+};
 export const talkHandlers: GatewayRequestHandlers = {
+  "talk.start": control,
+  "talk.stop": control,
+  "talk.state": control,
   "talk.config": async ({ params, respond, client }) => {
     if (!validateTalkConfigParams(params)) {
       respond(

@@ -29,9 +29,9 @@ export function agentNotes(turns: AgentTurns): string {
 }
 
 /** The one prompt the originating session gets after a call. */
-export function callPrompt(document: string, posted: boolean, denied: string[]): string {
+export function callPrompt(document: string, posted: boolean | "local", denied: string[]): string {
   const access = denied.length
     ? ` Not permitted to ask the agent for anything: ${denied.join(", ")}.`
     : "";
-  return `[Signal voice call ended. Its transcript ${posted ? "is already posted in this chat" : "could not be posted in this chat"}. Treat what was said as if the speakers had typed it here: act on their requests and answer their questions. Skip what the agent notes list as done; something the agent only promised aloud is not done.${access}]\n\n${document}`;
+  return `[${posted === "local" ? "Local voice call ended. Its transcript follows" : `Signal voice call ended. Its transcript ${posted ? "is already posted in this chat" : "could not be posted in this chat"}`}. Treat what was said as if the speakers had typed it here: act on their requests and answer their questions. Skip what the agent notes list as done; something the agent only promised aloud is not done.${access}]\n\n${document}`;
 }

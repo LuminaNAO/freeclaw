@@ -114,6 +114,22 @@ export function registerGatewayCli(program: Command) {
     statusDescription: "Show gateway service status + probe the Gateway",
   });
 
+  const talk = gateway.command("talk").description("Control local interactive voice");
+  for (const action of ["start", "stop", "state"]) {
+    talk
+      .command(action)
+      .option("--json", "Output JSON")
+      .action(() =>
+        runGatewayCommand(async () => {
+          const config = await readBestEffortConfig();
+          if (config.gateway?.mode === "remote") {
+            throw new Error("Talk requires a local gateway");
+          }
+          const result = await callGatewayCli(`talk.${action}`, { config, json: true }, {});
+          defaultRuntime.log(JSON.stringify(result));
+        }),
+      );
+  }
   const stack = gateway
     .command("stack")
     .description("Show unfinished session prompts kept on disk (works with the gateway up or down)")
