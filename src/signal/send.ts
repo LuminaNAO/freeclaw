@@ -56,10 +56,13 @@ export type SignalInlineAttachment = {
   data: Buffer;
 };
 
-/** signal-cli data URI for an inline attachment; `;` and `,` would end the name early. */
+/**
+ * signal-cli data URI for an inline attachment; `;` and `,` would end the name early. MIME
+ * parameters are dropped: "audio/ogg; codecs=opus" must arrive as audio/ogg to be playable.
+ */
 export function formatSignalDataUriAttachment(attachment: SignalInlineAttachment): string {
   const fileName = attachment.fileName.replace(/[;,\r\n]/g, "_");
-  const contentType = attachment.contentType.replace(/[;,\s]/g, "");
+  const contentType = attachment.contentType.replace(/[;,].*$/s, "").trim();
   return `data:${contentType};filename=${fileName};base64,${attachment.data.toString("base64")}`;
 }
 

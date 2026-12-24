@@ -170,6 +170,7 @@ async function expectOneVoiceNote(target: object) {
     expect.objectContaining({ message: SPOKEN, voiceNote: true, ...target }),
   ]);
   const [attachment] = sends().find((p) => p.attachments).attachments;
+  expect(attachment).toMatch(/^data:audio\/ogg;filename=[^;,]+\.opus;base64,/);
   const audio = attachment.startsWith("data:")
     ? Buffer.from(attachment.split(";base64,")[1], "base64")
     : fs.readFileSync(attachment);
