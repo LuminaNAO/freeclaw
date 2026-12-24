@@ -107,8 +107,6 @@ install: build
 		utils \
 		"$(DESTDIR)$(LIBDIR)/"
 	install -Dm644 -t "$(DESTDIR)$(LIBDIR)/scripts" scripts/call-voice.py scripts/call-voice-tts.py scripts/requirements-call-voice.txt scripts/talk-audio.py
-	install -Dm644 apps/plasma/metadata.json "$(DESTDIR)$(PREFIX)/share/plasma/plasmoids/org.freeclaw.gateway/metadata.json"
-	install -Dm644 apps/plasma/contents/ui/main.qml "$(DESTDIR)$(PREFIX)/share/plasma/plasmoids/org.freeclaw.gateway/contents/ui/main.qml"
 	$(MAKE) DESTDIR="$(DESTDIR)" PREFIX="$(PREFIX)" prune-packaged-node-modules
 	chmod 755 "$(DESTDIR)$(LIBDIR)/openclaw.mjs"
 	ln -sfn "../lib/freeclaw/openclaw.mjs" "$(DESTDIR)$(BINDIR)/openclaw"
