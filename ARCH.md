@@ -154,6 +154,11 @@ A Plasma 6 widget for the FreeClaw running on the same machine, under the same u
 - The widget lives in `apps/plasma/`, plain QML with standard Plasma components and theme colours, installable with
   `kpackagetool6`, and is shipped by the existing Arch package. No settings page, no other features.
 - With an idle widget there is no polling faster than every few seconds, and no process left running per poll.
+- An idle widget costs almost nothing: under 1% of one core averaged over 60 s, with the gateway on or off, counting every
+  process it starts. So it never starts the full `openclaw` CLI to read state; the CLI is only for clicks. Read the
+  service state from systemd and the Talk state from something the running gateway already keeps cheaply readable for the
+  same user, for example a small state file in the runtime directory. A state left by a killed gateway must not show as live.
+- Stopping Talk before anything was said hands nothing to the main session.
 
 ### Acceptance
 
