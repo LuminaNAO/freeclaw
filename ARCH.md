@@ -107,15 +107,59 @@ After the call
     speakers had typed it in the chat: it acts on requests and answers questions, under their ordinary permissions. It
     skips what the notes list as done. No ledger that hides requests, no read-only mode, no "do not act" wrapper.
 
-Timing
-15. Live audio stays live for the whole call. Its timestamps match when the words were spoken, so labels are right and no
-    line appears twice in the transcript. Fix the cause; do not hide it by removing duplicates or shifting times.
+Timing 15. Live audio stays live for the whole call. Its timestamps match when the words were spoken, so labels are right and no
+line appears twice in the transcript. Fix the cause; do not hide it by removing duplicates or shifting times.
 
-Ordinary voice replies
-16. Audio made by the agent's own speech tool is delivered on Signal as a voice note, exactly like automatic voice
-    replies.
+Ordinary voice replies 16. Audio made by the agent's own speech tool is delivered on Signal as a voice note, exactly like automatic voice
+replies.
 
 ### Acceptance
 
 Synthetic clean speech alone never passes. First show the rig reproduces today's failures on base d532ac6498, then run
 the same input on the final build. Count words that arrive live, not words recovered after the call.
+
+## KDE Plasma widget, v1 (24 Dec 2026)
+
+A Plasma 6 widget for the FreeClaw running on the same machine, under the same user. Three buttons, nothing else:
+
+1. **Start** and **Stop** for the gateway. They act on the gateway's own systemd user service through the existing
+   `openclaw gateway start|stop`. The widget shows whether the gateway is running, also when it was started or stopped
+   elsewhere.
+2. **Talk.** A click starts interactive mode with the agent's main session, through this machine's default microphone and
+   speakers. The button changes colour while it is live. A second click ends it and the colour goes back. The colour
+   follows the real state: it also goes back when the session ends by voice, by an error or because the gateway stopped.
+   While starting, the button shows that it is not live yet. If it cannot start, the widget shows the reason in a few
+   plain words.
+
+### Talk
+
+- It is the interactive mode of the section "Interactive voice: consolidation", with the same engine: the click takes the
+  place of "interactive mode on". Same start and end announcements, spoken commands, speech portal and local fallback,
+  seeding with the last 32 messages, tools, and hand-over of the transcript to the originating session at the end.
+  Do not write a second voice engine. Take the Signal-only parts out of `voiceOps` behind a small seam, and add a local
+  conversation next to direct and group. Signal calls behave exactly as before.
+- The originating session is the default agent's main session, whatever its key is in the config. The speaker is the
+  operator at the machine, with the permissions a local TUI message to that session has. "Hang up the call" ends Talk.
+- The gateway owns the audio and the session. It captures the default input and plays to the default output, and it must
+  not hear its own voice through open speakers: use PipeWire echo cancellation, created for the session and removed with
+  it. Never change the user's default devices. The microphone is open only while Talk is live.
+- One Talk at a time. Ending it, a gateway stop or a crash leaves no capture, playback, echo-cancel node, recogniser or
+  temporary session behind.
+- Control: gateway methods to start, stop and read the state, with an event on change, and matching
+  `openclaw` CLI commands. The widget uses the CLI or the local gateway, holds no token of its own and has no logic beyond
+  showing state and sending clicks.
+
+### Shape
+
+- The widget lives in `apps/plasma/`, plain QML with standard Plasma components and theme colours, installable with
+  `kpackagetool6`, and is shipped by the existing Arch package. No settings page, no other features.
+- With an idle widget there is no polling faster than every few seconds, and no process left running per poll.
+
+### Acceptance
+
+On a real Plasma 6 panel in a virtual display, with real mouse clicks and a screenshot of each state: gateway off, on, Talk
+starting, live, ended, and failed to start. Start and Stop drive a real, isolated gateway service. Talk is tested with real
+speech played into a virtual microphone and the agent's speech recorded from a virtual speaker, once with the speaker
+looped back into the microphone to prove echo cancellation; the agent must answer from the main session's context and must
+not answer itself. End by click, by voice, by gateway stop and by killing the gateway, then check nothing is left behind.
+The existing Signal voice suites still pass.
