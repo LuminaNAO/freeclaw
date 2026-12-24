@@ -1,6 +1,9 @@
+import fs from "node:fs";
+import path from "node:path";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import { redactConfigObject } from "../../config/redact-snapshot.js";
 import { buildTalkConfigResponse } from "../../config/talk.js";
+import { resolveSystemdServiceName } from "../../daemon/systemd.js";
 import {
   ErrorCodes,
   errorShape,
@@ -19,6 +22,26 @@ function canReadTalkSecrets(client: { connect?: { scopes?: string[] } } | null):
 }
 
 type State = { phase: "idle" | "starting" | "live" | "stopping"; error?: string };
+// The panel matches the invocation against systemd, even after an unclean exit.
+function publishPanelState(state: State) {
+  const { XDG_RUNTIME_DIR: dir, INVOCATION_ID: invocation } = process.env;
+  if (!dir || !invocation) {
+    return;
+  }
+  const unit = resolveSystemdServiceName(process.env);
+  if (unit.includes("/")) {
+    return;
+  }
+  const file = path.join(dir, `${unit}.talk.json`);
+  const temp = `${file}.${process.pid}`;
+  try {
+    fs.writeFileSync(temp, JSON.stringify({ invocation, ...state }), { mode: 0o600, flag: "wx" });
+    fs.renameSync(temp, file);
+  } catch {
+    // The optional panel must not interfere with Talk.
+  }
+}
+
 let state: State = { phase: "idle" };
 let current: ReturnType<typeof import("../local-talk.js").openTalk> | undefined;
 export async function closeTalk() {
@@ -40,6 +63,7 @@ const control: GatewayRequestHandler = async (opts) => {
   }
   function set(next: State) {
     state = next;
+    publishPanelState(state);
     context.broadcast("talk.state", state);
   }
   if (req.method === "talk.start" && state.phase === "idle") {

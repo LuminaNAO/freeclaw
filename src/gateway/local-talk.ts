@@ -217,6 +217,10 @@ export function openTalk(
         await listener?.close();
         if (notes.used) {
           const { text, turns } = await notes.finish([], async () => ({ text: undefined }));
+          // Start and end announcements alone are not a conversation.
+          if (!turns.some((turn) => turn.speaker === "Operator" && turn.text.trim())) {
+            return;
+          }
           const document =
             formatCallTranscriptBody(text, turns, { timestamps: true }) +
             "\n\n" +
