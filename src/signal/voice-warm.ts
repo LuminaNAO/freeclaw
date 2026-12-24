@@ -31,7 +31,7 @@ export function warmSpeech(python: string, script: string, args: string[], timeo
   child.stdin.on("error", close);
   child.stdout.on("error", close);
   child.stdout.on("data", (chunk: Buffer) => {
-    if (!pending || data.length + chunk.length > 5760004) {
+    if (!pending || data.length + chunk.length > 2880004) {
       return close();
     }
     data = Buffer.concat([data, chunk]);
@@ -39,7 +39,7 @@ export function warmSpeech(python: string, script: string, args: string[], timeo
       return;
     }
     const length = data.readUInt32LE();
-    if (!length || length % 2 || length > 5760000 || data.length > length + 4) {
+    if (!length || length % 2 || length > 2880000 || data.length > length + 4) {
       return close();
     }
     if (data.length === length + 4) {

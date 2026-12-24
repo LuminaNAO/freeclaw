@@ -52,17 +52,6 @@ function validatedPcm(wav: Buffer) {
   return pcm;
 }
 
-function playback(pcm: Buffer) {
-  const output = Buffer.alloc(pcm.length * 2);
-  for (let i = 0; i < pcm.length; i += 2) {
-    const sample = pcm.readInt16LE(i);
-    const next = i + 2 < pcm.length ? pcm.readInt16LE(i + 2) : sample;
-    output.writeInt16LE(sample, i * 2);
-    output.writeInt16LE(Math.round((sample + next) / 2), i * 2 + 2);
-  }
-  return output;
-}
-
 type KokoroSettings = { voice: string; lang: string; speed: number };
 
 export function speechPortal(cfg: OpenClawConfig, provider: string, log?: (line: string) => void) {
@@ -181,7 +170,7 @@ export function speechPortal(cfg: OpenClawConfig, provider: string, log?: (line:
       return { text: undefined, outcome: "failed", reason: "speech transcription failed" };
     },
     async synthesize(input: string, signal: AbortSignal, settings: KokoroSettings) {
-      return playback((await requestSpeech(input, signal, settings)).pcm);
+      return (await requestSpeech(input, signal, settings)).pcm;
     },
   };
 }

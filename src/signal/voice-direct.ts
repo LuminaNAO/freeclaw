@@ -18,6 +18,8 @@ export function directVoice(input: string, fail: () => void, command = "pacat"):
         "--channels=1",
         "--format=s16le",
         "--latency-msec=20",
+        // Never a volume or mute the audio server remembers from another stream.
+        "--property=state.restore-props=false",
       ],
       { stdio: ["pipe", "ignore", "ignore"] },
     );

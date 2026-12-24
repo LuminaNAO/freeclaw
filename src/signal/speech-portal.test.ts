@@ -5,6 +5,7 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { createVoiceSession } from "../call-notes/voice.js";
 import { wavHeader } from "../call-notes/wav.js";
+import { callAudio } from "../media/call-audio.js";
 import { speechPortal } from "../media/speech-portal.js";
 import { voiceOps } from "./voice-ops.js";
 
@@ -111,7 +112,7 @@ it.each(["direct", "group"] as const)(
       await vi.waitFor(() => expect(frame).toHaveBeenCalled());
       const first = frame.mock.calls[0][1] as Buffer;
       expect(first.length).toBe(1920);
-      expect([0, 2, 4].map((i) => first.readInt16LE(i))).toEqual([-100, 0, 100]);
+      expect(first.equals(callAudio(pcm).subarray(0, 1920))).toBe(true);
       session.close();
       expect(stop).toHaveBeenCalled();
       const count = frame.mock.calls.length;

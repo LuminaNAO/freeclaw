@@ -22,6 +22,7 @@ it("plays only to the private direct input and rejects stopped frames", async ()
     port.drain?.();
     await vi.waitFor(() => expect(fs.readFileSync(file)).toEqual(frame));
     expect(fs.readFileSync(file + ".args", "utf8")).toContain("--device=signal_input_1");
+    expect(fs.readFileSync(file + ".args", "utf8")).toContain("state.restore-props=false");
     port.stop(1);
     expect(() => port.frame(1, frame)).toThrow();
     expect(fail).not.toHaveBeenCalled();

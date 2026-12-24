@@ -141,7 +141,8 @@ export function openTalk(
       "--target",
       target,
       "-P",
-      "{ node.dont-fallback = true node.dont-reconnect = true }",
+      // Never a volume or mute the audio server remembers from another stream.
+      "{ node.dont-fallback = true node.dont-reconnect = true state.restore-props = false }",
       "--raw",
       "--rate",
       String(rate),

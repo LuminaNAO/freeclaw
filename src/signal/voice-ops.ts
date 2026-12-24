@@ -37,6 +37,7 @@ import {
   resolveStorePath,
 } from "../config/sessions.js";
 import type { SignalCallNotesConfig } from "../config/types.signal.js";
+import { callAudio } from "../media/call-audio.js";
 import type { speechPortal } from "../media/speech-portal.js";
 import { kokoroTTS } from "../tts/tts-core.js";
 import { resolveTtsConfig } from "../tts/tts.js";
@@ -360,13 +361,13 @@ You are ${name}, speaking in a live ${chat.description}. Your text is spoken alo
       }),
     synthesize: async (text, signal) => {
       if (params.portal) {
-        return params.portal.synthesize(text, signal, kokoro);
+        return callAudio(await params.portal.synthesize(text, signal, kokoro));
       }
       if (warm) {
         const start = performance.now();
         const pcm = await warm.synthesize(text, signal);
         params.log(`voice why=warm-synthesis ms=${Math.round(performance.now() - start)}`);
-        return pcm;
+        return callAudio(pcm);
       }
       return temporary(async (dir) => {
         const outputPath = path.join(dir, "speech.wav");
@@ -383,16 +384,16 @@ You are ${name}, speaking in a live ${chat.description}. Your text is spoken alo
             "-i",
             outputPath,
             "-ar",
-            "48000",
+            "24000",
             "-ac",
             "1",
             "-f",
             "s16le",
             "pipe:1",
           ],
-          { encoding: "buffer", maxBuffer: 5760000, timeout: 15000, signal },
+          { encoding: "buffer", maxBuffer: 2880000, timeout: 15000, signal },
         );
-        return stdout;
+        return callAudio(stdout);
       });
     },
   };
