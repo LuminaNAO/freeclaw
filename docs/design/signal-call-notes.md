@@ -360,3 +360,17 @@ Two live calls showed the agent coming in too early and answering remarks 16 to 
 4. **Unchanged:** stop talking, just listen, continue talking, interactive mode off and hang up, and the speed at which they act; one stream per speaker; permissions; full transcript.
 
 No setting is added. A short "yep" or another allowed person speaking also replaces the rest of an answer; the tests report how that behaves, they do not add a filter for it.
+
+### Setup that just works (operator, 25 Dec 2026)
+
+A new agent, also one on a small model, gets interactive calls working from the request "set up interactive calls" alone. The command does the work and the judgement; the model only runs it and passes on its answer.
+
+1. **One command.** `openclaw signal call-notes setup` does everything: finds or installs the pinned kit, installs the speech parts, writes the config, gets the running gateway and Signal daemon onto it, and checks the result. `install` stays only as far as a shared host install needs it. Repeating the command is safe, continues after a failure and changes nothing when all is well.
+2. **Existing agents and upgrades.** Setup moves every path that belongs to a call kit (`cliPath`, `tunnelBin`, `groupTunnelBin`) to the pinned kit. A path the operator pointed at something else is left alone and named. An explicit `callNotes.enabled: false` is left alone. If the Signal daemon is run by a unit outside the gateway, setup finds the unit that still uses an old kit and prints the exact change; it does not edit units it did not write.
+3. **Speech.** A configured speech portal is used, and then no local speech model, espeak-ng or Whisper is installed or required. Without one, local speech is set up as today.
+4. **Missing things.** All missing programs are found before anything is installed and are listed together, with one ready-to-run install command for the machine's package manager. The kit bundle is looked for in the places an install can already use (option, environment, shared root); when there is none, setup says so in one sentence. No private address goes in the code or docs.
+5. **Errors.** A failure shows the step, the real cause (the last useful lines of the failed command, without secrets) and the one next action. It never reports success when calls would not work.
+6. **Check.** The existing call check in `openclaw doctor` is the only checker; setup runs it at the end and it also covers: speech recognition and synthesis with one real short sentence each, the interactive worker starting, the running gateway and daemon using the pinned kit, and the call model answering. Output ends with one line: calls work, or what to do next. `--json` gives the same.
+7. **Settings apply.** A change to voice, speech or call settings reaches the next call without a restart; a call in progress keeps what it started with. Found live: a changed voice reached voice notes but not calls until the gateway restarted.
+8. **Finding it.** An agent asked to set up calls, voice calls or interactive mode is led to that one command by the documentation or skill it already loads, in a few plain lines. No long guide.
+9. **Small models in a call.** Interactive mode itself works on a small model: activation, a plain answer, a tool call, stop talking and hang up. Controls stay in code, not in the model's hands. Report what a small model does badly; add no second model or fallback.
