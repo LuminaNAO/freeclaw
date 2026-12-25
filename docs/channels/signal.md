@@ -411,11 +411,21 @@ The agent has the tools, permissions and approvals of an ordinary session of tha
 messaging other chats. Calls need trust level 2. When it is unclear who spoke in a group, tools run with the permissions
 of the least trusted person it could have been.
 
-**Setup.** Use the call kit, the linked account UUID (`accountUuid`), PulseAudio tools (`parec`, `pacat`), ffmpeg, `uv`
-and, for local synthesis, espeak-ng. Run `openclaw signal call-notes setup` as the gateway user; a shared kit still needs
-this per user. It installs Pipecat under the per-user kit root. `callNotes.speechPortal` supplies recognition and
-synthesis when set; otherwise setup provisions local Whisper and Kokoro where nothing is configured. If a dependency is
-missing, the log says so and the call is still recorded and transcribed.
+**Setup.** One command, run as the gateway user:
+
+```bash
+openclaw signal call-notes setup
+```
+
+It installs what is missing, writes the config, moves the running gateway and signal-cli onto the call kit and checks the
+result with one real sentence of speech and one answer of the call model. Its last line says that calls work, or what to
+do next; run it again after that. The same check is part of `openclaw doctor`.
+
+- **Speech** is local by default: setup installs Whisper and Kokoro where nothing else is configured. To use a speech
+  portal, set `callNotes.speechPortal` first; it then supplies recognition and synthesis and no local speech model is
+  installed.
+- **Settings:** a change to the voice, speech, language, model or limits of calls applies to the next call without a
+  restart. A call in progress keeps the settings it started with.
 
 Live answers use the routed agent's default model unless `callNotes.interactive.model` names a `provider/model`.
 
@@ -437,45 +447,22 @@ Call notes need three binaries that stock signal-cli does not ship: the signal-c
 `src/signal/call-kit.ts`). Nothing is built on the agent's machine; building the kit from source is the kit repo's
 `build.sh`, for contributors only. Java 25 or newer comes from the system.
 
-```bash
-openclaw signal call-notes install --url <bundle>            # per user, then turns call notes on
-sudo openclaw signal call-notes install --shared --url <bundle>   # once per host, for every agent user
-openclaw signal call-notes setup              # point the config at the kit (after a shared install)
-```
+`openclaw signal call-notes setup` ([Interactive call voice](#interactive-call-voice)) installs the kit and points the
+config at it.
 
-- **Install:** downloads the pinned bundle, refuses it unless its sha256 is the pin, checks every file against the
-  bundle's `SHA256SUMS`, and unpacks it read-only into `${XDG_DATA_HOME:-~/.local/share}/freeclaw/signal-call-kit/<version>/`,
-  or with `--shared` into `/opt/freeclaw/signal-call-kit/<version>/` (root-owned, read-only, shared by every agent
-  user). A second run with the tree in place does nothing. `--url` takes the bundle from another place (a file or
-  your artifact store); the sha256 is still the pin. While the kit repo is private the pin has no public URL, so
-  `--url` is required: provisioned agents get the bundle from the artifact store.
-- **Default on:** when Signal is set up and the kit is installed, `install`, `setup` and the Signal onboarding step
-  set `callNotes.enabled: true` and point `cliPath`, `callNotes.tunnelBin` and `callNotes.groupTunnelBin` at the kit
-  tree (the per-user tree first, then the shared one). An explicit `callNotes.enabled: false` is never touched. A stock
-  signal-cli keeps working for messages, with calls off.
-- **Update:** a new freeclaw pin installs a new tree beside the old one; existing enabled transports are preserved. Verify and switch the binary paths explicitly when upgrading the kit. After the
-  gateway runs on the new tree, `openclaw signal call-notes prune` removes the older trees the config no longer uses.
-
-```json5
-{
-  channels: {
-    signal: {
-      cliPath: "<kit dir>/bin/signal-cli",
-      callNotes: {
-        enabled: true,
-        tunnelBin: "<kit dir>/bin/signal-call-tunnel",
-        groupTunnelBin: "<kit dir>/bin/signal-group-call-tunnel",
-      },
-    },
-  },
-}
-```
-
-`<kit dir>` is the absolute install path, for example `/opt/freeclaw/signal-call-kit/0.14.10-fc7`.
-
-- `cliPath` takes effect when the gateway starts its own signal-cli daemon. An external daemon (`autoStart: false`)
-  must be started from the kit's `bin/signal-cli` yourself.
-- A changed `cliPath` needs a channel restart; the tunnels are read at every call.
+- **Bundle:** the kit repo is private, so there is no public download yet. Setup takes the bundle from `--url <file or URL>`,
+  from `OPENCLAW_SIGNAL_CALL_KIT_BUNDLE`, or from a bundle file in the user's kit directory or `/opt/freeclaw/signal-call-kit/`.
+  Its sha256 must be the pin. It is unpacked read-only into
+  `${XDG_DATA_HOME:-~/.local/share}/freeclaw/signal-call-kit/<version>/`.
+- **Shared host:** `sudo openclaw signal call-notes install --shared --url <bundle>` installs the kit once into
+  `/opt/freeclaw/signal-call-kit/<version>/`; each agent user then runs `setup`.
+- **What setup changes:** `callNotes.enabled` (never an explicit `false`), `accountUuid` when it is unset, and `cliPath`,
+  `callNotes.tunnelBin` and `callNotes.groupTunnelBin` when they are unset or belong to any call kit. A path you pointed at
+  something else stays and is named in the output.
+- **Update:** after a freeclaw update with a new pin, run `setup` again. `openclaw signal call-notes prune` then removes
+  the older trees the config no longer uses.
+- **External daemon** (`autoStart: false`): setup prints the exact change for the systemd unit that still uses an old kit; it
+  never edits units.
 
 ## Media + limits
 
@@ -567,9 +554,8 @@ Common failures:
 - Group messages ignored: group sender/mention gating blocks delivery.
 - Config validation errors after edits: run `openclaw doctor --fix`.
 - Signal missing from diagnostics: confirm `channels.signal.enabled: true`.
-- Calls not answered or group calls not joined: `openclaw doctor` checks the call notes part by part (kit
-  version and sha256, `cliPath` is the kit, a stock signal-cli answering `getGroupCallAuth` with -32601, a missing
-  tunnel, a runtime dir not 0700, no audio server or recorder, no transcriber) and prints the fix for each.
+- Calls not answered, group calls not joined or no interactive mode: run `openclaw signal call-notes setup`. It repairs what
+  it can and its last line names the next step; `openclaw doctor` runs the same check.
 
 Extra checks:
 

@@ -6,7 +6,11 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StartCallRecorder } from "../call-notes/recorder.js";
-import type { OpenClawConfig } from "../config/config.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+  type OpenClawConfig,
+} from "../config/config.js";
 import type { GroupTunnelProcess } from "./call-notes-group.js";
 import { startSignalCallNotes, type SignalCallNotesHandle } from "./call-notes-runtime.js";
 
@@ -15,6 +19,14 @@ import { startSignalCallNotes, type SignalCallNotesHandle } from "./call-notes-r
 // naming the RPC, the elapsed time and the kit's cause. The real call notes runtime (its rpc, the
 // socket client, the core and the signal-group source) against a fake signal-cli JSON-RPC socket
 // daemon. Fake tunnel and recorder; no account, no signal-cli, no network.
+
+const spokenWith = vi.hoisted(() => [] as Array<string | undefined>);
+vi.mock("./voice-ops.js", () => ({
+  voiceOps: ({ cfg }: { cfg: OpenClawConfig }) => {
+    spokenWith.push(cfg.messages?.tts?.kokoro?.voice);
+    throw new Error("the voice is all this test needs");
+  },
+}));
 
 const ALICE = "a1a1a1a1-0000-4000-8000-000000000001";
 const SELF = "99999999-9999-4999-8999-999999999999";
@@ -128,6 +140,7 @@ const AUTH = {
   members: [{ aci: ALICE, memberId: "QQ==" }],
 };
 
+const tunnels: GroupTunnelProcess[] = [];
 let root: string;
 let daemon: Daemon | undefined;
 let handle: SignalCallNotesHandle | undefined;
@@ -140,6 +153,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   vi.useRealTimers();
+  clearRuntimeConfigSnapshot();
   await handle?.stop();
   handle = undefined;
   await daemon?.close();
@@ -175,7 +189,11 @@ function start(daemonSocket: string) {
     overrides: {
       audioRoot: path.join(root, "audio"),
       startRecorder,
-      spawnGroupTunnel: () => fakeTunnel(),
+      spawnGroupTunnel: () => {
+        const tunnel = fakeTunnel();
+        tunnels.push(tunnel);
+        return tunnel;
+      },
       transcribeGroup: async () => ({ text: "hello", outcome: "transcribed" }),
       stuckCheckMs: 1,
       postToChat: async () => {},
@@ -267,4 +285,36 @@ describe("signal call notes §6.12: join RPCs on the normal call RPC timeout", (
     );
     expect(handle!.notes.activeCallId()).toBeUndefined();
   });
+});
+
+it("a voice changed in the running gateway is the voice of the next call", async () => {
+  daemon = await startFakeSignalCli(root, (method) => ({
+    delayMs: 0,
+    result: method === "getGroupCallAuth" ? AUTH : [],
+  }));
+  const withVoice = (voice: string) =>
+    setRuntimeConfigSnapshot({
+      channels: {
+        signal: {
+          callNotes: {
+            enabled: true,
+            speechPortal: "speech",
+            interactive: { python: "/bin/true", worker: "/bin/true" },
+          },
+        },
+      },
+      messages: { tts: { kokoro: { voice } } },
+    });
+  withVoice("af_heart");
+  const { hooks } = start(daemon.socketPath);
+  for (const [i, voice] of ["af_heart", "am_michael"].entries()) {
+    withVoice(voice);
+    hooks.onGroupCallUpdate({ groupId: GROUP, eraId: `v-${i}`, starter: { uuid: ALICE } });
+    await vi.waitFor(() => expect(spokenWith).toHaveLength(i + 1), { timeout: 5000 });
+    // Changed while this call runs: it is for the next one.
+    withVoice("am_michael");
+    tunnels.at(-1)!.stdin!.write(`${JSON.stringify({ type: "leave" })}\n`);
+    await vi.waitFor(() => expect(handle!.notes.activeCallId()).toBeUndefined(), { timeout: 5000 });
+  }
+  expect(spokenWith).toEqual(["af_heart", "am_michael"]);
 });

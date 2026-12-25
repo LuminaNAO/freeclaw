@@ -43,10 +43,12 @@ export type SignalDaemonExitEvent = {
   source: "process" | "spawn-error";
   code: number | null;
   signal: NodeJS.Signals | null;
+  /** The last thing signal-cli said when it ended by itself. */
+  reason?: string;
 };
 
 export function formatSignalDaemonExit(exit: SignalDaemonExitEvent): string {
-  return `signal daemon exited (source=${exit.source} code=${String(exit.code ?? "null")} signal=${exit.signal ?? "null"})`;
+  return `signal daemon exited (source=${exit.source} code=${String(exit.code ?? "null")} signal=${exit.signal ?? "null"})${exit.reason ? `: ${exit.reason}` : ""}`;
 }
 
 export function classifySignalCliLogLine(line: string): "log" | "error" | null {
@@ -260,16 +262,20 @@ export function spawnSignalDaemon(opts: SignalDaemonOpts): SignalDaemonHandle {
 
   bindSignalCliOutput({ stream: child.stdout, log, error });
   bindSignalCliOutput({ stream: child.stderr, log, error });
+  let lastLine: string | undefined;
+  child.stderr?.on("data", (data: Buffer) => {
+    lastLine = data.toString().trim().split("\n").at(-1)?.trim() || lastLine;
+  });
   child.once("exit", (code, signal) => {
     onGone();
-    settleExit({
+    const exit: SignalDaemonExitEvent = {
       source: "process",
       code: typeof code === "number" ? code : null,
       signal: signal ?? null,
-    });
-    error(
-      formatSignalDaemonExit({ source: "process", code: code ?? null, signal: signal ?? null }),
-    );
+      ...(code && lastLine ? { reason: lastLine } : {}),
+    };
+    settleExit(exit);
+    error(formatSignalDaemonExit(exit));
   });
   child.once("close", (code, signal) => {
     settleExit({

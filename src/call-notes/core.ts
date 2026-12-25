@@ -51,7 +51,15 @@ export type CallConversationAccess =
   | { allowed: true; trust?: number }
   | { allowed: false; reason: string };
 
+/** What a settings change may alter. Taken when a call is offered; that call keeps it to the end. */
+export type CallSettings = Pick<
+  CallNotesCoreDeps,
+  "maxCallMs" | "keepAudio" | "userTimezone" | "recoveryDetector" | "startVoice" | "transcribe"
+>;
+
 export type CallNotesCoreDeps = {
+  /** The settings for a new call; absent, every call uses the ones given here. */
+  forCall?: () => CallSettings;
   /**
    * Who may be in a call with the agent: the channel's own message policy (for Signal: dmPolicy /
    * allowFrom for a 1:1 caller, groupPolicy / groupAllowFrom for the member who started a group
@@ -113,6 +121,7 @@ export type CallVoice = {
 };
 
 type ActiveCall = {
+  settings: CallSettings;
   source: CallSource;
   callId: string;
   conversation: CallConversation;
@@ -279,13 +288,13 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
           : id
             ? participantName(call, id)
             : UNKNOWN_SPEAKER,
-      deps.recoveryDetector,
+      call.settings.recoveryDetector,
     );
-    if (!deps.startVoice || stopped || active !== call || call.finishing) {
+    if (!call.settings.startVoice || stopped || active !== call || call.finishing) {
       return;
     }
     try {
-      call.voice = deps.startVoice({
+      call.voice = call.settings.startVoice({
         hangup: () => {
           if (stopped || active !== call || call.finishing) {
             return;
@@ -402,7 +411,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
 
   const transcribeCall = async (call: ActiveCall) => {
     const transcribe = (filePath: string) =>
-      deps.transcribe({ filePath, conversation: call.conversation });
+      call.settings.transcribe({ filePath, conversation: call.conversation });
     if (call.conversation.kind === "group") {
       const recordings = [...call.streams.values()].map((r) => ({
         ...r,
@@ -411,7 +420,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
       return await call.notes!.finish(recordings, transcribe);
     }
     const file = call.audioPath!;
-    if (call.notes && (call.notes.used || deps.recoveryDetector)) {
+    if (call.notes && (call.notes.used || call.settings.recoveryDetector)) {
       const speaker = call.conversation.peer.id;
       return await call.notes.finish([{ file, stream: 0, startMs: 0, speaker }], transcribe);
     }
@@ -491,7 +500,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
             names,
             startedAt: new Date(call.connectedAt),
             durationMs,
-            timeZone: deps.userTimezone,
+            timeZone: call.settings.userTimezone,
           };
           if (await isConversationAllowed(call.conversation)) {
             return;
@@ -507,7 +516,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
             // Do not resend on an uncertain delivery.
             deps.error(`${tag(call.source)}: transcript delivery unconfirmed; retaining audio`);
           }
-          if (published && !deps.keepAudio && !recovered?.partial) {
+          if (published && !call.settings.keepAudio && !recovered?.partial) {
             removeAudio(call);
           }
           if (active === call) {
@@ -619,6 +628,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
       return;
     }
     const call: ActiveCall = {
+      settings: deps.forCall?.() ?? deps,
       source,
       callId,
       conversation,
@@ -655,7 +665,7 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
         call.hungUpByUs = await hangup(call);
         await finishCall(call, "maxMinutes");
       })();
-    }, deps.maxCallMs);
+    }, call.settings.maxCallMs);
     call.maxTimer.unref?.();
   };
 
@@ -718,7 +728,10 @@ export function createCallNotesCore(deps: CallNotesCoreDeps): CallNotesCore {
   return {
     attach: (source) => {
       // §6.7: Silent notes reject send capability unless the listener was explicitly armed.
-      if ((source.capabilities?.send && !deps.startVoice) || !source.capabilities?.receive) {
+      if (
+        (source.capabilities?.send && !deps.startVoice && !deps.forCall) ||
+        !source.capabilities?.receive
+      ) {
         throw new Error(
           `call notes: source ${source.id} reports send capability; call notes are receive-only`,
         );

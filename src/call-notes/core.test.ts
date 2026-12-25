@@ -198,6 +198,34 @@ const offered = (callId: string, conversation = direct()): CallSourceEvent => ({
 });
 
 describe("call notes core: milestone 1 behaviour through a fake source", () => {
+  it("a changed setting reaches the next call; the running call keeps its own", async () => {
+    const heard: string[] = [];
+    let name = "old";
+    const t = setup({
+      forCall: () => {
+        const mine = name;
+        return {
+          maxCallMs: 60_000,
+          keepAudio: false,
+          transcribe: async () => {
+            heard.push(mine);
+            return { text: "hello", outcome: "transcribed" };
+          },
+        };
+      },
+    });
+    const sink = t.core.attach(fakeSource("direct").source);
+    for (const callId of ["1", "2"]) {
+      sink(offered(callId));
+      sink({ type: "connected", callId });
+      await t.core.idle();
+      name = "new";
+      sink({ type: "ended", callId });
+      await t.core.idle();
+    }
+    expect(heard).toEqual(["old", "new"]);
+  });
+
   it("allowed peer: accept, record on connected, transcribe, post, hand off, delete the WAV", async () => {
     const t = setup();
     const s = fakeSource("direct");

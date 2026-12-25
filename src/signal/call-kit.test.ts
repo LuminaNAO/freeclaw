@@ -9,6 +9,9 @@ import {
   applyCallNotesDefault,
   callKitUserRoot,
   findInstalledCallKit,
+  CALL_KIT_BUNDLE_ENV,
+  callKitBundleName,
+  findCallKitBundle,
   installCallKit,
   planCallNotesDefault,
   pruneCallKits,
@@ -124,7 +127,7 @@ describe("installCallKit (§6.8.3, §6.8.7)", () => {
     expect(await fs.readdir(callKitUserRoot(env))).toEqual([]);
   });
 
-  it("without a pinned URL (private phase) asks for --url and touches nothing", async () => {
+  it("without a bundle anywhere says so and touches nothing", async () => {
     const pin: CallKitPin = {
       version: VERSION,
       assets: { x86_64: { url: "", sha256: "a".repeat(64) } },
@@ -134,6 +137,22 @@ describe("installCallKit (§6.8.3, §6.8.7)", () => {
       /artifact store.*--url/,
     );
     await expect(fs.access(callKitUserRoot(env))).rejects.toThrow();
+  });
+
+  it("finds the bundle in the environment and in a kit root", async () => {
+    const bundle = await makeFakeBundle();
+    const pin = pinFor(bundle.sha256);
+    pin.assets.x86_64!.url = null;
+    const env = { XDG_DATA_HOME: path.join(tmp, "data") };
+    const at = { pin, arch: "x86_64" as const, sharedRoot: path.join(tmp, "shared") };
+    expect(findCallKitBundle({ ...at, env })).toBeUndefined();
+    await fs.mkdir(at.sharedRoot);
+    const file = path.join(at.sharedRoot, callKitBundleName(VERSION, "x86_64"));
+    await fs.copyFile(bundle.file, file);
+    expect(findCallKitBundle({ ...at, env })).toBe(file);
+    const named = { ...env, [CALL_KIT_BUNDLE_ENV]: bundle.file };
+    expect(findCallKitBundle({ ...at, env: named })).toBe(bundle.file);
+    expect((await installCallKit({ ...at, env, fetchImpl: noFetch })).status).toBe("installed");
   });
 
   it("downloads from the pinned URL when no --url is given", async () => {
@@ -263,18 +282,43 @@ describe("planCallNotesDefault (§6.8.4)", () => {
     expect(planCallNotesDefault(next, kit).sets).toEqual([]);
   });
 
-  it("provisions voice without rewriting existing direct-only transport", () => {
+  it("moves every call kit path to the pin and leaves and names the operator's own", () => {
+    const old = "/data/signal-call-kit/0.14.10-fc5/bin";
     const cfg = signalCfg({
       cliPath: "/custom/cli",
       callNotes: {
         enabled: true,
-        tunnelBin: "/custom/tunnel",
-        speechPortal: "speech",
-        interactive: { name: "Sam" },
+        tunnelBin: `${old}/signal-call-tunnel`,
+        groupTunnelBin: `${old}/signal-group-call-tunnel`,
       },
+      accounts: { work: { cliPath: `${old}/signal-cli` } },
     });
-    expect(planCallNotesDefault(cfg, kit)).toEqual({ sets: [] });
-    expect(planCallNotesDefault(cfg, { ok: false, reason: "custom" })).toEqual({ sets: [] });
+    const plan = planCallNotesDefault(cfg, kit);
+    expect(plan.kept).toEqual([{ path: "channels.signal.cliPath", value: "/custom/cli" }]);
+    expect(plan.sets).toEqual([
+      { path: "channels.signal.callNotes.tunnelBin", value: kit.paths.tunnelBin },
+      { path: "channels.signal.callNotes.groupTunnelBin", value: kit.paths.groupTunnelBin },
+      { path: "channels.signal.accounts.work.cliPath", value: kit.paths.cliPath },
+    ]);
+    expect(planCallNotesDefault(applyCallNotesDefault(cfg, plan), kit).sets).toEqual([]);
+  });
+
+  it("keeps a 1:1-only setup 1:1-only", () => {
+    const callNotes = { enabled: true, tunnelBin: "/custom/tunnel" };
+    expect(
+      planCallNotesDefault(signalCfg({ cliPath: "/custom/cli", callNotes }), kit).sets,
+    ).toEqual([]);
+  });
+
+  it("writes the account's uuid and never turns a speech portal on for calls", () => {
+    const cfg = signalCfg({});
+    cfg.messages = { tts: { kokoro: { enabled: true, speechPortal: "speech" } } };
+    const next = applyCallNotesDefault(
+      cfg,
+      planCallNotesDefault(cfg, kit, () => "the-uuid"),
+    );
+    expect(next.channels?.signal?.callNotes?.speechPortal).toBeUndefined();
+    expect(next.channels?.signal?.accountUuid).toBe("the-uuid");
   });
 
   it("never touches an explicit enabled: false", () => {
@@ -300,6 +344,6 @@ describe("planCallNotesDefault (§6.8.4)", () => {
       reason: "kit 0.14.10-fc1 not installed",
     });
     expect(plan.sets).toEqual([]);
-    expect(plan.skipped).toContain("openclaw signal call-notes install");
+    expect(plan.skipped).toContain("openclaw signal call-notes setup");
   });
 });

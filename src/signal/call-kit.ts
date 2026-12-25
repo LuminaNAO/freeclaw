@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -8,8 +8,10 @@ import { fileURLToPath } from "node:url";
 import type { OpenClawConfig } from "../config/config.js";
 import type { SignalCallNotesConfig } from "../config/types.signal.js";
 import { extractArchive } from "../infra/archive.js";
+import { CONFIG_DIR } from "../utils.js";
 import { listSignalAccountIds, resolveSignalAccount } from "./accounts.js";
 import { callKitUserRoot } from "./call-kit-root.js";
+import { CallSetupError, failureCause } from "./call-setup.js";
 import { setupCallVoice } from "./call-voice-defaults.js";
 
 /**
@@ -21,8 +23,8 @@ import { setupCallVoice } from "./call-voice-defaults.js";
 /**
  * The one place the kit is pinned: version, and per architecture the bundle URL and sha256.
  * While the kit repo is private (§6.8.3) there is no public URL: the bundle comes from the artifact
- * store (`install --url`, our artifact store for provisioned agents) and is still checked against
- * this sha256. Once public, `url` is the repo's release asset.
+ * store (`--url`, CALL_KIT_BUNDLE_ENV or a kit root) and is still checked against this sha256.
+ * Once public, `url` is the repo's release asset.
  */
 export const SIGNAL_CALL_KIT_PIN = {
   version: "0.14.10-fc7",
@@ -39,6 +41,8 @@ export type CallKitPin = typeof SIGNAL_CALL_KIT_PIN;
 
 export const CALL_KIT_INSTALL_COMMAND = "openclaw signal call-notes install";
 export const CALL_NOTES_SETUP_COMMAND = "openclaw signal call-notes setup";
+/** Where to take the bundle from when `--url` is not given: a file or URL. */
+export const CALL_KIT_BUNDLE_ENV = "OPENCLAW_SIGNAL_CALL_KIT_BUNDLE";
 export const CALL_KIT_SHARED_ROOT = "/opt/freeclaw/signal-call-kit";
 export const CALL_KIT_BINARIES = [
   "signal-cli",
@@ -191,18 +195,14 @@ export async function findInstalledCallKit(
   return { ok: false, reason: `kit ${pin.version} not installed (${reasons.join("; ")})` };
 }
 
-/** The kit tree a configured cliPath or tunnel lives in (`<tree>/bin/<binary>`), else null. */
-export async function callKitDirOf(bin: string | undefined): Promise<string | null> {
-  if (!bin || !path.isAbsolute(bin)) {
-    return null;
-  }
+/** Is this path a binary of a call kit, of any version, installed or since removed? */
+export function isCallKitPath(bin: string): boolean {
   const dir = path.dirname(path.dirname(bin));
-  try {
-    await fs.access(path.join(dir, "SHA256SUMS"));
-    return dir;
-  } catch {
-    return null;
-  }
+  return (
+    (CALL_KIT_BINARIES as readonly string[]).includes(path.basename(bin)) &&
+    path.basename(path.dirname(bin)) === "bin" &&
+    (/\/signal-call-kit\/\d[^/]*-fc\d+$/.test(dir) || existsSync(path.join(dir, "SHA256SUMS")))
+  );
 }
 
 // --- install -------------------------------------------------------------------------------
@@ -230,6 +230,10 @@ export type CallKitInstallOptions = {
   log?: (line: string) => void;
 };
 
+export function noCallKitBundle(name = callKitBundleName(SIGNAL_CALL_KIT_PIN.version, "x86_64")) {
+  return `the call kit bundle ${name} is not on this machine and has no public download: get it from whoever runs your artifact store and pass it with --url <file or URL>`;
+}
+
 async function fetchBundle(source: string, dest: string, fetchImpl: typeof fetch): Promise<void> {
   if (/^https?:\/\//i.test(source)) {
     const res = await fetchImpl(source, { redirect: "follow" });
@@ -244,6 +248,28 @@ async function fetchBundle(source: string, dest: string, fetchImpl: typeof fetch
   }
   const file = source.startsWith("file:") ? fileURLToPath(source) : path.resolve(source);
   await fs.copyFile(file, dest);
+}
+
+/**
+ * Where the pinned bundle can be taken from: the option, the environment, a bundle file in the user's
+ * or the shared kit root, the pinned URL. Undefined when there is none.
+ */
+export function findCallKitBundle(opts: CallKitInstallOptions = {}): string | undefined {
+  const pin = opts.pin ?? SIGNAL_CALL_KIT_PIN;
+  const arch = opts.arch === undefined ? callKitArch() : opts.arch;
+  if (!arch) {
+    return undefined;
+  }
+  const name = callKitBundleName(pin.version, arch);
+  return (
+    opts.url ||
+    (opts.env ?? process.env)[CALL_KIT_BUNDLE_ENV]?.trim() ||
+    [callKitUserRoot(opts.env), opts.sharedRoot ?? CALL_KIT_SHARED_ROOT]
+      .map((root) => path.join(root, name))
+      .find((file) => existsSync(file)) ||
+    pin.assets[arch]?.url ||
+    undefined
+  );
 }
 
 /** Every file read-only (executables keep x), every directory r-x: nobody writes into the tree. */
@@ -327,18 +353,16 @@ export async function installCallKit(
     return result("already-installed");
   }
 
-  const source = opts.url ?? asset.url;
+  const source = findCallKitBundle(opts);
   if (!source) {
-    throw new Error(
-      `the Signal call kit ${pin.version} has no public download yet: get the bundle from your artifact store, then: ${CALL_KIT_INSTALL_COMMAND} --url <file or URL>`,
-    );
+    throw new Error(noCallKitBundle(callKitBundleName(pin.version, arch)));
   }
   await fs.mkdir(root, { recursive: true, mode: 0o755 });
   const work = path.join(root, `.install-${pin.version}-${randomBytes(4).toString("hex")}`);
   await fs.mkdir(work, { mode: 0o700 });
   try {
     const bundle = path.join(work, callKitBundleName(pin.version, arch));
-    log(`downloading ${source}`);
+    log(`taking the bundle from ${source.replace(/\/\/[^/@]+@/, "//").replace(/\?.*$/, "")}`);
     await fetchBundle(source, bundle, opts.fetchImpl ?? fetch);
     const got = await sha256OfFile(bundle);
     if (got !== asset.sha256) {
@@ -411,62 +435,88 @@ export async function pruneCallKits(params: {
 export type CallNotesDefaultPlan = {
   /** Config writes (path -> value), in an order that validates as one write. */
   sets: Array<{ path: string; value: unknown }>;
+  /** Paths the operator pointed at something other than a call kit: left as they are. */
+  kept: Array<{ path: string; value: string }>;
   /** Why call notes stay off, when they do. */
   skipped?: string;
+  /** Calls are off because the operator said so. */
+  off?: boolean;
 };
 
-function signalIsSetUp(cfg: OpenClawConfig): boolean {
-  return listSignalAccountIds(cfg).some(
-    (accountId) => resolveSignalAccount({ cfg, accountId }).configured,
-  );
+/** A signal-cli nobody chose: the bare default, or the one onboarding downloaded. */
+function isDefaultSignalCli(bin: string): boolean {
+  return bin === "signal-cli" || bin.startsWith(path.join(CONFIG_DIR, "tools", "signal-cli") + "/");
 }
 
 /**
  * The call notes default (§6.8.4): when Signal is set up and the kit is installed, call notes are
- * on and cliPath, tunnelBin and groupTunnelBin point at the kit tree. An explicit
- * `callNotes.enabled: false` is never touched.
+ * on and every path that is unset or belongs to a call kit points at the pinned kit. An explicit
+ * `callNotes.enabled: false`, a path the operator chose and a 1:1-only setup stay as they are.
  */
 export function planCallNotesDefault(
   cfg: OpenClawConfig,
   kit: InstalledCallKit,
+  /** The account's own UUID, for calls that speak; from signal-cli's account list. */
+  uuidOf: (account: string | undefined) => string | undefined = () => undefined,
 ): CallNotesDefaultPlan {
+  const sets: CallNotesDefaultPlan["sets"] = [];
+  const kept: CallNotesDefaultPlan["kept"] = [];
+  const skip = (skipped: string, off = false) => ({ sets: [], kept: [], skipped, off });
   const signal = cfg.channels?.signal;
-  if (!signal || !signalIsSetUp(cfg)) {
-    return { sets: [], skipped: "the Signal channel is not set up" };
+  const accounts = listSignalAccountIds(cfg)
+    .map((accountId) => resolveSignalAccount({ cfg, accountId }))
+    .filter((account) => account.configured && account.enabled);
+  if (!signal || accounts.length === 0) {
+    return skip("the Signal channel is not set up");
   }
-  const current: SignalCallNotesConfig = signal.callNotes ?? {};
-  if (Object.values(signal.accounts ?? {}).some((account) => account?.callNotes?.enabled)) {
-    return { sets: [] };
+  const wanted = accounts.filter((account) => account.config.callNotes?.enabled !== false);
+  if (wanted.length === 0) {
+    return skip("channels.signal.callNotes.enabled is false (left as is)", true);
   }
-  if (current.enabled === false) {
-    return { sets: [], skipped: "channels.signal.callNotes.enabled is false (left as is)" };
-  }
-  if (resolveSignalAccount({ cfg }).transport?.kind === "http") {
-    return {
-      sets: [],
-      skipped: 'call notes need the socket transport (channels.signal.transport "socket")',
-    };
-  }
-  // Re-running setup for voice must not replace a working deployment's
-  // transport (including an intentionally direct-only configuration).
-  if (current.enabled && current.tunnelBin) {
-    return { sets: [] };
+  if (wanted.every((account) => account.transport?.kind === "http")) {
+    return skip('call notes need the socket transport (channels.signal.transport "socket")');
   }
   if (!kit.ok) {
-    return { sets: [], skipped: `${kit.reason}; run: ${CALL_KIT_INSTALL_COMMAND}` };
+    return skip(`${kit.reason}; run: ${CALL_NOTES_SETUP_COMMAND}`);
   }
-  const want: Array<[string, unknown, unknown]> = [
-    ["channels.signal.cliPath", signal.cliPath, kit.paths.cliPath],
-    // tunnelBin before enabled: enabled=true needs it in the same write.
-    ["channels.signal.callNotes.tunnelBin", current.tunnelBin, kit.paths.tunnelBin],
-    ["channels.signal.callNotes.groupTunnelBin", current.groupTunnelBin, kit.paths.groupTunnelBin],
-    ["channels.signal.callNotes.enabled", current.enabled, true],
-  ];
-  return {
-    sets: want
-      .filter(([, have, value]) => have !== value)
-      .map(([p, , value]) => ({ path: p, value })),
-  };
+  const entries = Object.entries(signal.accounts ?? {});
+  const accountsDecide = entries.some(([, account]) => account?.callNotes?.enabled);
+  for (const [scope, section] of [
+    ["channels.signal", signal] as const,
+    ...entries.map(([id, account]) => [`channels.signal.accounts.${id}`, account] as const),
+  ]) {
+    const base = section === signal;
+    const notes: SignalCallNotesConfig = section?.callNotes ?? {};
+    const turnOn = base && notes.enabled === undefined && !accountsDecide;
+    const point = (key: string, have: string | undefined, want: string, fill: boolean) => {
+      const at = `${scope}.${key}`;
+      const own = have?.trim();
+      if (own ? isCallKitPath(own) || isDefaultSignalCli(own) : fill) {
+        if (own !== want) {
+          sets.push({ path: at, value: want });
+        }
+      } else if (own) {
+        kept.push({ path: at, value: own });
+      }
+    };
+    point("cliPath", section?.cliPath, kit.paths.cliPath, base);
+    if (turnOn || notes.enabled) {
+      // tunnelBin before enabled: enabled=true needs it in the same write.
+      point("callNotes.tunnelBin", notes.tunnelBin, kit.paths.tunnelBin, turnOn);
+      point("callNotes.groupTunnelBin", notes.groupTunnelBin, kit.paths.groupTunnelBin, turnOn);
+    }
+    if (turnOn) {
+      sets.push({ path: `${scope}.callNotes.enabled`, value: true });
+    }
+    const uuid =
+      !section?.accountUuid && (section?.account || (base && entries.length === 0))
+        ? uuidOf(section?.account)
+        : undefined;
+    if (uuid) {
+      sets.push({ path: `${scope}.accountUuid`, value: uuid });
+    }
+  }
+  return { sets, kept };
 }
 
 /** Apply a plan to a config object (pure). */
@@ -500,7 +550,11 @@ export async function onboardCallNotesDefault(
 ): Promise<{ cfg: OpenClawConfig; message: string }> {
   const plan = planCallNotesDefault(cfg, kit ?? (await findInstalledCallKit()));
   const next = applyCallNotesDefault(cfg, plan);
-  const warning = await setupCallVoice(next);
+  const warning = await setupCallVoice(next).then(
+    () => "",
+    (err) =>
+      `Interactive calls are not ready (${err instanceof CallSetupError ? err.step : "speech"}: ${failureCause(err)}). Run: ${CALL_NOTES_SETUP_COMMAND}`,
+  );
   const message =
     next.channels?.signal?.callNotes?.enabled === true
       ? "Call notes on: the agent answers 1:1 calls and joins group calls, listens for spoken activation and posts the transcript. Turn off: openclaw config set channels.signal.callNotes.enabled false --strict-json"

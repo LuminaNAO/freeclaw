@@ -11,7 +11,13 @@ import {
   SIGNAL_CALL_KIT_PIN,
   findInstalledCallKit,
 } from "./call-kit.js";
-import { checkCallNotes, rpcErrorCode, type CallNotesCheckDeps } from "./call-notes-doctor.js";
+import {
+  callNotesVerdict,
+  checkCallNotes,
+  rpcErrorCode,
+  signalUnitChange,
+  type CallNotesCheckDeps,
+} from "./call-notes-doctor.js";
 
 // signal-call-notes §6.8.7: the doctor cases. A local fake kit tree (no network) and a fake
 // signal-cli daemon on a unix socket that answers getGroupCallAuth like stock (-32601) or the kit.
@@ -44,6 +50,7 @@ function fakeKit() {
     groupTunnelBin: path.join(dir, "bin", "signal-group-call-tunnel"),
   };
   Object.values(paths).forEach(exe);
+  fs.writeFileSync(path.join(dir, "SHA256SUMS"), "");
   const run = path.join(root, "run");
   fs.mkdirSync(run, { mode: 0o700 });
   fs.chmodSync(run, 0o700);
@@ -103,8 +110,19 @@ const host = (
   over: CallNotesCheckDeps = {},
 ): CallNotesCheckDeps => ({
   which: (name) => `/usr/bin/${name}`,
-  runQuiet: async () => 0,
+  probe: async ([name]) => ({ code: 0, output: name.endsWith("java") ? 'version "25.0.1"' : "" }),
   findKit: kit.findKit,
+  gateway: async () => ({
+    version: "41",
+    accounts: [
+      {
+        accountId: "default",
+        running: true,
+        callTunnels: [kit.paths.tunnelBin, kit.paths.groupTunnelBin],
+      },
+    ],
+  }),
+  live: async () => [],
   ...over,
 });
 
@@ -127,7 +145,7 @@ describe("call notes doctor (§6.8.5)", () => {
     expect(daemon?.status).toBe("fail");
     expect(daemon?.detail).toContain("-32601");
     expect(daemon?.detail).toContain("stock signal-cli");
-    expect(daemon?.fix).toContain("call-notes install");
+    expect(daemon?.fix).toBe("openclaw gateway restart");
     expect(r.ok).toBe(false);
   });
 
@@ -139,7 +157,7 @@ describe("call notes doctor (§6.8.5)", () => {
       host(kit, { findKit: async () => ({ ok: false, reason: "no kit tree" }) }),
     );
     expect(byId(r, "kit")).toMatchObject({ status: "fail" });
-    expect(byId(r, "kit")?.fix).toContain("call-notes install");
+    expect(byId(r, "kit")?.fix).toContain("call-notes setup");
     expect(byId(r, "tunnels")?.status).toBe("fail");
     expect(byId(r, "cliPath")).toBeUndefined();
   });
@@ -180,18 +198,101 @@ describe("call notes doctor (§6.8.5)", () => {
     expect(byId(ok, "kit")).toMatchObject({ status: "ok" });
     expect(byId(ok, "kit")?.detail).toContain(sha.slice(0, 12));
     expect(byId(ok, "cliPath")).toMatchObject({ status: "ok" });
-    cfg.channels!.signal!.cliPath = "/usr/bin/signal-cli";
+    cfg.channels!.signal!.cliPath = "signal-cli";
     const off = await checkCallNotes(cfg, host(kit, { findKit }));
     expect(byId(off, "cliPath")).toMatchObject({ status: "fail" });
+    expect(byId(off, "cliPath")?.fix).toContain("call-notes setup");
   });
 
-  it("cliPath outside the kit fails with the setup fix", async () => {
+  it("an operator's own cliPath is accepted when its daemon can do calls", async () => {
     const kit = fakeKit();
     const cfg = cfgFor(kit, await fakeDaemon(kit.run, KIT));
-    cfg.channels!.signal!.cliPath = "/usr/bin/signal-cli";
+    cfg.channels!.signal!.cliPath = "/srv/own/signal-cli";
     const r = await checkCallNotes(cfg, host(kit));
-    expect(byId(r, "cliPath")).toMatchObject({ status: "fail" });
-    expect(byId(r, "cliPath")?.fix).toContain("call-notes setup");
+    expect(byId(r, "cliPath")).toMatchObject({ status: "ok" });
+    expect(byId(r, "cliPath")?.detail).toContain("/srv/own/signal-cli");
+    expect(callNotesVerdict(r).works).toBe(true);
+  });
+
+  it("the running gateway or daemon is still on an old kit", async () => {
+    const kit = fakeKit();
+    const cfg = cfgFor(kit, await fakeDaemon(kit.run, KIT));
+    const old = "/data/signal-call-kit/0.14.10-fc5";
+    const gateway = await checkCallNotes(
+      cfg,
+      host(kit, {
+        gateway: async () => ({
+          accounts: [
+            { accountId: "default", running: true, callTunnels: [`${old}/bin/signal-call-tunnel`] },
+          ],
+        }),
+      }),
+    );
+    expect(byId(gateway, "gateway")).toMatchObject({
+      status: "fail",
+      fix: "openclaw gateway restart",
+    });
+    const daemon = await checkCallNotes(
+      cfg,
+      host(kit, {
+        proc: {
+          findSocketHolders: () => [7],
+          readCmdline: () => ["java", "-classpath", `${old}/lib/signal-cli-0.14.10.jar:x`],
+          readEnv: () => "",
+        },
+      }),
+    );
+    expect(byId(daemon, "daemon")).toMatchObject({ status: "fail" });
+    expect(byId(daemon, "daemon")?.detail).toContain(old);
+  });
+
+  it.each(["40", "2026.3.13", "1.1.0"])(
+    "names a running gateway that is too old: %s",
+    async (v) => {
+      const kit = fakeKit();
+      const r = await checkCallNotes(
+        cfgFor(kit, await fakeDaemon(kit.run, KIT)),
+        host(kit, { gateway: async () => ({ version: v, accounts: [] }) }),
+      );
+      expect(callNotesVerdict(r).line).toContain(
+        `the running gateway is FreeClaw ${v}; interactive calls need 41 or later`,
+      );
+    },
+  );
+
+  it("no gateway: never says calls work", async () => {
+    const kit = fakeKit();
+    const r = await checkCallNotes(
+      cfgFor(kit, await fakeDaemon(kit.run, KIT)),
+      host(kit, { gateway: () => Promise.reject(new Error("connect ECONNREFUSED")) }),
+    );
+    const { works, line } = callNotesVerdict(r);
+    expect(works).toBe(false);
+    expect(line).toContain("Next: openclaw gateway restart");
+  });
+
+  it("names the exact change for a unit that runs an old kit, and edits nothing", () => {
+    const { root, dir } = fakeKit();
+    const units = path.join(root, ".config/systemd/user");
+    const dropIns = path.join(units, "signal-cli.service.d");
+    fs.mkdirSync(dropIns, { recursive: true });
+    const old = "/data/signal-call-kit/0.14.10-fc5";
+    const unit = path.join(units, "signal-cli.service");
+    const text = `[Service]\nExecStart=${old}/bin/signal-cli -a +15555550100 daemon\n`;
+    fs.writeFileSync(unit, text);
+    const dropIn = path.join(dropIns, "40.conf");
+    fs.writeFileSync(dropIn, `Environment=SIGNAL_CALL_TUNNEL_BIN=${old}/bin/signal-call-tunnel\n`);
+    const opts = { env: { HOME: root }, systemRoot: path.join(root, "etc") };
+    expect(signalUnitChange(dir, opts)).toBe(
+      `sed -i -e 's|${old}|${dir}|g' ${unit} && sed -i -e 's|${old}|${dir}|g' ${dropIn} && systemctl --user daemon-reload && systemctl --user restart signal-cli.service`,
+    );
+    expect(fs.readFileSync(unit, "utf8")).toBe(text);
+    fs.rmSync(dropIns, { recursive: true });
+    fs.writeFileSync(unit, "[Service]\nExecStart=/usr/bin/signal-cli daemon\n");
+    expect(signalUnitChange(dir, opts)).toBeUndefined();
+    expect(signalUnitChange(dir, { ...opts, stock: true })).toContain(
+      `-e 's|/usr/bin/signal-cli|${dir}/bin/signal-cli|g'`,
+    );
   });
 
   it("missing tunnel", async () => {
@@ -220,7 +321,12 @@ describe("call notes doctor (§6.8.5)", () => {
     const socketPath = await fakeDaemon(kit.run, KIT);
     const noServer = await checkCallNotes(
       cfgFor(kit, socketPath),
-      host(kit, { runQuiet: async () => 1 }),
+      host(kit, {
+        probe: async ([name]) => ({
+          code: 1,
+          output: name.endsWith("java") ? 'version "25"' : "",
+        }),
+      }),
     );
     expect(byId(noServer, "audio")).toMatchObject({ status: "fail" });
     expect(byId(noServer, "audio")?.fix).toContain("pipewire-pulse");
@@ -228,20 +334,7 @@ describe("call notes doctor (§6.8.5)", () => {
       cfgFor(kit, socketPath),
       host(kit, { which: (n) => (n === "parec" ? null : `/usr/bin/${n}`) }),
     );
-    expect(byId(noParec, "audio")?.detail).toContain("parec");
-  });
-
-  it("no transcriber", async () => {
-    const kit = fakeKit();
-    const cfg = cfgFor(kit, await fakeDaemon(kit.run, KIT));
-    delete (cfg as { tools?: unknown }).tools;
-    const r = await checkCallNotes(
-      cfg,
-      host(kit, {
-        which: (n) => (n.includes("whisper") || n.includes("sherpa") ? null : `/usr/bin/${n}`),
-      }),
-    );
-    expect(byId(r, "transcriber")).toMatchObject({ status: "fail" });
+    expect(byId(noParec, "programs")?.detail).toContain("parec");
   });
 
   it("explicit enabled false: one skip, nothing else checked", async () => {

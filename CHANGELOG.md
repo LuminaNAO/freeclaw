@@ -27,6 +27,7 @@ Docs: https://docs.openclaw.ai
 - Signal call notes: the Signal call kit is one pinned bundle installed with `openclaw signal call-notes install|setup|prune` (checked against the pinned sha256, never built on the host); call notes are on by default once Signal is set up and the kit is installed (an explicit `enabled: false` stays off), `openclaw doctor` checks the kit part by part, and the build-from-source scripts are removed.
 - Agents: Qwen models keep their reasoning in history on every provider (`qwen` is no longer a llama.cpp thinking-drop hint), so long tool runs keep thinking; Gemma and the other llama.cpp hints still drop it.
 - Calls and Talk: the agent waits for 2 s of quiet before answering, and new speech replaces the rest of an answer: the current sentence finishes, then one answer covers everything still open.
+- Signal calls: `openclaw signal call-notes setup` is the one command for interactive calls: it lists every missing program at once, installs the pinned call kit and speech parts, moves old call kit paths to the pin, waits for the running gateway and signal-cli to use them, and ends with a real check of speech, the interactive worker and the call model (also in `openclaw doctor`). Voice, speech and call settings now reach the next call without a restart.
 
 ## 1.1.0 - 2026-05-08
 

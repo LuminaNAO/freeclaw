@@ -3,7 +3,7 @@ import path from "node:path";
 
 export function warmSpeech(python: string, script: string, args: string[], timeoutMs: number) {
   const child = spawn(python, ["-I", "-u", script, ...args], {
-    stdio: ["pipe", "pipe", "ignore"],
+    stdio: ["pipe", "pipe", "pipe"],
     env: {
       PATH: process.env.PATH,
       HOME: process.env.HOME,
@@ -14,6 +14,10 @@ export function warmSpeech(python: string, script: string, args: string[], timeo
     },
   });
   let dead = false;
+  let stderr = "";
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderr = (stderr + chunk.toString()).slice(-2000);
+  });
   let pending: { resolve: (b: Buffer) => void; reject: (e: Error) => void } | undefined;
   let data: Buffer = Buffer.alloc(0);
   const close = () => {
@@ -22,12 +26,14 @@ export function warmSpeech(python: string, script: string, args: string[], timeo
     }
     dead = true;
     child.kill("SIGKILL");
-    pending?.reject(new Error("speech worker stopped"));
+    pending?.reject(
+      Object.assign(new Error("speech worker stopped"), { stderr: stderr.slice(-2000) }),
+    );
     pending = undefined;
     data = Buffer.alloc(0);
   };
   child.on("error", close);
-  child.on("exit", close);
+  child.on("close", close);
   child.stdin.on("error", close);
   child.stdout.on("error", close);
   child.stdout.on("data", (chunk: Buffer) => {

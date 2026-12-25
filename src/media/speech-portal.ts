@@ -62,6 +62,7 @@ export function speechPortal(cfg: OpenClawConfig, provider: string, log?: (line:
     timeoutMs = signal ? 30000 : 120000,
   ) {
     const start = performance.now();
+    let status = "";
     try {
       signal?.throwIfAborted();
       const providers = cfg.models?.providers;
@@ -107,9 +108,11 @@ export function speechPortal(cfg: OpenClawConfig, provider: string, log?: (line:
         timeoutMs,
       });
       try {
+        const type = response.headers.get("content-type");
+        status = `HTTP ${response.status}${response.status === 200 ? `, content type ${type ?? "missing"}, Node ${process.version}` : ""}`;
         if (
           response.status !== 200 ||
-          response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !==
+          type?.split(";")[0].trim().toLowerCase() !==
             (synthesis ? "audio/wav" : "application/json")
         ) {
           await response.body?.cancel();
@@ -121,8 +124,14 @@ export function speechPortal(cfg: OpenClawConfig, provider: string, log?: (line:
       } finally {
         await release();
       }
-    } catch {
-      throw new Error("speech request failed");
+    } catch (err) {
+      // Our own words, a status or a system error code: never a response body or a header.
+      const { message, cause } = err as Error & { cause?: { code?: unknown } };
+      const known = ["missing provider", "invalid provider", "missing key", "speech redirect"];
+      const code = typeof cause?.code === "string" ? cause.code : undefined;
+      const why = known.includes(message) ? message : status || code || "no answer";
+      // oxlint-disable-next-line eslint/preserve-caught-error -- the original may quote the request
+      throw new Error("speech request failed", { cause: new Error(why) });
     } finally {
       log?.(`voice why=portal-${endpoint} ms=${Math.round(performance.now() - start)}`);
     }
@@ -164,8 +173,11 @@ export function speechPortal(cfg: OpenClawConfig, provider: string, log?: (line:
         if (typeof text === "string") {
           return { text, outcome: text.trim() ? "transcribed" : "empty" };
         }
-      } catch {
+      } catch (err) {
         signal?.throwIfAborted();
+        const { cause } = err as Error;
+        const why = cause instanceof Error ? ` (${cause.message})` : "";
+        return { text: undefined, outcome: "failed", reason: `speech transcription failed${why}` };
       }
       return { text: undefined, outcome: "failed", reason: "speech transcription failed" };
     },

@@ -146,6 +146,8 @@ export type ChannelAccountSnapshot = {
   baseUrl?: string;
   allowUnmentionedGroups?: boolean;
   cliPath?: string | null;
+  /** Signal: the 1:1 and group call tunnels the running channel uses. */
+  callTunnels?: string[];
   dbPath?: string | null;
   port?: number | null;
   probe?: unknown;

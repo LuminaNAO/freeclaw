@@ -6,16 +6,18 @@ import {
   createCallNotesCore,
   type CallConversationAccess,
   type CallNotesCore,
+  type CallSettings,
 } from "../call-notes/core.js";
 import { startCallRecorder, type StartCallRecorder } from "../call-notes/recorder.js";
 import type { CallConversation, CallNotesTranscription } from "../call-notes/types.js";
 import { recoveryDetector, startVoiceWorker } from "../call-notes/voice-worker.js";
-import type { OpenClawConfig } from "../config/config.js";
+import { getRuntimeConfigSnapshot, type OpenClawConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { SignalCallNotesConfig } from "../config/types.signal.js";
 import { transcribeAudioFile } from "../media-understanding/transcribe-audio.js";
 import { speechPortal } from "../media/speech-portal.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { resolveSignalAccount } from "./accounts.js";
 import {
   createSignalGroupCallSource,
   type SignalGroupCallSource,
@@ -30,7 +32,7 @@ import {
   type SignalCallNotes,
   type SignalCallNotesDeps,
 } from "./call-notes.js";
-import { callVoiceDefaults } from "./call-voice-defaults.js";
+import { callVoiceDefaults, hasOwnKokoro } from "./call-voice-defaults.js";
 import { signalRpcRequest } from "./client.js";
 import { resolveSignalInboundRoute } from "./inbound-route.js";
 import type { SignalCallNotesHooks } from "./monitor/event-handler.types.js";
@@ -140,13 +142,12 @@ export function startSignalCallNotes(params: {
   accountUuid?: string;
   overrides?: SignalCallNotesOverrides;
 }): SignalCallNotesHandle {
-  const { cfg, config, runtime, overrides } = params;
+  const { cfg, runtime, overrides } = params;
   const log = (message: string) => runtime.log?.(message);
   const error = (message: string) => runtime.error?.(message);
   const audioRoot = overrides?.audioRoot ?? resolveCallNotesAudioRoot();
-  const maxMinutes = config.maxMinutes ?? DEFAULT_CALL_NOTES_MAX_MINUTES;
   // Group calls are on whenever the group tunnel is configured; any group the agent is in.
-  const groupTunnelBin = config.groupTunnelBin?.trim() || undefined;
+  const groupTunnelBin = params.config.groupTunnelBin?.trim() || undefined;
 
   // §6.12: every call RPC uses the normal call RPC timeout; a join-path failure names the RPC,
   // the elapsed time and the kit's cause.
@@ -195,31 +196,6 @@ export function startSignalCallNotes(params: {
     }
   };
 
-  const { settings, transcription, synthesis } = callVoiceDefaults(cfg, config);
-  const portal = config.speechPortal ? speechPortal(cfg, config.speechPortal, log) : undefined;
-  const transcribe: SignalCallNotesDeps["transcribe"] = async ({ filePath, peer, signal }) => {
-    if (portal) {
-      return portal.transcribe(filePath);
-    }
-    const route = resolveSignalInboundRoute({
-      cfg,
-      accountId: params.accountId,
-      isGroup: false,
-      senderPeerId: `uuid:${peer.uuid}`,
-    });
-    const agentId = route.agentId || resolveDefaultAgentId(cfg);
-    const fileBytes = (await fs.promises.stat(filePath)).size;
-    return await transcribeAudioFile({
-      filePath,
-      cfg: withCallRecordingLimits(transcription, fileBytes, config.language),
-      agentDir: resolveAgentDir(cfg, agentId),
-      mime: "audio/wav",
-      localPathRoots: [audioRoot],
-      context: { sessionKey: route.sessionKey, channel: "signal", chatType: "direct" },
-      signal,
-    });
-  };
-
   const postToGroup = async (groupId: string, text: string) => {
     for (const chunk of chunkTextWithMode(text, params.textLimit, params.chunkMode)) {
       await sendMessageSignal(`group:${groupId}`, chunk, {
@@ -232,38 +208,9 @@ export function startSignalCallNotes(params: {
     }
   };
 
-  const transcribeGroup: NonNullable<SignalCallNotesOverrides["transcribeGroup"]> = async ({
-    filePath,
-    groupId,
-    signal,
-  }) => {
-    if (portal) {
-      return portal.transcribe(filePath);
-    }
-    const route = resolveSignalInboundRoute({
-      cfg,
-      accountId: params.accountId,
-      isGroup: true,
-      groupId,
-      senderPeerId: `group:${groupId}`,
-    });
-    const agentId = route.agentId || resolveDefaultAgentId(cfg);
-    const fileBytes = (await fs.promises.stat(filePath)).size;
-    return await transcribeAudioFile({
-      filePath,
-      cfg: withCallRecordingLimits(transcription, fileBytes, config.language),
-      agentDir: resolveAgentDir(cfg, agentId),
-      mime: "audio/wav",
-      localPathRoots: [audioRoot],
-      context: { sessionKey: route.sessionKey, channel: "signal", chatType: "group" },
-      signal,
-    });
-  };
-
   const transcriptRoot =
     overrides?.transcriptRoot ?? path.join(audioRoot, "..", "call-transcripts");
   const direct = {
-    transcribe: overrides?.transcribe ?? transcribe,
     postToChat: overrides?.postToChat ?? postToChat,
     postFileToChat: overrides?.postFileToChat ?? postFileToChat,
     transcriptRoot,
@@ -278,7 +225,6 @@ export function startSignalCallNotes(params: {
       }),
   };
   const group = {
-    transcribe: overrides?.transcribeGroup ?? transcribeGroup,
     handToSession: async (
       conversation: Extract<CallConversation, { kind: "group" }>,
       text: string,
@@ -309,115 +255,182 @@ export function startSignalCallNotes(params: {
     return peer;
   };
 
-  const self = params.accountUuid?.toLowerCase();
-  const configured = Boolean(
-    self &&
-    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(self) &&
-    path.isAbsolute(settings.python) &&
-    path.isAbsolute(settings.worker) &&
-    fs.existsSync(settings.python) &&
-    fs.existsSync(settings.worker) &&
-    (portal || synthesis || cfg.messages?.tts?.kokoro?.enabled),
-  );
-  if (!configured) {
-    log(
-      "call voice unavailable: check accountUuid, speech provider and installed worker (openclaw signal call-notes setup); continuing silent notes",
+  /** The settings of the next call, read from the live config when it is offered. */
+  const callSettings = (): CallSettings => {
+    const live = getRuntimeConfigSnapshot();
+    const cfg = live ?? params.cfg;
+    const config =
+      (live && resolveSignalAccount({ cfg, accountId: params.accountId }).config.callNotes) ??
+      params.config;
+    const { settings, transcription, synthesis } = callVoiceDefaults(cfg, config);
+    const portal = config.speechPortal ? speechPortal(cfg, config.speechPortal, log) : undefined;
+    const transcribe: SignalCallNotesDeps["transcribe"] =
+      overrides?.transcribe ??
+      (async ({ filePath, peer, signal }) => {
+        if (portal) {
+          return portal.transcribe(filePath);
+        }
+        const route = resolveSignalInboundRoute({
+          cfg,
+          accountId: params.accountId,
+          isGroup: false,
+          senderPeerId: `uuid:${peer.uuid}`,
+        });
+        const agentId = route.agentId || resolveDefaultAgentId(cfg);
+        const fileBytes = (await fs.promises.stat(filePath)).size;
+        return await transcribeAudioFile({
+          filePath,
+          cfg: withCallRecordingLimits(transcription, fileBytes, config.language),
+          agentDir: resolveAgentDir(cfg, agentId),
+          mime: "audio/wav",
+          localPathRoots: [audioRoot],
+          context: { sessionKey: route.sessionKey, channel: "signal", chatType: "direct" },
+          signal,
+        });
+      });
+
+    const transcribeGroup: NonNullable<SignalCallNotesOverrides["transcribeGroup"]> =
+      overrides?.transcribeGroup ??
+      (async ({ filePath, groupId, signal }) => {
+        if (portal) {
+          return portal.transcribe(filePath);
+        }
+        const route = resolveSignalInboundRoute({
+          cfg,
+          accountId: params.accountId,
+          isGroup: true,
+          groupId,
+          senderPeerId: `group:${groupId}`,
+        });
+        const agentId = route.agentId || resolveDefaultAgentId(cfg);
+        const fileBytes = (await fs.promises.stat(filePath)).size;
+        return await transcribeAudioFile({
+          filePath,
+          cfg: withCallRecordingLimits(transcription, fileBytes, config.language),
+          agentDir: resolveAgentDir(cfg, agentId),
+          mime: "audio/wav",
+          localPathRoots: [audioRoot],
+          context: { sessionKey: route.sessionKey, channel: "signal", chatType: "group" },
+          signal,
+        });
+      });
+
+    const self = params.accountUuid?.toLowerCase();
+    const configured = Boolean(
+      self &&
+      /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(self) &&
+      path.isAbsolute(settings.python) &&
+      path.isAbsolute(settings.worker) &&
+      fs.existsSync(settings.python) &&
+      fs.existsSync(settings.worker) &&
+      (portal || synthesis || hasOwnKokoro(cfg)),
     );
-  }
-  const core: CallNotesCore = createCallNotesCore({
-    recoveryDetector: configured
-      ? (rate) => recoveryDetector(settings.python, settings.worker, rate)
-      : undefined,
-    startVoice: !configured
-      ? undefined
-      : ({ callId, conversation, members, outputDevice, inputDevice, notes, hangup }) => {
-          let stopped = false;
-          let listener: ReturnType<typeof startVoiceWorker> | undefined;
-          const stop = () => {
-            stopped = true;
-            return listener?.close();
-          };
-          const fail = (reason: string) => {
-            if (!stopped) {
-              error(`call voice unavailable: ${reason}; continuing notes`);
-            }
-            void stop();
-          };
-          void import("./voice-ops.js")
-            .then(({ voiceOps }) => {
-              if (stopped) {
-                return;
+    if (!configured) {
+      log(
+        "call voice unavailable: check accountUuid, speech provider and installed worker (openclaw signal call-notes setup); continuing silent notes",
+      );
+    }
+    return {
+      maxCallMs:
+        overrides?.maxCallMs ?? (config.maxMinutes ?? DEFAULT_CALL_NOTES_MAX_MINUTES) * 60_000,
+      keepAudio: config.keepAudio === true,
+      userTimezone: cfg.agents?.defaults?.userTimezone,
+      recoveryDetector: configured
+        ? (rate) => recoveryDetector(settings.python, settings.worker, rate)
+        : undefined,
+      startVoice: !configured
+        ? undefined
+        : ({ callId, conversation, members, outputDevice, inputDevice, notes, hangup }) => {
+            let stopped = false;
+            let listener: ReturnType<typeof startVoiceWorker> | undefined;
+            const stop = () => {
+              stopped = true;
+              return listener?.close();
+            };
+            const fail = (reason: string) => {
+              if (!stopped) {
+                error(`call voice unavailable: ${reason}; continuing notes`);
               }
-              const port =
-                conversation.kind === "group"
-                  ? groupSource?.voicePort(callId)
-                  : directVoice(inputDevice ?? "", () => fail("private input"));
-              if (!port) {
-                fail("missing group voice port");
-                return;
-              }
-              const ops = voiceOps({
-                portal,
-                synthesis,
-                cfg,
-                accountId: params.accountId,
-                settings,
-                conversation,
-                members,
-                root: audioRoot,
-                log: (line) => log(`${new Date().toISOString()} ${line}`),
-                fail,
-                label: notes.name,
-                access: (id) =>
-                  params.checkCallConversation(
-                    conversation.kind === "group"
-                      ? { ...conversation, startedBy: { id } }
-                      : conversation,
-                  ),
-                transcribe: (filePath, signal) =>
+              void stop();
+            };
+            void import("./voice-ops.js")
+              .then(({ voiceOps }) => {
+                if (stopped) {
+                  return;
+                }
+                const port =
                   conversation.kind === "group"
-                    ? group.transcribe({ filePath, groupId: conversation.groupId, signal })
-                    : direct.transcribe({ filePath, peer: requirePeer(conversation), signal }),
-              });
-              listener = startVoiceWorker({
-                python: settings.python,
-                worker: settings.worker,
-                monitor:
-                  conversation.kind === "direct"
-                    ? { outputDevice: outputDevice ?? "", speaker: conversation.peer.id }
-                    : undefined,
-                port,
-                ops: {
-                  ...ops,
-                  hangup,
-                  request: notes.request,
-                  tool: notes.tool,
-                  outcome: notes.outcome,
-                  human: notes.human,
-                  played: (at, pcm, text) =>
-                    notes.played(at, pcm, text, (audio) =>
-                      ops.transcribe(audio, new AbortController().signal, 48000),
+                    ? groupSource?.voicePort(callId)
+                    : directVoice(inputDevice ?? "", () => fail("private input"));
+                if (!port) {
+                  fail("missing group voice port");
+                  return;
+                }
+                const ops = voiceOps({
+                  portal,
+                  synthesis,
+                  cfg,
+                  accountId: params.accountId,
+                  settings,
+                  conversation,
+                  members,
+                  root: audioRoot,
+                  log: (line) => log(`${new Date().toISOString()} ${line}`),
+                  fail,
+                  label: notes.name,
+                  access: (id) =>
+                    params.checkCallConversation(
+                      conversation.kind === "group"
+                        ? { ...conversation, startedBy: { id } }
+                        : conversation,
                     ),
-                },
-              });
-            })
-            .catch(() => fail("check voice configuration and private devices"));
-          return {
-            stop,
-            hear: (...audio) => listener?.hear(...audio),
-            gone: (stream) => listener?.gone(stream),
-          };
-        },
+                  transcribe: (filePath, signal) =>
+                    conversation.kind === "group"
+                      ? transcribeGroup({ filePath, groupId: conversation.groupId, signal })
+                      : transcribe({ filePath, peer: requirePeer(conversation), signal }),
+                });
+                listener = startVoiceWorker({
+                  python: settings.python,
+                  worker: settings.worker,
+                  monitor:
+                    conversation.kind === "direct"
+                      ? { outputDevice: outputDevice ?? "", speaker: conversation.peer.id }
+                      : undefined,
+                  port,
+                  ops: {
+                    ...ops,
+                    hangup,
+                    request: notes.request,
+                    tool: notes.tool,
+                    outcome: notes.outcome,
+                    human: notes.human,
+                    played: (at, pcm, text) =>
+                      notes.played(at, pcm, text, (audio) =>
+                        ops.transcribe(audio, new AbortController().signal, 48000),
+                      ),
+                  },
+                });
+              })
+              .catch(() => fail("check voice configuration and private devices"));
+            return {
+              stop,
+              hear: (...audio) => listener?.hear(...audio),
+              gone: (stream) => listener?.gone(stream),
+            };
+          },
+      transcribe: async ({ filePath, conversation }) =>
+        conversation.kind === "group"
+          ? await transcribeGroup({ filePath, groupId: conversation.groupId })
+          : await transcribe({ filePath, peer: requirePeer(conversation) }),
+    };
+  };
+  let current = callSettings();
+  const core: CallNotesCore = createCallNotesCore({
+    ...current,
+    forCall: () => (current = callSettings()),
     checkConversation: params.checkCallConversation,
-    maxCallMs: overrides?.maxCallMs ?? maxMinutes * 60_000,
-    keepAudio: config.keepAudio === true,
     audioRoot,
-    userTimezone: cfg.agents?.defaults?.userTimezone,
     startRecorder: overrides?.startRecorder ?? startCallRecorder,
-    transcribe: async ({ filePath, conversation }) =>
-      conversation.kind === "group"
-        ? await group.transcribe({ filePath, groupId: conversation.groupId })
-        : await direct.transcribe({ filePath, peer: requirePeer(conversation) }),
     post: async (conversation, text) =>
       conversation.kind === "group"
         ? await postToGroup(conversation.groupId, text)
@@ -450,7 +463,7 @@ export function startSignalCallNotes(params: {
     let groupSink: ReturnType<CallNotesCore["attach"]> | undefined;
     groupSource = createSignalGroupCallSource({
       groupTunnelBin,
-      interactive: configured,
+      interactive: () => current.startVoice !== undefined,
       rpc,
       sink: () => groupSink,
       ...(params.accountUuid ? { selfAci: params.accountUuid } : {}),
@@ -470,7 +483,7 @@ export function startSignalCallNotes(params: {
     : undefined;
 
   log(
-    `signal call notes: on (1:1 calls from anyone who may message the agent; group calls ${groupSource ? "on in any group the agent is in" : "off (no groupTunnelBin)"}; max ${maxMinutes} min, audio ${config.keepAudio ? "kept" : "deleted after transcript"})`,
+    `signal call notes: on (1:1 calls from anyone who may message the agent; group calls ${groupSource ? "on in any group the agent is in" : "off (no groupTunnelBin)"}; max ${current.maxCallMs / 60_000} min, audio ${current.keepAudio ? "kept" : "deleted after transcript"})`,
   );
 
   return {

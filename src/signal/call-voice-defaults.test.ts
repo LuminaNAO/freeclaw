@@ -21,13 +21,45 @@ it("resolves installed defaults independent of cwd and retains explicit transpor
   expect(result.synthesis).toBeUndefined();
 });
 
-it("reports missing dependencies without disclosing command errors", async () => {
-  const warning = await setupCallVoice(
-    { channels: { signal: { callNotes: { enabled: true } } } },
-    { PATH: "", XDG_DATA_HOME: "/private-fixture" },
-  );
-  expect(warning).toContain("setup incomplete");
-  expect(warning).not.toContain("private-fixture");
+it("names the failed step and its real cause, without secrets", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "setup-voice-"));
+  try {
+    fs.writeFileSync(
+      path.join(root, "uv"),
+      "#!/bin/sh\necho 'no route to https://user:hidden@index.example/simple' >&2\nexit 2\n",
+      { mode: 0o700 },
+    );
+    const failed = await setupCallVoice(
+      { channels: { signal: { callNotes: { enabled: true } } } },
+      { PATH: `${root}:${process.env.PATH}`, XDG_DATA_HOME: root },
+    ).catch((err: unknown) => err);
+    expect(failed).toMatchObject({
+      step: "speech: Python 3.12",
+      message: "no route to https://***@index.example/simple",
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("installs no local speech when a portal speaks", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "setup-voice-"));
+  try {
+    const env = { XDG_DATA_HOME: root, PATH: root + ":" + process.env.PATH };
+    const { python } = callVoiceDefaults({}, {}, env).settings;
+    fs.writeFileSync(
+      path.join(root, "uv"),
+      `#!/bin/sh\necho "$@" >> "${root}/actions"\nmkdir -p "${path.dirname(python)}"\nln -sf /bin/true "${python}"`,
+      { mode: 0o700 },
+    );
+    const callNotes = { enabled: true, tunnelBin: "/kit/direct", speechPortal: "speech" };
+    await setupCallVoice({ channels: { signal: { callNotes } } }, env);
+    const actions = fs.readFileSync(path.join(root, "actions"), "utf8");
+    expect(actions).toContain("requirements-call-voice.txt");
+    expect(actions).not.toMatch(/whisper|kokoro/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 // Offline: installed Pipecat interpreter, Whisper executable and cached base.pt.
@@ -144,7 +176,7 @@ ln -sf /bin/true "${settings.python}"
 ln -sf /bin/true "${bin}/whisper"`,
       { mode: 0o700 },
     );
-    expect(await setupCallVoice(cfg, env)).toBeUndefined();
+    await setupCallVoice(cfg, env);
     const actions = fs.readFileSync(path.join(root, "actions"), "utf8");
     for (const dep of ["requirements-call-voice.txt", "openai-whisper", "kokoro=="]) {
       expect(actions).toContain(dep);

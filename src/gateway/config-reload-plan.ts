@@ -115,17 +115,18 @@ function listReloadRules(): ReloadRule[] {
   }
   // Channel docking: plugins contribute hot reload/no-op prefixes here.
   const channelReloadRules: ReloadRule[] = listChannelPlugins().flatMap((plugin) => [
+    // First match wins: a no-op setting inside a section that restarts the channel comes first.
+    ...(plugin.reload?.noopPrefixes ?? []).map(
+      (prefix): ReloadRule => ({
+        prefix,
+        kind: "none",
+      }),
+    ),
     ...(plugin.reload?.configPrefixes ?? []).map(
       (prefix): ReloadRule => ({
         prefix,
         kind: "hot",
         actions: [`restart-channel:${plugin.id}` as ReloadAction],
-      }),
-    ),
-    ...(plugin.reload?.noopPrefixes ?? []).map(
-      (prefix): ReloadRule => ({
-        prefix,
-        kind: "none",
       }),
     ),
   ]);
@@ -134,9 +135,15 @@ function listReloadRules(): ReloadRule[] {
   return rules;
 }
 
+/** `*` in a prefix stands for one key, such as an account id. */
+function hasPrefix(path: string, prefix: string): boolean {
+  const keys = path.split(".");
+  return prefix.split(".").every((key, i) => (key === "*" ? i < keys.length : key === keys[i]));
+}
+
 function matchRule(path: string): ReloadRule | null {
   for (const rule of listReloadRules()) {
-    if (path === rule.prefix || path.startsWith(`${rule.prefix}.`)) {
+    if (hasPrefix(path, rule.prefix)) {
       return rule;
     }
   }

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { buildDaemonArgs } from "./daemon.js";
+import { buildDaemonArgs, formatSignalDaemonExit } from "./daemon.js";
+
+it("a daemon that ended by itself is reported with what it said", () => {
+  const exit = { source: "process", code: 1, signal: null } as const;
+  expect(formatSignalDaemonExit({ ...exit, reason: "User is not registered." })).toBe(
+    "signal daemon exited (source=process code=1 signal=null): User is not registered.",
+  );
+});
 
 describe("buildDaemonArgs", () => {
   it("socket mode emits exactly one listener flag and never a TCP one", () => {

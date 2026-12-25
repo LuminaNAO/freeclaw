@@ -118,6 +118,32 @@ describe("buildGatewayReloadPlan", () => {
     setActivePluginRegistry(emptyRegistry);
   });
 
+  it("a no-op setting inside a restarting section wins, for one account too", () => {
+    const signal = {
+      ...telegramPlugin,
+      id: "signal",
+      reload: {
+        configPrefixes: ["channels.signal"],
+        noopPrefixes: [
+          "channels.signal.callNotes.speechPortal",
+          "channels.signal.accounts.*.callNotes.speechPortal",
+        ],
+      },
+    } as ChannelPlugin;
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "signal", plugin: signal, source: "test" }]),
+    );
+    const live = buildGatewayReloadPlan([
+      "channels.signal.callNotes.speechPortal",
+      "channels.signal.accounts.work.callNotes.speechPortal",
+      "messages.tts.kokoro.voice",
+    ]);
+    expect(live.restartChannels.size).toBe(0);
+    expect(live.restartGateway).toBe(false);
+    const paths = buildGatewayReloadPlan(["channels.signal.callNotes.tunnelBin"]);
+    expect([...paths.restartChannels]).toEqual(["signal"]);
+  });
+
   it("marks gateway changes as restart required", () => {
     const plan = buildGatewayReloadPlan(["gateway.port"]);
     expect(plan.restartGateway).toBe(true);

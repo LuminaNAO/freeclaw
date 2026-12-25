@@ -178,7 +178,7 @@ it("fails closed on redirects, upstream errors, malformed responses and cancella
     for (let i = 1; i <= 3; i++) {
       expect(await f.portal.transcribe(file)).toMatchObject({
         outcome: "failed",
-        reason: "speech transcription failed",
+        reason: `speech transcription failed${["", " (speech redirect)", " (HTTP 503)", ""][i]}`,
       });
       expect(hits).toBe(i);
     }

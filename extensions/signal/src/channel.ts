@@ -132,7 +132,15 @@ export const signalPlugin: ChannelPlugin<ResolvedSignalAccount> = {
   streaming: {
     blockStreamingCoalesceDefaults: { minChars: 1500, idleMs: 1000 },
   },
-  reload: { configPrefixes: ["channels.signal"] },
+  reload: {
+    configPrefixes: ["channels.signal"],
+    // Read when a call starts, so the next call has them; a restart would cut the running one.
+    noopPrefixes: ["channels.signal", "channels.signal.accounts.*"].flatMap((scope) =>
+      ["speechPortal", "interactive", "language", "maxMinutes", "keepAudio"].map(
+        (key) => `${scope}.callNotes.${key}`,
+      ),
+    ),
+  },
   configSchema: buildChannelConfigSchema(SignalConfigSchema),
   config: {
     listAccountIds: (cfg) => listSignalAccountIds(cfg),
@@ -322,6 +330,7 @@ export const signalPlugin: ChannelPlugin<ResolvedSignalAccount> = {
     buildAccountSnapshot: ({ account, runtime, probe }) => ({
       ...buildBaseAccountStatusSnapshot({ account, runtime, probe }),
       baseUrl: account.baseUrl,
+      callTunnels: runtime?.callTunnels,
     }),
   },
   gateway: {
@@ -330,6 +339,11 @@ export const signalPlugin: ChannelPlugin<ResolvedSignalAccount> = {
       ctx.setStatus({
         accountId: account.accountId,
         baseUrl: account.baseUrl,
+        // What this start runs calls with; the call check compares it with the config.
+        callTunnels: [
+          account.config.callNotes?.tunnelBin ?? "",
+          account.config.callNotes?.groupTunnelBin ?? "",
+        ],
       });
       ctx.log?.info(`[${account.accountId}] starting provider (${account.baseUrl})`);
       // Lazy import: the monitor pulls the reply pipeline; avoid ESM init cycles.

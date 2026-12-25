@@ -197,7 +197,8 @@ export function createSignalGroupCallSource(params: {
   /** Our own ACI: never reported as a participant. */
   selfAci?: string;
   spawnTunnel?: SpawnGroupTunnel;
-  interactive?: boolean;
+  /** May the call that is being joined speak? */
+  interactive?: () => boolean;
   log: (message: string) => void;
   error: (message: string) => void;
   now?: () => number;
@@ -483,7 +484,7 @@ export function createSignalGroupCallSource(params: {
   };
 
   const join = async (callId: string): Promise<{ outputDevice?: string }> => {
-    const interactive = params.interactive === true && Boolean(selfAci);
+    const interactive = params.interactive?.() === true && Boolean(selfAci);
     const offer = offeredGroup.get(callId);
     offeredGroup.delete(callId);
     if (!offer) {
@@ -622,7 +623,7 @@ export function createSignalGroupCallSource(params: {
   return {
     id: "signal-group",
     voicePort: (callId) => (running?.callId === callId ? running.voice?.port : undefined),
-    capabilities: { receive: true, send: params.interactive === true },
+    capabilities: { receive: true, send: Boolean(params.interactive) },
     accept: join,
     decline: async (callId, reason) => {
       const offer = offeredGroup.get(callId);

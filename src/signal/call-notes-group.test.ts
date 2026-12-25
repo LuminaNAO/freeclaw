@@ -566,7 +566,7 @@ it("interactive fixture: member key forwarding, ready gate, exact frames and inc
       : [],
   );
   const source = createSignalGroupCallSource({
-    interactive: true,
+    interactive: () => true,
     selfAci: SELF,
     groupTunnelBin: "/kit",
     rpc,
