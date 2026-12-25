@@ -297,32 +297,13 @@ recording or transcribing fails, the chat gets one line, `Call notes failed: <re
   it) and kept when transcription fails, for debugging.
 - **Speech to text:** the selected call speech portal, otherwise configured media models or installed local Whisper. For this recording the audio size and time limits are raised to fit
   the call; per-model limits you set still apply.
-- **Needs:** the socket transport, signal-cli 0.14.9 or newer (call events), `parec` (PulseAudio/PipeWire tools), `ffmpeg`, and
-  `signal-call-tunnel` built on RingRTC 2.72.0 or newer at `callNotes.tunnelBin` (absolute path). A gateway-owned
-  daemon gets it as `SIGNAL_CALL_TUNNEL_BIN`; an external daemon (`autoStart: false`) must be started with that
-  variable. The gateway logs which case applies.
-
-```json5
-{
-  channels: {
-    signal: {
-      dmPolicy: "allowlist",
-      allowFrom: ["uuid:<caller uuid>"],
-      callNotes: {
-        enabled: true,
-        tunnelBin: "/opt/signal-call-tunnel/signal-call-tunnel",
-        maxMinutes: 60,
-        keepAudio: false,
-      },
-    },
-  },
-}
-```
-
-`enabled: true` without `tunnelBin` is refused when the config loads.
+- **Needs:** the socket transport and the programs of the Signal call kit. `openclaw signal call-notes setup` installs them,
+  picks the right ones and writes their paths; an ordinary signal-cli, of any version, is not enough. No extra server is
+  needed.
 
 `callNotes.allowFrom` and `callNotes.groups` no longer do anything. `dmPolicy`/`allowFrom` and
-`groupPolicy`/`groupAllowFrom` say who may message (and so call) the agent.
+`groupPolicy`/`groupAllowFrom` say who may message (and so call) the agent, together with trust 2 or more in the agent's
+trust graph. The setup check lists who can call now and names old keys that are still in the config.
 
 ### Group calls
 
@@ -363,29 +344,6 @@ Call transcript (2026-12-01 10:15 UTC, 12:04, Alice Archer, Bob B)
   or dropped with the reason (numeric graph, call notes off, no group id, already in or already
   left that call, an offer still pending), declined by the core with the reason, and how the
   call ended. Lines carry short hashes of the group and era, never ids, names or message text.
-- **Needs:**
-  - the forked signal-cli with `getGroupCallAuth` and the `callMessage.opaqueMessage` envelope field. A stock
-    signal-cli answers `getGroupCallAuth` with `-32601 Method not implemented`, and then no group call is ever
-    joined;
-  - `signal-group-call-tunnel` (RingRTC 2.76.0) at `callNotes.groupTunnelBin` (absolute path);
-  - the SFU is `https://sfu.voip.signal.org`.
-  - both come from the Signal call kit (next section); never build or copy them by hand.
-
-```json5
-{
-  channels: {
-    signal: {
-      groupPolicy: "allowlist",
-      groupAllowFrom: ["uuid:<member uuid>"],
-      callNotes: {
-        enabled: true,
-        tunnelBin: "/opt/signal-call-tunnel/signal-call-tunnel",
-        groupTunnelBin: "/opt/signal-call-tunnel/signal-group-call-tunnel",
-      },
-    },
-  },
-}
-```
 
 ### Interactive call voice
 
@@ -443,8 +401,8 @@ Live answers use the routed agent's default model unless `callNotes.interactive.
 
 Call notes need three binaries that stock signal-cli does not ship: the signal-cli fork with `getGroupCallAuth`,
 `signal-call-tunnel` (1:1) and `signal-group-call-tunnel` (groups). They come as one bundle, the Signal call kit
-(`signal-call-kit-<version>-linux-<arch>.tar.gz`), and freeclaw pins one version of it (version, URL, sha256 in
-`src/signal/call-kit.ts`). Nothing is built on the agent's machine; building the kit from source is the kit repo's
+(`signal-call-kit-<version>-linux-<arch>.tar.gz`), and freeclaw pins one version of it (version and sha256, the
+only place the checksum is written, in `src/signal/call-kit.ts`). Nothing is built on the agent's machine; building the kit from source is the kit repo's
 `build.sh`, for contributors only. Java 25 or newer comes from the system.
 
 `openclaw signal call-notes setup` ([Interactive call voice](#interactive-call-voice)) installs the kit and points the
@@ -456,6 +414,8 @@ config at it.
   `${XDG_DATA_HOME:-~/.local/share}/freeclaw/signal-call-kit/<version>/`.
 - **Shared host:** `sudo openclaw signal call-notes install --shared --url <bundle>` installs the kit once into
   `/opt/freeclaw/signal-call-kit/<version>/`; each agent user then runs `setup`.
+- **Versions:** the kit's version is its own (`<signal-cli version>-fc<n>`), not a minimum signal-cli version. The check
+  prints the running FreeClaw and kit versions.
 - **What setup changes:** `callNotes.enabled` (never an explicit `false`), `accountUuid` when it is unset, and `cliPath`,
   `callNotes.tunnelBin` and `callNotes.groupTunnelBin` when they are unset or belong to any call kit. A path you pointed at
   something else stays and is named in the output.

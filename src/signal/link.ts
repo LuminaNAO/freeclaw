@@ -725,10 +725,10 @@ export async function runSignalLink(params: SignalLinkRunParams): Promise<Signal
     }
     if (configWritten) {
       output.log(`Wrote ${resolution.configAccountPath} to the config.`);
-      output.log("Next step: restart the gateway, then send a test message.");
+      output.log("Next step: send a test message; a running gateway applies the change by itself.");
     } else {
       output.log(
-        `Next step: set ${resolution.configAccountPath} to ${linkedNumber} (or rerun with --write-config), restart the gateway, then send a test message.`,
+        `Next step: set ${resolution.configAccountPath} to ${linkedNumber} (or rerun with --write-config), then send a test message; a running gateway applies the change by itself.`,
       );
     }
   }

@@ -231,7 +231,7 @@ export type CallKitInstallOptions = {
 };
 
 export function noCallKitBundle(name = callKitBundleName(SIGNAL_CALL_KIT_PIN.version, "x86_64")) {
-  return `the call kit bundle ${name} is not on this machine and has no public download: get it from whoever runs your artifact store and pass it with --url <file or URL>`;
+  return `the call kit bundle ${name} is not on this machine and has no public download (an ordinary signal-cli, of any version, cannot replace it): get it from whoever runs your artifact store and pass it with --url <file or URL>`;
 }
 
 async function fetchBundle(source: string, dest: string, fetchImpl: typeof fetch): Promise<void> {

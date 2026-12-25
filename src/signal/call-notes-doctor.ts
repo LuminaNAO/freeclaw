@@ -12,6 +12,7 @@ import {
   resolveSignalAccount,
   type ResolvedSignalAccount,
 } from "./accounts.js";
+import { describeCallers, ignoredCallKeys } from "./call-callers.js";
 import {
   CALL_NOTES_SETUP_COMMAND,
   findInstalledCallKit,
@@ -35,6 +36,8 @@ export type CallNotesCheckId =
   | "kit"
   | "cliPath"
   | "tunnels"
+  | "ignored-keys"
+  | "callers"
   | "programs"
   | "audio"
   | "gateway"
@@ -47,7 +50,8 @@ export type CallNotesCheckId =
 
 export type CallNotesFinding = {
   id: CallNotesCheckId;
-  status: "ok" | "warn" | "fail" | "skip";
+  /** `note`: worth knowing, nothing to repair. */
+  status: "ok" | "note" | "warn" | "fail" | "skip";
   detail: string;
   fix?: string;
 };
@@ -86,6 +90,8 @@ const PROBE_GROUP_ID = Buffer.alloc(32).toString("base64");
 const INTERACTIVE_SINCE = 41;
 export const METHOD_NOT_FOUND = -32601;
 const RESTART = "openclaw gateway restart";
+const START = "openclaw gateway start";
+const PROBE = "openclaw channels status --probe";
 export const LINK = `openclaw signal link --write-config, then ${CALL_NOTES_SETUP_COMMAND}`;
 export const SOCKET_TRANSPORT_FIX = `openclaw config set channels.signal.transport '"socket"' --strict-json (after removing httpUrl and httpPort), then ${CALL_NOTES_SETUP_COMMAND}`;
 
@@ -253,18 +259,19 @@ async function checkRunning(
       version && !hasInteractiveCalls(version)
         ? `the running gateway is FreeClaw ${version}; interactive calls need ${INTERACTIVE_SINCE} or later (installed: ${VERSION})`
         : !running?.running
-          ? `the gateway is up but its Signal channel is not running${running?.lastError ? ` (${failureCause(running.lastError)})` : ""}`
+          ? `the gateway (FreeClaw ${version ?? "unknown"}) is up but its Signal channel is not running${running?.lastError ? ` (${failureCause(running.lastError)})` : ""}`
           : running.callTunnels?.join("\n") !== want.join("\n")
-            ? `the running gateway (FreeClaw ${version ?? "unknown"}, installed: ${VERSION}) does not use these call settings yet`
+            ? `the running gateway (FreeClaw ${version ?? "unknown"}, installed: ${VERSION}) still runs with older call settings and needs a restart`
             : undefined;
-    const unlinked = /not registered/i.test(running?.lastError ?? "");
+    const lastError = running?.lastError ?? "";
+    const unlinked = /not registered/i.test(lastError);
     findings.push(
       problem
         ? { id: "gateway", status: "fail", detail: problem, fix: unlinked ? LINK : RESTART }
         : {
             id: "gateway",
             status: "ok",
-            detail: `the running gateway (FreeClaw ${version ?? VERSION}) uses these call settings`,
+            detail: `the running gateway is FreeClaw ${version ?? "unknown"} (interactive calls need ${INTERACTIVE_SINCE} or later) and already uses these call settings; no restart needed`,
           },
     );
   } catch (err) {
@@ -273,7 +280,7 @@ async function checkRunning(
       id: "gateway",
       status: "warn",
       detail: `no running gateway answers (${failureCause(err).split("\n")[0]}); calls are answered only while it runs`,
-      fix: RESTART,
+      fix: START,
     });
   }
 
@@ -324,14 +331,14 @@ async function checkRunning(
     findings.push({
       id: "daemon",
       status: "fail",
-      detail: `the running signal-cli${ownCli && !external ? ` (cliPath ${ownCli}, set by the operator)` : ""} answers getGroupCallAuth with -32601: it is a stock signal-cli, so messages work and calls are off`,
+      detail: `the running signal-cli${ownCli && !external ? ` (cliPath ${ownCli}, set by the operator)` : ""} answers getGroupCallAuth with -32601: it cannot take calls (an ordinary signal-cli, messages work)${kit.ok ? `; the one to use is ${kit.paths.cliPath}` : ""}`,
       fix: kit.ok ? move(true) : CALL_NOTES_SETUP_COMMAND,
     });
   } else if (other) {
     findings.push({
       id: "daemon",
       status: "fail",
-      detail: `the running signal-cli still uses another call kit: ${other}`,
+      detail: `the running signal-cli is from another call kit (${other}) and needs a restart to use ${kit.ok ? kit.dir : "the pinned one"}`,
       fix: move(false),
     });
   } else if (code === null) {
@@ -342,8 +349,8 @@ async function checkRunning(
       fix: external
         ? move(false)
         : gatewayUp
-          ? "openclaw channels status --probe (the gateway starts the daemon; this shows why it did not)"
-          : RESTART,
+          ? `${PROBE} (the gateway starts the daemon; this shows why it did not)`
+          : START,
     });
   } else {
     const pending = unit(false);
@@ -355,7 +362,11 @@ async function checkRunning(
             detail: "the unit that runs signal-cli still names an old call kit",
             fix: pending,
           }
-        : { id: "daemon", status: "ok", detail: "signal-cli answers getGroupCallAuth (the kit)" },
+        : {
+            id: "daemon",
+            status: "ok",
+            detail: `the running signal-cli can take calls (${running.dir ? `call kit ${path.basename(running.dir)}` : "it answers getGroupCallAuth"})`,
+          },
     );
   }
   return findings;
@@ -403,12 +414,12 @@ export async function checkCallNotes(
       ? {
           id: "kit",
           status: "ok",
-          detail: `Signal call kit ${kit.version} (sha256 ${(kit.bundleSha256 ?? "unknown").slice(0, 12)}) at ${kit.dir}`,
+          detail: `call kit ${kit.version}, the one this FreeClaw (${VERSION}) needs, is installed at ${kit.dir}`,
         }
       : {
           id: "kit",
           status: "fail",
-          detail: `the Signal call kit ${SIGNAL_CALL_KIT_PIN.version} is not installed (${kit.reason}): messages work, calls are off`,
+          detail: `the installed programs cannot take calls: calls need the Signal call kit ${SIGNAL_CALL_KIT_PIN.version}, an ordinary signal-cli of any version is not enough (${kit.reason})`,
           fix: CALL_NOTES_SETUP_COMMAND,
         },
   );
@@ -443,6 +454,14 @@ export async function checkCallNotes(
         : found),
     );
   }
+  const ignored = ignoredCallKeys(cfg);
+  if (ignored.length > 0) {
+    findings.push({
+      id: "ignored-keys",
+      status: "note",
+      detail: `old keys that do nothing and can be removed: ${ignored.join(", ")}`,
+    });
+  }
   return { applies: true, ok: findings.every((f) => f.status !== "fail"), findings };
 }
 
@@ -474,13 +493,13 @@ async function checkAccount(
             id: "cliPath",
             status: "ok",
             detail: pinned
-              ? "cliPath is the kit's signal-cli"
-              : `cliPath is the operator's own (${cliPath})`,
+              ? `the signal-cli to use is set: ${cliPath} (from the call kit, it can take calls)`
+              : `cliPath is the operator's own (${cliPath}); the running signal-cli shows whether it can take calls`,
           }
         : {
             id: "cliPath",
             status: "fail",
-            detail: `cliPath (${cliPath}) is not the pinned kit's signal-cli`,
+            detail: `cliPath (${cliPath}) is not the signal-cli for calls; the one to use is ${kit.paths.cliPath}`,
             fix: CALL_NOTES_SETUP_COMMAND,
           },
     );
@@ -504,8 +523,8 @@ async function checkAccount(
           id: "tunnels",
           status: "ok",
           detail: notes.groupTunnelBin
-            ? "calls on: 1:1 and group call tunnels present"
-            : "calls on for 1:1 calls only (no callNotes.groupTunnelBin)",
+            ? `the call tunnel programs are set (1:1: ${notes.tunnelBin}, group: ${notes.groupTunnelBin}); they start by themselves with a call, no extra server is needed`
+            : `the call tunnel program is set for 1:1 calls (${notes.tunnelBin}); group calls are off (no callNotes.groupTunnelBin); no extra server is needed`,
         }
       : {
           id: "tunnels",
@@ -534,17 +553,12 @@ async function checkAccount(
     } catch {
       // not created yet
     }
-    if (!st) {
-      push({
-        id: "runtime-dir",
-        status: "warn",
-        detail: `${dir} does not exist yet (the gateway creates it when it starts the daemon)`,
-        fix: RESTART,
-      });
-    } else if (
-      !st.isDirectory() ||
-      (st.mode & 0o7777) !== want ||
-      (getuid !== undefined && st.uid !== getuid())
+    // A missing dir is made by the gateway with the daemon, which is checked above.
+    if (
+      st &&
+      (!st.isDirectory() ||
+        (st.mode & 0o7777) !== want ||
+        (getuid !== undefined && st.uid !== getuid()))
     ) {
       push({
         id: "runtime-dir",
@@ -552,7 +566,7 @@ async function checkAccount(
         detail: `${dir} is mode ${(st.mode & 0o7777).toString(8).padStart(4, "0")}${getuid && st.uid !== getuid() ? `, owner uid ${st.uid}` : ""}; it must be ours and ${want.toString(8).padStart(4, "0")}`,
         fix: `chmod ${want.toString(8)} ${dir} && ${RESTART}`,
       });
-    } else {
+    } else if (st) {
       push({
         id: "runtime-dir",
         status: "ok",
@@ -564,6 +578,10 @@ async function checkAccount(
   if (on) {
     const live = deps.live ?? (await import("./call-notes-live-check.js")).checkCallSpeechAndModel;
     findings.push(...(await live(cfg, account)));
+  }
+  if (on) {
+    const { anyone, detail, fix } = await describeCallers(cfg, account);
+    push({ id: "callers", status: anyone ? "ok" : "warn", detail, ...(anyone ? {} : { fix }) });
   }
   return findings;
 }
@@ -578,7 +596,7 @@ export function callNotesVerdict(result: CallNotesCheckResult): { works: boolean
   }
   const problem =
     result.findings.find((f) => f.status === "fail") ??
-    result.findings.find((f) => f.status !== "ok");
+    result.findings.find((f) => f.status === "warn" || f.status === "skip");
   if (!problem) {
     return {
       works: true,
@@ -591,19 +609,20 @@ export function callNotesVerdict(result: CallNotesCheckResult): { works: boolean
     : { works: false, line: `Calls do not work yet: ${detail}. Next: ${problem.fix}` };
 }
 
-export function formatCallNotesFindings(result: CallNotesCheckResult): string[] {
-  return result.findings
-    .filter((f) => f.status === "fail" || f.status === "warn")
-    .map((f) => `- ${f.detail}${f.fix ? `\n  Fix: ${f.fix}` : ""}`);
+export function formatCallNotesFindings(result: Pick<CallNotesCheckResult, "findings">): string[] {
+  return result.findings.map((f) => `${f.status.padEnd(4)} ${f.detail}`);
 }
 
-/** `openclaw doctor`: one note with what is missing for call notes and how to fix it. */
+/** `openclaw doctor`: the whole call check, unless calls are not set up or switched off. */
 export async function noteSignalCallNotesHealth(
   cfg: OpenClawConfig,
   deps: CallNotesCheckDeps = {},
 ): Promise<void> {
-  const lines = formatCallNotesFindings(await checkCallNotes(cfg, deps));
-  if (lines.length > 0) {
-    note(lines.join("\n"), "Signal call notes");
+  const result = await checkCallNotes(cfg, deps);
+  if (result.applies && result.findings.some((f) => f.status !== "skip")) {
+    note(
+      [...formatCallNotesFindings(result), callNotesVerdict(result).line].join("\n"),
+      "Signal calls",
+    );
   }
 }

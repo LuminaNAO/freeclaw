@@ -42,7 +42,7 @@ One command must do it end to end, fast, the same way every time.
    content.
 7. **Config (`--write-config`):** set `channels.signal.account` (or `channels.signal.accounts.<id>.account`) to the
    linked number through the same validated config writer as `openclaw config set`. Never hand-edit. Print the
-   next step: "restart the gateway, then send a test message".
+   next step: send a test message (a running gateway applies the change by itself).
 8. **Output:** human lines by default; `--json` prints one object `{ok, number, device, configDir, signalCliVersion,
 attempts, configWritten, error?}`. The URI never appears in either.
 

@@ -85,6 +85,9 @@ async function fakeDaemon(dir: string, reply: () => Record<string, unknown>): Pr
   return socketPath;
 }
 
+const ALICE = "aaaaaaaa-0000-4000-8000-000000000001";
+const BOB = "bbbbbbbb-0000-4000-8000-000000000002";
+const CAROL = "cccccccc-0000-4000-8000-000000000003";
 const STOCK = () => ({ error: { code: -32601, message: "Method not implemented" } });
 const KIT = () => ({ error: { code: -1, message: "Group not found: x" } });
 
@@ -97,9 +100,21 @@ function cfgFor(
     groupTunnelBin: kit.paths.groupTunnelBin,
   },
 ): OpenClawConfig {
+  fs.writeFileSync(
+    path.join(kit.root, "trustgraph.yaml"),
+    `profiles:\n  "uuid:${ALICE}": { trust: 5, name: Alice }\n  "uuid:${BOB}": { trust: 1 }\n  "uuid:${CAROL}": { trust: 3 }\n`,
+  );
   return {
+    agents: { defaults: { workspace: kit.root } },
     channels: {
-      signal: { account: "+15555550100", cliPath: kit.paths.cliPath, socketPath, callNotes },
+      signal: {
+        account: "+15555550100",
+        cliPath: kit.paths.cliPath,
+        socketPath,
+        callNotes,
+        dmPolicy: "allowlist",
+        allowFrom: [`uuid:${ALICE}`, `uuid:${BOB}`],
+      },
     },
     tools: { media: { audio: { enabled: true, models: [{ type: "cli", command: "whisper" }] } } },
   } as OpenClawConfig;
@@ -144,7 +159,7 @@ describe("call notes doctor (§6.8.5)", () => {
     const daemon = byId(r, "daemon");
     expect(daemon?.status).toBe("fail");
     expect(daemon?.detail).toContain("-32601");
-    expect(daemon?.detail).toContain("stock signal-cli");
+    expect(daemon?.detail).toContain("cannot take calls");
     expect(daemon?.fix).toBe("openclaw gateway restart");
     expect(r.ok).toBe(false);
   });
@@ -196,7 +211,6 @@ describe("call notes doctor (§6.8.5)", () => {
     cfg.channels!.signal!.cliPath = bin("signal-cli");
     const ok = await checkCallNotes(cfg, host(kit, { findKit }));
     expect(byId(ok, "kit")).toMatchObject({ status: "ok" });
-    expect(byId(ok, "kit")?.detail).toContain(sha.slice(0, 12));
     expect(byId(ok, "cliPath")).toMatchObject({ status: "ok" });
     cfg.channels!.signal!.cliPath = "signal-cli";
     const off = await checkCallNotes(cfg, host(kit, { findKit }));
@@ -260,6 +274,37 @@ describe("call notes doctor (§6.8.5)", () => {
     },
   );
 
+  it("says who can call under the policy and trust in force, and names ignored keys", async () => {
+    const kit = fakeKit();
+    const cfg = cfgFor(kit, await fakeDaemon(kit.run, KIT));
+    Object.assign(cfg.channels!.signal!.callNotes!, { allowFrom: [`uuid:${CAROL}`], groups: {} });
+    const before = structuredClone(cfg);
+    const r = await checkCallNotes(cfg, host(kit));
+    const who = byId(r, "callers");
+    expect(who?.status).toBe("ok");
+    expect(who?.detail).toContain(`1:1 Alice (uuid:${ALICE}) (dmPolicy allowlist)`);
+    expect(who?.detail).toContain(`in group calls Alice (uuid:${ALICE}) (groupPolicy allowlist;`);
+    expect(who?.detail).toContain(`uuid:${BOB}: trust 1, calls need 2`);
+    expect(who?.detail).toContain(`uuid:${CAROL}: dmPolicy=allowlist (not allowlisted)`);
+    expect(byId(r, "ignored-keys")).toMatchObject({
+      status: "note",
+      detail: expect.stringContaining(
+        "channels.signal.callNotes.allowFrom, channels.signal.callNotes.groups",
+      ),
+    });
+    expect(callNotesVerdict(r).works).toBe(true);
+    expect(cfg).toEqual(before);
+  });
+
+  it("nobody may call: does not say calls work, and leaves access to the operator", async () => {
+    const kit = fakeKit();
+    const cfg = cfgFor(kit, await fakeDaemon(kit.run, KIT));
+    fs.writeFileSync(path.join(kit.root, "trustgraph.yaml"), "profiles: {}\n");
+    const { works, line } = callNotesVerdict(await checkCallNotes(cfg, host(kit)));
+    expect(works).toBe(false);
+    expect(line).toContain("Next: ask the operator who may call");
+  });
+
   it("no gateway: never says calls work", async () => {
     const kit = fakeKit();
     const r = await checkCallNotes(
@@ -268,7 +313,7 @@ describe("call notes doctor (§6.8.5)", () => {
     );
     const { works, line } = callNotesVerdict(r);
     expect(works).toBe(false);
-    expect(line).toContain("Next: openclaw gateway restart");
+    expect(line).toContain("Next: openclaw gateway start");
   });
 
   it("names the exact change for a unit that runs an old kit, and edits nothing", () => {

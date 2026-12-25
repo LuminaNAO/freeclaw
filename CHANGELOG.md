@@ -28,6 +28,7 @@ Docs: https://docs.openclaw.ai
 - Agents: Qwen models keep their reasoning in history on every provider (`qwen` is no longer a llama.cpp thinking-drop hint), so long tool runs keep thinking; Gemma and the other llama.cpp hints still drop it.
 - Calls and Talk: the agent waits for 2 s of quiet before answering, and new speech replaces the rest of an answer: the current sentence finishes, then one answer covers everything still open.
 - Signal calls: `openclaw signal call-notes setup` is the one command for interactive calls: it lists every missing program at once, installs the pinned call kit and speech parts, moves old call kit paths to the pin, waits for the running gateway and signal-cli to use them, and ends with a real check of speech, the interactive worker and the call model (also in `openclaw doctor`). Voice, speech and call settings now reach the next call without a restart.
+- Signal calls: the call check says in plain words which programs take calls, the running FreeClaw and kit versions, who can call under the current policy and trust graph, and which old keys do nothing. `openclaw config set|unset` says whether a running gateway applies the change by itself and asks for a restart only when one is needed.
 
 ## 1.1.0 - 2026-05-08
 

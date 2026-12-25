@@ -457,7 +457,7 @@ exit 0
     expect(writes).toEqual([
       { configAccountPath: "channels.signal.account", number: "+15550001234" },
     ]);
-    expect(cap.all()).toContain("restart the gateway, then send a test message");
+    expect(cap.all()).toContain("a running gateway applies the change by itself");
   });
 
   it("honors the config-dir env override and warns about it", async () => {

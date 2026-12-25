@@ -23,6 +23,16 @@ const OLLAMA_API_KEY_PATH: PathSegment[] = ["models", "providers", "ollama", "ap
 const OLLAMA_PROVIDER_PATH: PathSegment[] = ["models", "providers", "ollama"];
 const OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434";
 
+/** The change is written already: a hint that cannot be worked out never fails the command. */
+async function applyHint(before: OpenClawConfig, after: OpenClawConfig): Promise<string> {
+  try {
+    const { describeConfigApply } = await import("./config-apply-hint.js");
+    return await describeConfigApply(before, after);
+  } catch {
+    return "If a running gateway does not pick it up: openclaw gateway restart";
+  }
+}
+
 function isIndexSegment(raw: string): boolean {
   return /^[0-9]+$/.test(raw);
 }
@@ -383,7 +393,7 @@ export async function runConfigUnset(opts: { path: string; runtime?: RuntimeEnv 
       return;
     }
     await writeConfigFile(next, { unsetPaths: [parsedPath] });
-    runtime.log(info(`Removed ${opts.path}. Restart the gateway to apply.`));
+    runtime.log(info(`Removed ${opts.path}. ${await applyHint(snapshot.resolved, next)}`));
   } catch (err) {
     runtime.error(danger(String(err)));
     runtime.exit(1);
@@ -506,7 +516,7 @@ export function registerConfigCli(program: Command) {
         ensureValidOllamaProviderForApiKeySet(next, parsedPath);
         setAtPath(next, parsedPath, parsedValue);
         await writeConfigFile(next);
-        defaultRuntime.log(info(`Updated ${path}. Restart the gateway to apply.`));
+        defaultRuntime.log(info(`Updated ${path}. ${await applyHint(snapshot.resolved, next)}`));
       } catch (err) {
         defaultRuntime.error(danger(String(err)));
         // ARCH config-path-hints §2.4: validation still refuses; add path hints.

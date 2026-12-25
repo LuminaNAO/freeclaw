@@ -4,11 +4,7 @@ import { DEFAULT_GROUP_HISTORY_LIMIT, type HistoryEntry } from "../auto-reply/re
 import type { ReplyPayload } from "../auto-reply/types.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { loadConfig } from "../config/config.js";
-import {
-  resolveAllowlistProviderRuntimeGroupPolicy,
-  resolveDefaultGroupPolicy,
-  warnMissingProviderGroupPolicyFallbackOnce,
-} from "../config/runtime-group-policy.js";
+import { warnMissingProviderGroupPolicyFallbackOnce } from "../config/runtime-group-policy.js";
 import type { SignalReactionNotificationMode } from "../config/types.js";
 import { logVerbose } from "../globals.js";
 import { fireAndForgetHook } from "../hooks/fire-and-forget.js";
@@ -38,6 +34,7 @@ import {
   pickSignalHttpPort,
 } from "./http-port.js";
 import { isSignalSenderAllowed, type resolveSignalSender } from "./identity.js";
+import { resolveSignalMessagePolicy } from "./monitor/access-policy.js";
 import { createSignalEventHandler } from "./monitor/event-handler.js";
 import type {
   SignalAttachment,
@@ -553,22 +550,8 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
       ? accountInfo.baseUrl
       : `http://${opts.httpHost ?? accountInfo.config.httpHost ?? "127.0.0.1"}:${opts.httpPort ?? accountInfo.config.httpPort ?? 8080}`);
   const account = opts.account?.trim() || accountInfo.config.account?.trim();
-  const dmPolicy = accountInfo.config.dmPolicy ?? "pairing";
-  const allowFrom = normalizeAllowList(opts.allowFrom ?? accountInfo.config.allowFrom);
-  const groupAllowFrom = normalizeAllowList(
-    opts.groupAllowFrom ??
-      accountInfo.config.groupAllowFrom ??
-      (accountInfo.config.allowFrom && accountInfo.config.allowFrom.length > 0
-        ? accountInfo.config.allowFrom
-        : []),
-  );
-  const defaultGroupPolicy = resolveDefaultGroupPolicy(cfg);
-  const { groupPolicy, providerMissingFallbackApplied } =
-    resolveAllowlistProviderRuntimeGroupPolicy({
-      providerConfigPresent: cfg.channels?.signal !== undefined,
-      groupPolicy: accountInfo.config.groupPolicy,
-      defaultGroupPolicy,
-    });
+  const { dmPolicy, allowFrom, groupAllowFrom, groupPolicy, providerMissingFallbackApplied } =
+    resolveSignalMessagePolicy(cfg, accountInfo.config, opts);
   warnMissingProviderGroupPolicyFallbackOnce({
     providerMissingFallbackApplied,
     providerKey: "signal",

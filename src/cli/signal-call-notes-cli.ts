@@ -24,6 +24,7 @@ import {
 import {
   callNotesVerdict,
   checkCallNotes,
+  formatCallNotesFindings,
   LINK,
   readRunningGateway,
   SOCKET_TRANSPORT_FIX,
@@ -265,8 +266,8 @@ async function setupAction(opts: { url?: string; dryRun?: boolean; json?: boolea
     for (const { path: at, value } of res.kept) {
       defaultRuntime.log(`left as is: ${at} = ${value} (set by the operator, not a call kit)`);
     }
-    for (const { status, detail } of res.off ? [] : res.findings) {
-      defaultRuntime.log(`${status.padEnd(4)} ${detail}`);
+    for (const line of res.off ? [] : formatCallNotesFindings(res)) {
+      defaultRuntime.log(line);
     }
     defaultRuntime.log(res.works ? theme.success(res.line) : res.line);
   }

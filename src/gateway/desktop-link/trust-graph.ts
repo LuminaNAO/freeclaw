@@ -24,6 +24,39 @@ export function parseTrustValue(raw: unknown): number {
   return 0;
 }
 
+/** Every `uuid:` profile of the graph; a missing or unreadable graph has none. */
+export async function readTrustProfiles(
+  workspaceDir: string,
+): Promise<Map<string, { trust: number; name?: string }>> {
+  const found = new Map<string, { trust: number; name?: string }>();
+  let doc: unknown;
+  try {
+    doc = YAML.parse(await fs.readFile(resolveTrustGraphPath(workspaceDir), "utf8"));
+  } catch {
+    return found;
+  }
+  const profiles =
+    doc && typeof doc === "object" ? (doc as { profiles?: unknown }).profiles : undefined;
+  if (!profiles || typeof profiles !== "object") {
+    return found;
+  }
+  for (const [key, value] of Object.entries(profiles as Record<string, unknown>)) {
+    const uuid = /^uuid:(.*)$/.exec(key.trim().toLowerCase())?.[1];
+    if (!uuid || found.has(uuid)) {
+      continue;
+    }
+    const profile = (value && typeof value === "object" ? value : {}) as {
+      trust?: unknown;
+      name?: unknown;
+    };
+    found.set(uuid, {
+      trust: parseTrustValue(profile.trust),
+      ...(typeof profile.name === "string" && profile.name ? { name: profile.name } : {}),
+    });
+  }
+  return found;
+}
+
 /**
  * §2: the trust of `profiles["uuid:<uuid>"]`. A sender without a uuid, a missing or unreadable
  * graph and a missing profile all count as trust 0.
@@ -33,33 +66,5 @@ export async function readSenderTrust(params: {
   senderUuid: string | null | undefined;
 }): Promise<number> {
   const uuid = (params.senderUuid ?? "").trim().toLowerCase();
-  if (!uuid) {
-    return 0;
-  }
-  let text: string;
-  try {
-    text = await fs.readFile(resolveTrustGraphPath(params.workspaceDir), "utf8");
-  } catch {
-    return 0;
-  }
-  let doc: unknown;
-  try {
-    doc = YAML.parse(text);
-  } catch {
-    return 0;
-  }
-  const profiles =
-    doc && typeof doc === "object" ? (doc as { profiles?: unknown }).profiles : undefined;
-  if (!profiles || typeof profiles !== "object") {
-    return 0;
-  }
-  for (const [key, profile] of Object.entries(profiles as Record<string, unknown>)) {
-    if (key.trim().toLowerCase() !== `uuid:${uuid}`) {
-      continue;
-    }
-    return profile && typeof profile === "object"
-      ? parseTrustValue((profile as { trust?: unknown }).trust)
-      : 0;
-  }
-  return 0;
+  return uuid ? ((await readTrustProfiles(params.workspaceDir)).get(uuid)?.trust ?? 0) : 0;
 }

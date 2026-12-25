@@ -1,13 +1,42 @@
+import type { OpenClawConfig } from "../../config/config.js";
+import {
+  resolveAllowlistProviderRuntimeGroupPolicy,
+  resolveDefaultGroupPolicy,
+} from "../../config/runtime-group-policy.js";
+import type { SignalAccountConfig } from "../../config/types.signal.js";
 import { issuePairingChallenge } from "../../pairing/pairing-challenge.js";
 import { upsertChannelPairingRequest } from "../../pairing/pairing-store.js";
 import {
   readStoreAllowFromForDmPolicy,
   resolveDmGroupAccessWithLists,
 } from "../../security/dm-policy-shared.js";
+import { normalizeStringEntries } from "../../shared/string-normalization.js";
 import { isSignalSenderAllowed, type SignalSender } from "../identity.js";
 
 type SignalDmPolicy = "open" | "pairing" | "allowlist" | "disabled";
 type SignalGroupPolicy = "open" | "allowlist" | "disabled";
+
+/** Who may message (and call) an account, as its channel applies it. */
+export function resolveSignalMessagePolicy(
+  cfg: OpenClawConfig,
+  config: SignalAccountConfig,
+  override: { allowFrom?: Array<string | number>; groupAllowFrom?: Array<string | number> } = {},
+) {
+  const allowFrom = normalizeStringEntries(override.allowFrom ?? config.allowFrom);
+  const groupAllowFrom = normalizeStringEntries(
+    override.groupAllowFrom ??
+      config.groupAllowFrom ??
+      (config.allowFrom && config.allowFrom.length > 0 ? config.allowFrom : []),
+  );
+  const { groupPolicy, providerMissingFallbackApplied } =
+    resolveAllowlistProviderRuntimeGroupPolicy({
+      providerConfigPresent: cfg.channels?.signal !== undefined,
+      groupPolicy: config.groupPolicy,
+      defaultGroupPolicy: resolveDefaultGroupPolicy(cfg),
+    });
+  const dmPolicy: SignalDmPolicy = config.dmPolicy ?? "pairing";
+  return { dmPolicy, allowFrom, groupAllowFrom, groupPolicy, providerMissingFallbackApplied };
+}
 
 export async function resolveSignalAccessState(params: {
   accountId: string;

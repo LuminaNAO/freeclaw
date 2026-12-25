@@ -18,7 +18,9 @@ It installs, configures and checks everything itself. Do not edit the config or 
 Its last line is the answer:
 
 - `Calls work...`: done. Tell the user, with what to say in a call.
+- `Nothing changed...`: the operator switched calls off. Tell the user; do not switch them on unasked.
 - `... Next: <command>`: run that command if you may, then run the setup again. If it needs sudo or something only the user
   has (a file, a URL, a key), send the user that line and stop.
 
-Running it again is always safe.
+Restart the gateway only when that line says so. Never change who may call (allow lists, policies, trust graph) yourself.
+Running the setup again is always safe.
