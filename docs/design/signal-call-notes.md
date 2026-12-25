@@ -344,3 +344,19 @@ Back up TestClaw's config. Keep its existing socket account, account UUID, call 
 2. Set only `channels.signal.callNotes.speechPortal` to `"cloudburst-speech"` on a dedicated TestClaw instance (for a shared gateway, use `channels.signal.accounts.<accountId>.callNotes.speechPortal` in that account's existing complete call settings). Run `openclaw config validate` and check `openclaw doctor` before operator rollout. Both POSTs use `Authorization: Bearer <resolved apiKey>`; base URL may omit `/v1`. Expect HTTP 200, `application/json` with string `text` for ASR, `audio/wav` for TTS. Live requests time out after 30 s, final transcription after 120 s; responses capped at 1 MiB JSON or 60 s PCM plus 16 KiB WAV overhead. Existing `messages.tts.kokoro` voice/lang/speed (defaults `af_heart`, `a`, `1`) apply without local enablement or scripts. Local ASR, language overrides and local synthesis are bypassed for these calls only. No retry or local fallback: Cloudburst owns failover.
 3. After approved rollout, run the live check in `docs/channels/signal.md` ("Interactive call voice") in a direct and a group call.
 4. Roll back between calls by removing `speechPortal`, restoring previous local settings and removing only an unused dedicated provider. Validate and apply the saved configuration through the normal operator process; repeat the local call check. Remove the new key before reverting to an older strict schema.
+
+### Call pace: wait for the speaker, answer once (operator, 25 Dec 2026)
+
+Two live calls showed the agent coming in too early and answering remarks 16 to 19 s late. Each finished turn opens its own reply, and all replies are played in order, even when the speaker has moved on.
+
+1. **Quiet before a turn ends: 2.0 s.** The end-of-turn check runs after 2.0 s of continuous quiet, not 0.8 s. If the check says the speaker is not finished, 3 s of quiet still ends the turn. Speech within that time continues the same turn. Segments are still cut and recognised after 0.8 s, so commands and mode switches get no slower. A turn made of several segments is one message, with no lost or doubled words. `scripts/call-voice.py`.
+2. **New speech replaces the old answer.** When an allowed speaker's recognised words, which are not a command and not an echo of the agent, arrive while a reply is being prepared or spoken:
+   - the sentence being spoken finishes; nothing after it is spoken, including sentences still to be generated;
+   - an answer that has not started to play is not played;
+   - when the speaker's turn ends, the agent gives ONE answer to everything not yet answered, in order and with speaker labels in a group. It is told which of its sentences were not spoken, so it does not assume they were heard;
+   - a tool that is already running finishes and is not started again; its result is available to the new answer;
+   - noise or an empty recognition replaces nothing.
+3. **Notes.** A replaced answer is reported as replaced and not as unfinished work, unless the request in it was never answered later.
+4. **Unchanged:** stop talking, just listen, continue talking, interactive mode off and hang up, and the speed at which they act; one stream per speaker; permissions; full transcript.
+
+No setting is added. A short "yep" or another allowed person speaking also replaces the rest of an answer; the tests report how that behaves, they do not add a filter for it.
