@@ -403,6 +403,10 @@ Say, anywhere in a sentence:
 - **"Just listen"** silences replies; **"start talking"** or **"continue talking"** ends that.
 - **"Hang up the call"**: the agent leaves the call, in any mode.
 
+The agent waits for about 2 seconds of quiet before it answers, or 3 when the sentence sounds unfinished. When someone who
+may use the agent speaks during an answer, even a short "yep", the agent finishes its current sentence, drops the rest and
+then gives one answer to everything still open.
+
 The agent has the tools, permissions and approvals of an ordinary session of that chat for that speaker, including
 messaging other chats. Calls need trust level 2. When it is unclear who spoke in a group, tools run with the permissions
 of the least trusted person it could have been.

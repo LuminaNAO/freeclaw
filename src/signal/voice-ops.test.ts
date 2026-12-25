@@ -60,7 +60,7 @@ it("seeds the chat and the call once, without a model run, in one disposable ses
   try {
     const agent = await f.ops.seed(["Caller: hello there"]);
     expect(run).not.toHaveBeenCalled();
-    const turn = { speaker: "owner" };
+    const turn = { speakers: ["owner"] };
     await agent.answer({ ...turn, text: "first question" }, listen());
     await agent.answer({ ...turn, text: "second question" }, listen());
     const [first, second] = run.mock.calls.map(([params]) => params);
@@ -95,8 +95,8 @@ it("runs a group turn as its speaker, or as the least trusted person in the call
   );
   try {
     const agent = await f.ops.seed([]);
-    const ask = async (speaker?: string) => {
-      await agent.answer({ text: "do it", speaker }, listen());
+    const ask = async (...speakers: (string | undefined)[]) => {
+      await agent.answer({ text: "do it", speakers }, listen());
       return run.mock.calls.at(-1)![0];
     };
     expect(await ask("owner")).toMatchObject({
@@ -112,7 +112,11 @@ it("runs a group turn as its speaker, or as the least trusted person in the call
       messageTo: "group:FiXture=",
     });
     expect(member.prompt).toContain("Name member");
-    const unknown = await ask();
+    // One answer to several people runs with the rights of the least trusted of them.
+    const both = await ask("owner", "member");
+    expect(both).toMatchObject({ senderId: "uuid:member", senderIsOwner: false });
+    expect(both.prompt).toContain("Name owner, Name member");
+    const unknown = await ask(undefined);
     expect(unknown).toMatchObject({ senderId: "uuid:member", senderIsOwner: false });
     expect(unknown.prompt).toContain("Unknown");
     expect(unknown.prompt).not.toContain("member");
@@ -144,7 +148,7 @@ it("streams new text per message and reports every tool with its result", async 
     });
     const on = listen();
     const agent = await f.ops.seed([]);
-    await agent.answer({ text: "send", speaker: "owner" }, on);
+    await agent.answer({ text: "send", speakers: ["owner"] }, on);
     const said = on.text.mock.calls.map(([delta, done]) => delta + (done ? "|" : "")).join("");
     expect(said).toBe("One moment.||It failed.|");
     expect(on.tool.mock.calls).toEqual([

@@ -51,4 +51,22 @@ talk = subprocess.check_output(['ffmpeg', '-loglevel', 'error', '-f', 's16le', '
 long, = run(bytes(32768) + talk)
 assert len(talk) > 1280000 and len(long) > 2
 assert all(a['last'] == b['first'] for a, b in zip(long, long[1:]))
+
+
+def events(audio):
+    """Everything but the early checks, for one speaker."""
+    records = b''.join(bytes(4) + audio[at:at + 1024] for at in range(0, len(audio), 1024))
+    output = subprocess.check_output([sys.executable, Path(__file__).with_name('call-voice.py')],
+                                     input=records, timeout=120)
+    return [e for e in map(json.loads, output.splitlines()) if e['type'] not in ('ready', 'peek')]
+
+
+# A pause of up to 1.9 s inside a turn never ends it, and its segments never overlap.
+trimmed = speech.rstrip(b'\0')
+trimmed += bytes(-len(trimmed) % 1024)
+for pause in (0.5, 1.0, 1.5, 1.9):
+    found = events(bytes(32768) + trimmed + bytes(int(pause * 31.25) * 1024) + trimmed + bytes(160 * 1024))
+    assert [e['type'] for e in found].count('end') == 1 and found[-1]['type'] == 'end', pause
+    spans = [(e['first'], e['last']) for e in found[:-1]]
+    assert len(spans) == (1 if pause < 0.8 else 2), (pause, spans)
 print(f'OK: {len(long)} segments of continuous speech')

@@ -20,6 +20,7 @@ FRAME = 1024  # 32 ms
 MAX_FRAMES = 468  # 15 s, well inside the recogniser's 30 s window
 PEEK_EVERY = 4  # 128 ms
 PEEK_FRAMES = 94  # the last 3 s are enough for a spoken command
+QUIET_FRAMES = 63  # 2 s of quiet before asking whether the turn has ended
 
 
 async def main():
@@ -33,12 +34,14 @@ async def main():
         # The default volume cutoff (0.6) and confidence (0.7) lose a quiet or detached last word.
         vad = SileroVADAnalyzer(params=VADParams(confidence=0.3, start_secs=0.096, stop_secs=0.8, min_volume=0))
         vad.set_sample_rate(16000)
-        # Smart Turn v3.2 ends a turn; 3 s of silence (Pipecat's default) always does.
+        # After 2 s of quiet Smart Turn v3.2 may end a turn; 3 s of silence (Pipecat's default) always does.
         turn = LocalSmartTurnAnalyzerV3()
         turn.set_sample_rate(16000)
         lead = deque(maxlen=12)  # short initial consonants precede the detected onset
         segment = None
         index = 0
+        quiet = 0
+        unchecked = False  # speech that Smart Turn has not judged yet
 
         def send(kind, frames, last, **fields):
             emit(kind, stream=stream, first=last - len(frames), last=last,
@@ -48,6 +51,8 @@ async def main():
             index += 1
             state = await vad.analyze_audio(audio)
             ended = turn.append_audio(audio, state == VADState.SPEAKING)
+            quiet = 0 if state == VADState.SPEAKING else quiet + 1
+            unchecked = unchecked or not quiet
             if segment is None:
                 lead.append(audio)
                 if state == VADState.SPEAKING:
@@ -60,7 +65,6 @@ async def main():
                     send('segment', segment, index)
                     lead.extend(segment)  # a word that begins as the pause ends stays whole
                     segment = None
-                    ended, _ = await turn.analyze_end_of_turn()
                 elif len(segment) < MAX_FRAMES:
                     if len(segment) % PEEK_EVERY == 0:
                         send('peek', segment[-PEEK_FRAMES:], index, start=index - len(segment))
@@ -69,6 +73,10 @@ async def main():
                     cut = min(range(MAX_FRAMES - 94, MAX_FRAMES), key=lambda i: level(segment[i]))
                     send('segment', segment[:cut], index - MAX_FRAMES + cut)
                     segment = segment[cut:]
+            # Not while a word may be beginning (STARTING): it continues the turn.
+            if unchecked and quiet >= QUIET_FRAMES and state == VADState.QUIET:
+                unchecked = False
+                ended, _ = await turn.analyze_end_of_turn()
             if ended == EndOfTurnState.COMPLETE:
                 emit('end', stream=stream)
 

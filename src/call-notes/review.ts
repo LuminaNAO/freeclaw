@@ -18,6 +18,8 @@ export function agentNotes(turns: AgentTurns): string {
     }
     if (reply === "played") {
       done.push(`${at} answered aloud`);
+    } else if (reply === "replaced") {
+      done.push(`${at} answer replaced by a later one`);
     } else if (reply !== "silent") {
       unfinished.push(`${at} ${reply === "interrupted" ? "answer cut short" : "not answered"}`);
     }

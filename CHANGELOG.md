@@ -26,6 +26,7 @@ Docs: https://docs.openclaw.ai
 - Desktop link: silent control tokens (`NO_REPLY`, heartbeat and skip tokens) never stream to FreeClaw Desktop; a run that ends as one is retracted.
 - Signal call notes: the Signal call kit is one pinned bundle installed with `openclaw signal call-notes install|setup|prune` (checked against the pinned sha256, never built on the host); call notes are on by default once Signal is set up and the kit is installed (an explicit `enabled: false` stays off), `openclaw doctor` checks the kit part by part, and the build-from-source scripts are removed.
 - Agents: Qwen models keep their reasoning in history on every provider (`qwen` is no longer a llama.cpp thinking-drop hint), so long tool runs keep thinking; Gemma and the other llama.cpp hints still drop it.
+- Calls and Talk: the agent waits for 2 s of quiet before answering, and new speech replaces the rest of an answer: the current sentence finishes, then one answer covers everything still open.
 
 ## 1.1.0 - 2026-05-08
 

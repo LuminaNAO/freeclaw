@@ -16,7 +16,7 @@ function call(
 ) {
   const spoken: string[] = [];
   const cut: string[] = [];
-  const turns: { text: string; speaker?: string }[] = [];
+  const turns: { text: string; speakers: (string | undefined)[] }[] = [];
   const outcomes: string[] = [];
   const close = vi.fn(async () => {});
   const seed = vi.fn<VoiceOps["seed"]>(async () => ({
@@ -126,20 +126,20 @@ it("seeds once with the call so far, keeps speech from loading, then sends only 
   expect(c.turns.map((t) => t.text)).toEqual(["what is the code", "and now"]);
 });
 
-it("sends each speaker's own turn, also when they talk at the same time", async () => {
+it("waits for everyone who is talking, then answers all of them once, with their names", async () => {
   const c = call();
   c.say("interactive mode on");
   await c.ready();
   c.segment("I was thinking and");
   c.segment("no", "bob");
   c.end("bob");
+  await delay(50);
+  expect(c.turns).toEqual([]);
   c.segment("um maybe Tuesday");
   c.end();
-  await c.until(() => expect(c.turns).toHaveLength(2));
-  expect(c.turns).toMatchObject([
-    { text: "no", speaker: "bob" },
-    { text: "I was thinking and um maybe Tuesday", speaker: "ann" },
-  ]);
+  await c.until(() => expect(c.turns).toHaveLength(1));
+  expect(c.turns[0].speakers).toEqual(["ann", "bob"]);
+  expect(c.turns[0].text).toContain("ann: I was thinking and um maybe Tuesday\nbob: no");
 });
 
 it("hears a command across one speaker's segments while another person talks", async () => {
@@ -191,7 +191,7 @@ it.each(["stop speaking", "stop talking"])("%s cuts everything being said", asyn
   expect(c.spoken).not.toContain("Next.");
   c.say("go on");
   await c.until(() => expect(c.spoken.at(-1)).toBe("Next."));
-  expect(c.turns.map((t) => t.text)).toEqual(["story", "wait, stop, be quiet", "go on"]);
+  expect(c.turns.at(-1)!.text).toContain("go on");
 });
 
 it.each(["stop speaking", "stop talking", "just listen", "interactive mode off"])(
@@ -212,8 +212,8 @@ it.each(["stop speaking", "stop talking", "just listen", "interactive mode off"]
     await delay(50);
     expect(c.cut).toEqual([]);
     await part(`okay ${command}`);
-    await c.until(() => expect(c.outcomes).toEqual(["interrupted"]));
-    expect(c.cut).toHaveLength(1);
+    await c.until(() => expect(c.cut).toHaveLength(1));
+    expect(c.outcomes).toEqual(["interrupted"]);
     expect(c.spoken).not.toContain("Goodbye");
   },
 );
@@ -235,7 +235,7 @@ it("cuts an answer that is still being prepared, but not the answer to the same 
   const segment = { stream: STREAMS.ann, speaker: "ann", from, to: from + 2 };
   await c.session.peek({ ...segment, text: "stop talking" });
   answer();
-  await c.until(() => expect(c.outcomes).toEqual(["interrupted", "interrupted"]));
+  await c.until(() => expect(c.outcomes).toEqual(["interrupted", "suppressed"]));
   c.session.heard({ ...segment, text: "stop talking and what is next" });
   c.end();
   await c.session.peek({ ...segment, text: "stop talking" });
@@ -372,10 +372,8 @@ it("answers and obeys a device whose member is not known yet", async () => {
   unknown("the time", "bob");
   c.session.endTurn(9);
   await c.until(() => expect(c.turns).toHaveLength(2));
-  expect(c.turns.map((t) => [t.text, t.speaker])).toEqual([
-    ["story", undefined],
-    ["what is the time", "bob"],
-  ]);
+  expect(c.turns.map((t) => t.speakers)).toEqual([[undefined], ["bob"]]);
+  expect(c.turns[1].text).toContain("what is the time");
 });
 
 for (const [name, after] of [
@@ -405,3 +403,119 @@ for (const [name, after] of [
     expect(c.session.replying()).toBe(true);
   });
 }
+
+const story = "One long sentence. Two long sentences. Three long sentences.";
+const between = (c: ReturnType<typeof call>) =>
+  c.spoken.filter((text) => !text.includes("nteractive") && text !== "I'm listening");
+
+it.each([
+  ["yep", "ann"],
+  ["what about Tuesday", "bob"],
+])("%s from %s lets the sentence finish, drops the rest and gets one answer", async (text, who) => {
+  const c = call((asked, on) => on.text(asked === "story" ? story : "Fine.", true));
+  c.say("interactive mode on");
+  await c.ready();
+  c.say("story");
+  await delay(100);
+  c.say(text, who);
+  await c.until(() => expect(c.outcomes).toEqual(["replaced", "played"]));
+  expect(between(c)).toEqual(["One long sentence.", "Fine."]);
+  expect(c.cut).toEqual([]);
+  expect(c.turns).toHaveLength(2);
+  expect(c.turns[1].text).toContain("You said aloud: One long sentence.");
+  expect(c.turns[1].text).toContain("nobody heard it: Two long sentences. Three long sentences.");
+  expect(c.turns[1].text).toContain(`ann: story\n${who}: ${text}`);
+});
+
+it("drops the rest while someone is still talking, and thinks only when they are done", async () => {
+  const c = call((asked, on) => on.text(asked === "story" ? story : "Fine.", true));
+  c.say("interactive mode on");
+  await c.ready();
+  c.say("story");
+  await delay(100);
+  const from = Date.now();
+  const ann = { stream: STREAMS.ann, speaker: "ann", from };
+  await c.session.peek({ ...ann, text: "and also", to: from + 500 });
+  await c.until(() => expect(between(c)).toEqual(["One long sentence."]));
+  await delay(100);
+  expect(c.turns).toHaveLength(1);
+  c.session.heard({ ...ann, text: "and also tell me the time", to: from + 1000 });
+  c.end();
+  await c.until(() => expect(between(c)).toEqual(["One long sentence.", "Fine."]));
+  expect(c.turns).toHaveLength(2);
+});
+
+it("never plays an answer that has not started, and answers quick remarks together", async () => {
+  const c = call(async (asked, on) => {
+    await delay(50);
+    if (!on.signal.aborted) {
+      on.text(asked.includes("third") ? "All three." : "Too early.", true);
+    }
+  });
+  c.say("interactive mode on");
+  await c.ready();
+  c.say("first");
+  await c.until(() => expect(c.turns).toHaveLength(1));
+  c.say("second");
+  c.say("third");
+  // One outcome per remark: the first was asked again, the one answer covers all three.
+  await c.until(() => expect(c.outcomes).toEqual(["replaced", "played", "played"]));
+  expect(between(c)).toEqual(["All three."]);
+  expect(c.turns.at(-1)!.text).toContain("ann: first\nann: second\nann: third");
+});
+
+it("lets a running tool finish once and tells the new answer about it", async () => {
+  const c = call(async (asked, on) => {
+    if (asked !== "send it") {
+      return on.text("Sent.", true);
+    }
+    on.tool("1", "message");
+    await delay(100);
+    expect(on.signal.aborted).toBe(false);
+    on.tool("1", "message", true);
+    expect(on.signal.aborted).toBe(true);
+  });
+  c.say("interactive mode on");
+  await c.ready();
+  c.say("send it");
+  await c.until(() => expect(c.tool).toHaveBeenCalledTimes(1));
+  c.say("is it done");
+  await delay(30);
+  expect(c.turns).toHaveLength(1);
+  await c.until(() => expect(c.outcomes).toEqual(["replaced", "played"]));
+  expect(c.tool).toHaveBeenCalledTimes(2);
+  expect(c.turns[1].text).toContain("not to be run again for it: message");
+});
+
+it("keeps talking through its own echo, noise and people who may not use it", async () => {
+  const c = call((_, on) => on.text(story, true));
+  c.say("interactive mode on");
+  await c.ready();
+  c.say("story");
+  const from = Date.now();
+  await delay(1000);
+  const echo = { stream: STREAMS.ann, speaker: "ann", from, to: from + 1000 };
+  await c.session.peek({ ...echo, text: "One lo" });
+  c.session.heard({ ...echo, text: "One long" });
+  c.end();
+  c.say("...");
+  c.say("what a day", "stranger");
+  c.end();
+  await vi.waitFor(() => expect(c.outcomes).toEqual(["played"]), { timeout: 9000 });
+  expect(between(c)).toEqual(story.split(/(?<=\.) /u));
+  expect(c.turns).toHaveLength(1);
+}, 10000);
+
+it("reports a replaced request as unfinished when nothing answered it later", async () => {
+  const c = call((_, on) => on.text(story, true));
+  c.say("interactive mode on");
+  await c.ready();
+  c.say("story");
+  await delay(100);
+  c.segment("wait");
+  await delay(20);
+  c.segment("hang up the call");
+  await c.until(() => expect(c.hangup).toHaveBeenCalled());
+  await c.session.drain();
+  expect(c.outcomes).toEqual(["interrupted"]);
+});

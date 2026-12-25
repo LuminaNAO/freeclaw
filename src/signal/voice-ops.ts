@@ -101,10 +101,10 @@ function signalChat(params: VoiceParams & SignalVoice) {
   const isOwner = (id: string) =>
     resolveCommandAuthorization({ cfg, commandAuthorized: false, ctx: messageContext(id) })
       .senderIsOwner;
-  /** The speaker; when unknown, the least trusted person in the call. */
-  async function sender(speaker: string | undefined) {
+  /** The least trusted of the speakers; an unknown one may be anyone in the call. */
+  async function sender(speakers: (string | undefined)[]) {
     const ranked = await Promise.all(
-      candidates(speaker).map(async (id) => {
+      speakers.flatMap(candidates).map(async (id) => {
         const access = await params.access(id);
         return {
           id,
@@ -234,12 +234,12 @@ export function voiceOps(params: VoiceParams & (SignalVoice | LocalVoice)): Voic
     return {
       close: () => fs.rm(dir, { recursive: true, force: true }),
       answer: async (turn, on) => {
-        const { id, allowed } = await sender(turn.speaker);
+        const { id, allowed } = await sender(turn.speakers);
         const ctx = messageContext(id);
         const shown = {
           ...ctx,
-          SenderId: turn.speaker && ctx.SenderId,
-          SenderName: params.label(turn.speaker),
+          SenderId: turn.speakers.length === 1 && turn.speakers[0] ? ctx.SenderId : undefined,
+          SenderName: turn.speakers.map(params.label).join(", "),
         };
         const auth = resolveCommandAuthorization({
           cfg,
