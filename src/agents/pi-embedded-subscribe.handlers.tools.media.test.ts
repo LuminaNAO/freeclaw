@@ -41,6 +41,7 @@ function createMockContext(overrides?: {
     blockChunker: null,
     noteLastAssistant: vi.fn(),
     stripBlockTags: vi.fn((t: string) => t),
+    emitBlockReplySafely: vi.fn(),
     emitBlockChunk: vi.fn(),
     flushBlockReplyBuffer: vi.fn(),
     emitReasoningStream: vi.fn(),

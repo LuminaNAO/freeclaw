@@ -108,9 +108,7 @@ describe("sanitizeSessionMessagesImages", () => {
 
   it("does not synthesize tool call input when missing", async () => {
     const input = castAgentMessages([
-      makeOpenAiResponsesAssistantMessage([
-        { type: "toolCall", id: "call_1", name: "read", arguments: {} },
-      ]),
+      makeOpenAiResponsesAssistantMessage([{ type: "toolCall", id: "call_1", name: "read" }]),
     ]);
 
     const out = await sanitizeSessionMessagesImages(input, "test");

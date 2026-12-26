@@ -4,7 +4,8 @@ const { fetchWithSsrFGuardMock } = vi.hoisted(() => ({
   fetchWithSsrFGuardMock: vi.fn(),
 }));
 
-vi.mock("../../infra/net/fetch-guard.js", () => ({
+vi.mock("../../infra/net/fetch-guard.js", async (original) => ({
+  ...(await original<typeof import("../../infra/net/fetch-guard.js")>()),
   fetchWithSsrFGuard: fetchWithSsrFGuardMock,
 }));
 

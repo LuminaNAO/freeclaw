@@ -16,7 +16,16 @@ const childProcessMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../agents/sandbox.js", () => sandboxMocks);
-vi.mock("node:child_process", () => childProcessMocks);
+vi.mock("node:child_process", async (original) => {
+  const actual = await original<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    spawn: (cmd: string, ...args: unknown[]) =>
+      cmd === "/usr/bin/scp"
+        ? childProcessMocks.spawn(cmd, ...args)
+        : Reflect.apply(actual.spawn, actual, [cmd, ...args]),
+  };
+});
 
 import { ensureSandboxWorkspaceForSession } from "../agents/sandbox.js";
 import { stageSandboxMedia } from "./reply/stage-sandbox-media.js";

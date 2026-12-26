@@ -72,7 +72,7 @@ const ollamaPlugin = {
                 ...explicit,
                 baseUrl:
                   typeof explicit.baseUrl === "string" && explicit.baseUrl.trim()
-                    ? explicit.baseUrl.trim().replace(/\/+$/, "")
+                    ? explicit.baseUrl.trim().replace(/\/+$/, "").replace(/\/v1$/i, "")
                     : OLLAMA_DEFAULT_BASE_URL,
                 api: explicit.api ?? "ollama",
                 apiKey: ollamaKey ?? explicit.apiKey ?? DEFAULT_API_KEY,

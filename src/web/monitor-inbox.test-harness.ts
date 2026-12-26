@@ -81,7 +81,8 @@ function getPairingStoreMocks() {
 
 const sock: MockSock = createMockSock();
 
-vi.mock("../media/store.js", () => ({
+vi.mock("../media/store.js", async (original) => ({
+  ...(await original<typeof import("../media/store.js")>()),
   saveMediaBuffer: vi.fn().mockResolvedValue({
     id: "mid",
     path: "/tmp/mid",

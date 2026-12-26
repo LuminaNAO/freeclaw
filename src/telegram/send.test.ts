@@ -823,7 +823,7 @@ describe("sendMessageTelegram", () => {
     expect(sendMessage).toHaveBeenCalledTimes(1);
   });
 
-  it("retries when grammY network envelope message includes failed-after wording", async () => {
+  it("does not replay an ambiguous send when grammY network envelope message includes failed-after wording", async () => {
     const chatId = "123";
     const sendMessage = vi
       .fn()
@@ -838,14 +838,10 @@ describe("sendMessageTelegram", () => {
       sendMessage: typeof sendMessage;
     };
 
-    const result = await sendMessageTelegram(chatId, "hi", {
-      token: "tok",
-      api,
-      retry: { attempts: 2, minDelayMs: 0, maxDelayMs: 0, jitter: 0 },
-    });
-
-    expect(sendMessage).toHaveBeenCalledTimes(2);
-    expect(result).toEqual({ messageId: "7", chatId });
+    await expect(
+      sendMessageTelegram(chatId, "hi", { token: "tok", api, retry: { attempts: 2 } }),
+    ).rejects.toThrow(/failed after/);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
   });
 
   it("sends GIF media as animation", async () => {

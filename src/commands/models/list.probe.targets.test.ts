@@ -185,7 +185,7 @@ describe("buildProbeTargets reason codes", () => {
     expect(plan.results[0]?.error).toContain("env:default:MISSING_ANTHROPIC_TOKEN");
   });
 
-  it("skips marker-only models.json credentials when building probe targets", async () => {
+  it("does not interpret an Ollama marker as a marker for Anthropic", async () => {
     mockStore = {
       version: 1,
       profiles: {},
@@ -193,7 +193,9 @@ describe("buildProbeTargets reason codes", () => {
     };
     await withClearedAnthropicEnv(async () => {
       const plan = await buildAnthropicPlanFromModelsJsonApiKey(OLLAMA_LOCAL_AUTH_MARKER);
-      expect(plan.targets).toEqual([]);
+      expect(plan.targets).toEqual([
+        expect.objectContaining({ provider: "anthropic", source: "models.json", mode: "api_key" }),
+      ]);
       expect(plan.results).toEqual([]);
     });
   });

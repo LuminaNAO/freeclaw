@@ -84,7 +84,7 @@ describe("resolvePluginSkillDirs", () => {
 
     const dirs = resolvePluginSkillDirs({
       workspaceDir,
-      config: {} as OpenClawConfig,
+      config: { plugins: { entries: { helper: { enabled: true } } } },
     });
 
     expect(dirs).toEqual([path.resolve(pluginRoot, "skills")]);
@@ -109,7 +109,7 @@ describe("resolvePluginSkillDirs", () => {
 
     const dirs = resolvePluginSkillDirs({
       workspaceDir,
-      config: {} as OpenClawConfig,
+      config: { plugins: { entries: { helper: { enabled: true } } } },
     });
 
     expect(dirs).toEqual([]);

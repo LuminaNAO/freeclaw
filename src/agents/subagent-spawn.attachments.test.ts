@@ -34,8 +34,8 @@ let configOverride: Record<string, unknown> = {
 };
 let workspaceDirOverride = "";
 
-vi.mock("../config/config.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../config/config.js")>();
+vi.mock("../config/io.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../config/io.js")>();
   return {
     ...actual,
     loadConfig: () => configOverride,

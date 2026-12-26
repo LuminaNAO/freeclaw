@@ -368,6 +368,14 @@ export class EmbeddedBlockChunker {
       }
       const fence = findFenceSpanAt(fenceSpans, offset + maxChars);
       if (fence) {
+        // Never cut a closing marker into two pieces.
+        const end = fence.end - offset;
+        if (
+          end - maxChars < fence.marker.length &&
+          buffer.slice(0, end).endsWith(`\n${fence.indent}${fence.marker}`)
+        ) {
+          return { index: end };
+        }
         return {
           index: maxChars,
           fenceSplit: {

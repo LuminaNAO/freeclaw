@@ -258,6 +258,7 @@ describe("browser server-context listKnownProfileNames", () => {
       profiles: new Map([
         [
           "stale-removed",
+          "user",
           {
             profile: { ...openclaw, name: "stale-removed" },
             running: null,
@@ -267,9 +268,10 @@ describe("browser server-context listKnownProfileNames", () => {
     };
 
     expect(listKnownProfileNames(state).toSorted()).toEqual([
-      "chrome",
+      "chrome-relay",
       "openclaw",
       "stale-removed",
+      "user",
     ]);
   });
 });

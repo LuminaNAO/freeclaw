@@ -330,8 +330,7 @@ describe("createOpenClawCodingTools", () => {
     expect(names.has("sessions_history")).toBe(false);
     expect(names.has("sessions_send")).toBe(false);
     expect(names.has("sessions_spawn")).toBe(false);
-    // Explicit subagent orchestration tool remains available (list/steer/kill with safeguards).
-    expect(names.has("subagents")).toBe(true);
+    expect(names.has("subagents")).toBe(false);
 
     expect(names.has("read")).toBe(true);
     expect(names.has("exec")).toBe(true);
@@ -378,7 +377,7 @@ describe("createOpenClawCodingTools", () => {
     expect(names.has("sessions_spawn")).toBe(false);
     expect(names.has("sessions_list")).toBe(false);
     expect(names.has("sessions_history")).toBe(false);
-    expect(names.has("subagents")).toBe(true);
+    expect(names.has("subagents")).toBe(false);
   });
   it("supports allow-only sub-agent tool policy", () => {
     const tools = createOpenClawCodingTools({

@@ -35,11 +35,15 @@ vi.mock("../config/config.js", async (importOriginal) => {
   };
 });
 
+vi.mock("../config/sessions/paths.js", async (original) => ({
+  ...(await original<typeof import("../config/sessions/paths.js")>()),
+  resolveStorePath: resolveStorePathMock,
+}));
 vi.mock("../config/sessions.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../config/sessions.js")>();
   return {
     ...actual,
-    resolveStorePath: resolveStorePathMock,
+
     loadSessionStore: loadSessionStoreMock,
   };
 });
@@ -127,6 +131,7 @@ describe("sessionsCommand default store agent selection", () => {
     await sessionsCommand({}, runtime);
 
     expect(resolveStorePathMock).toHaveBeenCalledWith("/tmp/sessions-{agentId}.json", {
+      env: process.env,
       agentId: "voice",
     });
     expect(logs[0]).toContain("Session store: /tmp/sessions-voice.json");
@@ -145,9 +150,11 @@ describe("sessionsCommand default store agent selection", () => {
     await sessionsCommand({ allAgents: true }, runtime);
 
     expect(resolveStorePathMock).toHaveBeenCalledWith("/tmp/sessions-{agentId}.json", {
+      env: process.env,
       agentId: "main",
     });
     expect(resolveStorePathMock).toHaveBeenCalledWith("/tmp/sessions-{agentId}.json", {
+      env: process.env,
       agentId: "voice",
     });
     expect(logs[0]).toContain("Session stores: 2 (main, voice)");

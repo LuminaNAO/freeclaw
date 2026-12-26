@@ -105,6 +105,7 @@ export type EmbeddedPiSubscribeContext = {
     text: string,
     state: { thinking: boolean; final: boolean; inlineCode?: InlineCodeState },
   ) => string;
+  emitBlockReplySafely: NonNullable<SubscribeEmbeddedPiSessionParams["onBlockReply"]>;
   emitBlockChunk: (text: string) => void;
   flushBlockReplyBuffer: () => void;
   emitReasoningStream: (text: string) => void;

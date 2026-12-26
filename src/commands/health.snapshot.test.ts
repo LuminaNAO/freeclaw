@@ -8,6 +8,12 @@ import { createTestRegistry } from "../test-utils/channel-plugins.js";
 import type { HealthSummary } from "./health.js";
 import { getHealthSnapshot } from "./health.js";
 
+vi.mock("../telegram/fetch.js", () => ({
+  resolveTelegramFetch:
+    () =>
+    (...args: Parameters<typeof fetch>) =>
+      fetch(...args),
+}));
 let testConfig: Record<string, unknown> = {};
 let testStore: Record<string, { updatedAt?: number }> = {};
 

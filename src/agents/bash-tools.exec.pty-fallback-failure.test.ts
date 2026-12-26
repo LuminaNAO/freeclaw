@@ -6,7 +6,7 @@ const { supervisorSpawnMock } = vi.hoisted(() => ({
   supervisorSpawnMock: vi.fn(),
 }));
 
-const makeSupervisor = () => {
+function makeSupervisor() {
   const noop = vi.fn();
   return {
     spawn: (...args: unknown[]) => supervisorSpawnMock(...args),
@@ -15,7 +15,7 @@ const makeSupervisor = () => {
     reconcileOrphans: noop,
     getRecord: noop,
   };
-};
+}
 
 vi.mock("../process/supervisor/index.js", () => ({
   getProcessSupervisor: () => makeSupervisor(),

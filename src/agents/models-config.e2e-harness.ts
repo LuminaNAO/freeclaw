@@ -145,6 +145,7 @@ export async function resolveImplicitProvidersForTest(
   params: Parameters<typeof resolveImplicitProviders>[0],
 ) {
   return await resolveImplicitProviders({
+    config: { models: { providers: params.explicitProviders ?? {} } },
     ...params,
     env: snapshotImplicitProviderEnv(params.env),
   });

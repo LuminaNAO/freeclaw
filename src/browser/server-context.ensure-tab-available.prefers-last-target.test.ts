@@ -94,7 +94,7 @@ describe("browser server-context ensureTabAvailable", () => {
       getState: () => state,
     });
 
-    const chrome = ctx.forProfile("chrome");
+    const chrome = ctx.forProfile("chrome-relay");
     const first = await chrome.ensureTabAvailable();
     expect(first.targetId).toBe("A");
     const second = await chrome.ensureTabAvailable();
@@ -110,7 +110,7 @@ describe("browser server-context ensureTabAvailable", () => {
     const state = makeBrowserState();
 
     const ctx = createBrowserRouteContext({ getState: () => state });
-    const chrome = ctx.forProfile("chrome");
+    const chrome = ctx.forProfile("chrome-relay");
     await expect(chrome.ensureTabAvailable("NOT_A_TAB")).rejects.toThrow(/tab not found/i);
   });
 
@@ -120,7 +120,7 @@ describe("browser server-context ensureTabAvailable", () => {
     const state = makeBrowserState();
 
     const ctx = createBrowserRouteContext({ getState: () => state });
-    const chrome = ctx.forProfile("chrome");
+    const chrome = ctx.forProfile("chrome-relay");
     await expect(chrome.ensureTabAvailable()).rejects.toThrow(/no attached Chrome tabs/i);
   });
 
@@ -140,7 +140,7 @@ describe("browser server-context ensureTabAvailable", () => {
       const state = makeBrowserState();
 
       const ctx = createBrowserRouteContext({ getState: () => state });
-      const chrome = ctx.forProfile("chrome");
+      const chrome = ctx.forProfile("chrome-relay");
       const first = await chrome.ensureTabAvailable();
       expect(first.targetId).toBe("A");
 
@@ -165,7 +165,7 @@ describe("browser server-context ensureTabAvailable", () => {
       const state = makeBrowserState();
 
       const ctx = createBrowserRouteContext({ getState: () => state });
-      const chrome = ctx.forProfile("chrome");
+      const chrome = ctx.forProfile("chrome-relay");
       await chrome.ensureTabAvailable();
 
       const pending = expect(chrome.ensureTabAvailable()).rejects.toThrow(
