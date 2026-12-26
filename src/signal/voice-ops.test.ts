@@ -79,6 +79,8 @@ it("seeds the chat and the call once, without a model run, in one disposable ses
     expect(second.prompt).toMatch(/"timestamp": "\w{3} \d{4}-/);
     expect(second.sessionFile).toBe(first.sessionFile);
     expect(first).toMatchObject({
+      blockStreaming: "on",
+      extraSystemPrompt: expect.stringContaining("before the first tool call"),
       provider: "fixture",
       model: "normal",
       sessionKey: "agent:main:signal:direct:uuid:owner",
@@ -142,11 +144,12 @@ it("streams new text per message and reports every tool with its result", async 
     "agent:main:signal:direct:uuid:owner",
   );
   try {
-    run.mockImplementationOnce(async ({ onAgentEvent, onAssistantMessageStart }) => {
+    run.mockImplementationOnce(async ({ onAgentEvent, onAssistantMessageStart, onBlockReply }) => {
       const emit = (stream: string, data: Record<string, unknown>) =>
         onAgentEvent?.({ stream, data });
       emit("assistant", { text: "One" });
       emit("assistant", { text: "One moment." });
+      await onBlockReply?.({ text: "One moment." });
       emit("tool", { phase: "start", name: "message", toolCallId: "t" });
       emit("tool", { phase: "result", name: "message", toolCallId: "t", isError: true });
       await onAssistantMessageStart?.();
@@ -157,7 +160,7 @@ it("streams new text per message and reports every tool with its result", async 
     const agent = await f.ops.seed([]);
     await agent.answer({ text: "send", speakers: ["owner"] }, on);
     const said = on.text.mock.calls.map(([delta, done]) => delta + (done ? "|" : "")).join("");
-    expect(said).toBe("One moment.||It failed.|");
+    expect(said).toBe("One moment.|||It failed.|");
     expect(on.tool.mock.calls).toEqual([
       ["t", "message"],
       ["t", "message", false],

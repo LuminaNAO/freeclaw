@@ -12,7 +12,12 @@ import {
 import { createVoiceSession } from "../call-notes/voice.js";
 import { voiceOps } from "./voice-ops.js";
 
-const seen = vi.hoisted(() => ({ runs: 0, contexts: [] as string[] }));
+const seen = vi.hoisted(() => ({
+  progress: "Let me check the records for order 1043.",
+  lookup: Promise.withResolvers<void>(),
+  runs: 0,
+  contexts: [] as string[],
+}));
 
 vi.mock("../agents/tools/message-tool.js", () => ({
   createMessageTool: () => ({
@@ -45,7 +50,10 @@ vi.mock("@mariozechner/pi-ai", async () => {
       const message = {
         role: "assistant" as const,
         content: first
-          ? [{ type: "toolCall" as const, id: "call_1", name: "message", arguments: {} }]
+          ? [
+              { type: "text" as const, text: seen.progress },
+              { type: "toolCall" as const, id: "call_1", name: "message", arguments: {} },
+            ]
           : [{ type: "text" as const, text: "It was sent." }],
         stopReason: first ? ("toolUse" as const) : ("stop" as const),
         api: model.api,
@@ -62,7 +70,7 @@ vi.mock("@mariozechner/pi-ai", async () => {
         timestamp: Date.now(),
       };
       const stream = actual.createAssistantMessageEventStream();
-      queueMicrotask(() => {
+      queueMicrotask(async () => {
         if (stopped) {
           // A provider sends nothing once the run is stopped.
           const error = { ...message, content: [], stopReason: "aborted" as const };
@@ -71,7 +79,13 @@ vi.mock("@mariozechner/pi-ai", async () => {
           return;
         }
         stream.push({ type: "start", partial: { ...message, content: [] } });
-        if (!first) {
+        if (first) {
+          const partial = { ...message, content: message.content.slice(0, 1) };
+          stream.push({ type: "text_delta", contentIndex: 0, delta: seen.progress, partial });
+          // No text_end until the provider has generated the whole tool call.
+          await seen.lookup.promise;
+          stream.push({ type: "text_end", contentIndex: 0, content: seen.progress, partial });
+        } else {
           stream.push({
             type: "text_delta",
             contentIndex: 0,
@@ -135,6 +149,11 @@ it("runs the tool once and gives its result to the answer that replaces the firs
   say("interactive mode on");
   await until(() => expect(spoken).toContain("I'm listening"));
   say("send it");
+  try {
+    await until(() => expect(spoken).toContain(seen.progress));
+  } finally {
+    seen.lookup.resolve();
+  }
   await until(() => expect(seen.runs).toBe(1));
   await delay(100);
   say("did it go out");
@@ -143,6 +162,7 @@ it("runs the tool once and gives its result to the answer that replaces the firs
   expect(seen.contexts).toHaveLength(2);
   expect(seen.contexts[1]).toContain("receipt violet");
   expect(seen.contexts[1]).toContain("did it go out");
+  expect(spoken.filter((text) => text === seen.progress)).toHaveLength(1);
   expect(spoken.at(-1)).toBe("It was sent.");
   session.close();
   await session.drain();

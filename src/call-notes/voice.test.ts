@@ -326,6 +326,35 @@ it("ignores a command only while the agent is saying it", async () => {
   await c.until(() => expect(c.close).toHaveBeenCalled());
 });
 
+it("speaks a finished sentence while the agent is still preparing a lookup", async () => {
+  const lookup = Promise.withResolvers<void>();
+  const c = call(async (_, on) => {
+    for (const char of "Let me check the notes. ") {
+      on.text(char, false);
+    }
+    await lookup.promise;
+    on.tool("t", "read");
+    on.tool("t", "read", true);
+    for (const char of "Dr. A. found v1.2.3 in notes.md at example.org for approx. 3.5 points on Jan. 14 at Acme Inc. HQ. NO_REPLY") {
+      on.text(char, false);
+    }
+    on.text("", true);
+  });
+  c.say("interactive mode on");
+  await c.ready();
+  c.say("check the notes");
+  try {
+    await c.until(() => expect(c.spoken.slice(2)).toEqual(["Let me check the notes."]));
+  } finally {
+    lookup.resolve();
+  }
+  await c.until(() => expect(c.outcomes).toEqual(["played"]));
+  expect(c.spoken.slice(2)).toEqual([
+    "Let me check the notes.",
+    "Dr. A. found v1.2.3 in notes.md at example.org for approx. 3.5 points on Jan. 14 at Acme Inc. HQ.",
+  ]);
+});
+
 it("speaks whole sentences without markdown and skips the silent token", async () => {
   const c = call((text, on) => {
     if (text === "quiet") {

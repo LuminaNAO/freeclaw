@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { isSilentReplyText } from "../auto-reply/tokens.js";
+import { SILENT_CONTROL_TOKENS } from "../auto-reply/tokens.js";
 
 export type VoicePort = {
   frame: (generation: number, pcm: Buffer) => void;
@@ -37,7 +37,7 @@ export type VoiceAgent = {
     turn: VoiceTurn,
     on: {
       signal: AbortSignal;
-      /** The next piece of the answer; `done` ends a message, and with it its last sentence. */
+      /** The next piece of the answer; `done` flushes the last sentence of a text block. */
       text: (delta: string, done: boolean) => void;
       tool: (id: string, name: string, ok?: boolean) => void;
     },
@@ -151,6 +151,9 @@ function plain(text: string) {
     .replace(/\s+/gu, " ")
     .trim();
 }
+const silentTokens = new RegExp(`\\b(?:${SILENT_CONTROL_TOKENS.join("|")})\\b`, "gu");
+const abbreviation =
+  /\b(?:\p{L}|mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|fig|no|approx|inc|ltd|corp|co|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.\s*$/iu;
 const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
 
 const FRAME_BYTES = 1920; // 20 ms
@@ -460,22 +463,41 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     const { reply, turns, tools } = answer;
     const { seq } = turns.at(-1)!;
     let buffer = "";
+    let pause: NodeJS.Timeout | undefined;
+    function text(delta: string, done: boolean) {
+      clearTimeout(pause);
+      buffer += delta;
+      let start = 0;
+      for (const { segment, index } of sentences.segment(buffer)) {
+        const end = index + segment.length;
+        const boundary =
+          /(?:[.!?][”’"')]*\s+|[。！？]\s*|\n)$/u.test(segment) && !abbreviation.test(segment);
+        if (!(done && end === buffer.length) && !boundary) {
+          continue;
+        }
+        const part = plain(buffer.slice(start, end).replace(silentTokens, ""));
+        start = end;
+        if (/[\p{L}\p{N}]/u.test(part) && !reply.rest.signal.aborted) {
+          void say(reply, part);
+        }
+      }
+      buffer = buffer.slice(start);
+      // The runner trims trailing spaces and some providers withhold text_end until
+      // the entire tool call is ready. Allow a continuation across normal token gaps.
+      if (/[.!?:…][”’"')*`~]*\s*$/u.test(buffer)) {
+        // Numbers and abbreviations can also end a sentence. Give them longer
+        // to continue, but never wait indefinitely for tool arguments.
+        const ambiguous = abbreviation.test(buffer) || /\d\.$/u.test(buffer);
+        pause = setTimeout(() => text("", true), ambiguous ? 700 : 350);
+      }
+    }
     ops.log("voice why=agent-start");
     try {
       await agent.answer(
         { text: prompt(answer), speakers: [...new Set(turns.map((turn) => turn.speaker))] },
         {
           signal: answer.work.signal,
-          text: (delta, done) => {
-            buffer += delta;
-            const parts = [...sentences.segment(buffer)].map((s) => s.segment);
-            buffer = done ? "" : (parts.pop() ?? "");
-            for (const part of parts.filter((p) => !isSilentReplyText(p)).map(plain)) {
-              if (/[\p{L}\p{N}]/u.test(part) && !reply.rest.signal.aborted) {
-                void say(reply, part);
-              }
-            }
-          },
+          text,
           tool: (id, name, ok) => {
             ops.tool?.(seq, id, name, ok);
             if (ok === undefined) {
@@ -496,6 +518,8 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         ops.log("voice why=response-failed");
         ops.onError?.("Agent unavailable");
       }
+    } finally {
+      clearTimeout(pause);
     }
     // The next answer may be prepared while this one is still being spoken.
     track(

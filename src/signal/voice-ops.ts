@@ -332,6 +332,7 @@ export function voiceOps(params: VoiceParams & (SignalVoice | LocalVoice)): Voic
           sessionKey,
           sessionFile: path.join(dir, "voice.jsonl"),
           unlimitedHistory: true,
+          blockStreaming: "on",
           runId: randomUUID(),
           // The chat's own turns must not hold up the call.
           enqueue: (task) => task(),
@@ -362,9 +363,17 @@ export function voiceOps(params: VoiceParams & (SignalVoice | LocalVoice)): Voic
           hasReplyTarget: true,
           extraSystemPrompt: `${buildInboundMetaSystemPrompt(ctx)}
 ## Live voice call
-You are ${name}, speaking in a live ${chat.description}. Your text is spoken aloud as you write it: use short plain sentences, no markdown, lists or links. Speech recognition makes mistakes; go by the likely meaning. What was said in the chat and earlier in the call is background; answer what is said now. The call itself handles these spoken commands, so do not act on them, but explain them when asked: ${voiceBrief(name)}`,
+You are ${name}, speaking in a live ${chat.description}. Your text is spoken aloud as you write it: use short plain sentences, no markdown, lists or links. If you can answer right away, just answer. For any lookup or work that takes a moment, say what you are checking in one short sentence before the first tool call, even before writing a script. Then give the result when ready, without narrating the steps. Speech recognition makes mistakes; go by the likely meaning. What was said in the chat and earlier in the call is background; answer what is said now. The call itself handles these spoken commands, so do not act on them, but explain them when asked: ${voiceBrief(name)}`,
           prompt: `${buildInboundUserContextPrefix(shown)}\n\n${context}${turn.text}`,
           onAssistantMessageStart: endMessage,
+          // The text block ends before the tool arguments stream. Flush only; assistant
+          // events already supplied the words and remain cumulative across blocks.
+          blockReplyBreak: "text_end",
+          onBlockReply: (block) => {
+            if (block.text && text.endsWith(block.text)) {
+              on.text("", true);
+            }
+          },
           onAgentEvent: ({ stream, data }) => {
             if (stream === "assistant" && typeof data.text === "string") {
               on.text(data.text.slice(text.length), false);
