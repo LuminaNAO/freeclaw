@@ -349,6 +349,10 @@ describe("collaboration on a real Signal-channel run (collaboration-mode §4, §
     fs.chmodSync(root, 0o700);
     workspaceDir = path.join(root, "workspace");
     fs.mkdirSync(workspaceDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(workspaceDir, "trustgraph.yaml"),
+      JSON.stringify({ profiles: { [PERSON]: { trust: 1 } } }),
+    );
     fs.writeFileSync(path.join(workspaceDir, "notes.md"), "# Notes\n- first point\n");
     signalLog = path.join(root, "signal-rpc.log");
     inbox = path.join(root, "signal-inbox.jsonl");

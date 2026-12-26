@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 const shards = ["unit", "extensions", "gateway", "channels", "core"];
@@ -43,10 +43,16 @@ for (const file of files) {
 console.log(`Release: ${covered.size} files`);
 if (!process.argv.includes("--list")) {
   for (const shard of shards) {
-    execFileSync(
+    const result = spawnSync(
       process.execPath,
       [vitest, "run", "-c", `vitest.${shard}.config.ts`, "--maxWorkers=6"],
       { stdio: "inherit" },
     );
+    if (result.error) {
+      throw result.error;
+    }
+    if (result.status !== 0) {
+      process.exitCode = 1;
+    }
   }
 }

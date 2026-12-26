@@ -489,7 +489,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
     }
 
     const cfg = loadConfig();
-    const rawName = String(params.name ?? "").trim();
+    const rawName = (params.name ?? "").trim();
     const agentId = normalizeAgentId(rawName);
     if (agentId === DEFAULT_AGENT_ID) {
       respond(
@@ -509,7 +509,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
       return;
     }
 
-    const workspaceDir = resolveUserPath(String(params.workspace ?? "").trim());
+    const workspaceDir = resolveUserPath((params.workspace ?? "").trim());
 
     // Resolve agentDir against the config we're about to persist (vs the pre-write config),
     // so subsequent resolutions can't disagree about the agent's directory.
@@ -552,7 +552,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
     }
 
     const cfg = loadConfig();
-    const agentId = normalizeAgentId(String(params.agentId ?? ""));
+    const agentId = normalizeAgentId(params.agentId ?? "");
     if (!isConfiguredAgent(cfg, agentId)) {
       respondAgentNotFound(respond, agentId);
       return;
@@ -598,7 +598,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
     }
 
     const cfg = loadConfig();
-    const agentId = normalizeAgentId(String(params.agentId ?? ""));
+    const agentId = normalizeAgentId(params.agentId ?? "");
     if (agentId === DEFAULT_AGENT_ID) {
       respond(
         false,
@@ -645,7 +645,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
       return;
     }
     const cfg = loadConfig();
-    const agentId = resolveAgentIdOrError(String(params.agentId ?? ""), cfg);
+    const agentId = resolveAgentIdOrError(params.agentId ?? "", cfg);
     if (!agentId) {
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown agent id"));
       return;
@@ -731,8 +731,12 @@ export const agentsHandlers: GatewayRequestHandlers = {
     if (!resolvedPath) {
       return;
     }
-    const content = String(params.content ?? "");
-    const relativeWritePath = path.relative(resolvedPath.workspaceReal, resolvedPath.ioPath);
+    const content = params.content ?? "";
+    if (resolvedPath.ioPath !== path.resolve(resolvedPath.workspaceReal, name)) {
+      respondWorkspaceFileUnsafe(respond, name);
+      return;
+    }
+    const relativeWritePath = path.relative(workspaceDir, filePath);
     if (
       !relativeWritePath ||
       relativeWritePath.startsWith("..") ||

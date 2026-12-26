@@ -192,3 +192,21 @@ Failure inventory (186 assertions and five suite-load failures). All reproduced 
 | Web inbox 4 suites                                                | 4a80311628                         | Test: keep media size constant in mock.                                                                                    |
 | Telegram handlers 48 and topic 1                                  | 8515ae6eea, f74a04e4ba             | Test: register mocks before transitive imports; avoid partial config cycle.                                                |
 | Named-account DM 1                                                | 6337666ac0                         | Test: assert isolated fallback key, not a drop.                                                                            |
+
+Full-shard follow-up: the first 36 below also failed on v41 and v36 except Signal (v41 only). The three transport regressions passed on both tags. The remaining exec isolation failure passed outside the process sandbox; no change.
+
+| Failures                         | Reference              | Cause and correction                                                                                                    |
+| -------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Control UI 11, browser pairing 1 | f39000b5c3             | Product: shared auth was treated as trusted proxy approval even for supplied device identities. Restore pairing checks. |
+| Connection and probe 8           | e9568c75f7             | Product: skip optional service lookup without HOME.                                                                     |
+| Nodes CLI 1                      | eb78568a65             | Product: initialize repeatable environment option on first use.                                                         |
+| Workspace file 1                 | 3c71e2bd48             | Product: don't pass an alias target to the pinned writer; reject alias writes.                                          |
+| Channel restart 1                | ab5fcfcc01             | Product: report ten attempts, not the rejected eleventh.                                                                |
+| Browser scopes 1, Tailscale 2    | 7dc447f79f, ebed3bbde1 | Test: allow fixture origin, require denial of unbound read scope.                                                       |
+| Approval 2                       | 68c674d37c             | Test: send current plan commandText field.                                                                              |
+| Node events 2, callsites 1       | 198c2482ee, 1df78202b9 | Test: update migration mock and moved approvals client.                                                                 |
+| Canvas 1                         | 2dcb244985             | Test: serve a fixture after authorization instead of requiring a generated bundle.                                      |
+| Cron 1                           | 59a8eecd7e             | Test: force a future job to avoid racing the scheduler; retain due-job check.                                           |
+| Signal 1                         | 7a2321f7ef             | Test: give synthetic sender graph admission.                                                                            |
+| Audio and installer 2            | e5597a8dd4, 00d26ca864 | Test: isolate installed transcriber and package-manager bin discovery.                                                  |
+| Telegram abort 3                 | 4918cf1893             | Test: respect injected transport in harness.                                                                            |

@@ -142,6 +142,7 @@ export function registerAuthModesSuite(): void {
     });
 
     beforeEach(() => {
+      testState.gatewayControlUi = { allowedOrigins: ["https://gateway.tailnet.ts.net"] };
       testTailscaleWhois.value = { login: "peter", name: "Peter" };
     });
 
@@ -162,7 +163,7 @@ export function registerAuthModesSuite(): void {
       const res = await connectReq(ws, { token: "secret", device: null });
       expect(res.ok).toBe(true);
       const status = await rpcReq(ws, "status");
-      expect(status.ok).toBe(true);
+      expect(status.error?.message).toBe("missing scope: operator.read");
       const health = await rpcReq(ws, "health");
       expect(health.ok).toBe(true);
       ws.close();

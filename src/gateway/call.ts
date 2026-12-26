@@ -687,7 +687,7 @@ async function resolveLocalGatewayCallEnv(params: {
     value: params.context.config.gateway?.auth?.password,
     defaults: params.context.config.secrets?.defaults,
   }).ref;
-  if (!tokenRef && !passwordRef) {
+  if ((!tokenRef && !passwordRef) || !params.env.HOME) {
     return params.env;
   }
   const serviceCommand = await readSystemdServiceExecStart(params.env);

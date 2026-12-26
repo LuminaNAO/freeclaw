@@ -472,7 +472,7 @@ describe("gateway server cron", () => {
     await connectOk(ws);
 
     try {
-      const atMs = Date.now() - 1;
+      const atMs = Date.now() + 60_000;
       const addRes = await rpcReq(ws, "cron.add", {
         name: "log test",
         enabled: true,

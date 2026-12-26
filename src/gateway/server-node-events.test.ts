@@ -59,11 +59,7 @@ vi.mock("../infra/device-identity.js", () => ({
 }));
 vi.mock("./session-utils.js", () => ({
   loadSessionEntry: vi.fn((sessionKey: string) => buildSessionLookup(sessionKey)),
-  pruneLegacyStoreKeys: vi.fn(),
-  resolveGatewaySessionStoreTarget: vi.fn(({ key }: { key: string }) => ({
-    canonicalKey: key,
-    storeKeys: [key],
-  })),
+  migrateAndPruneGatewaySessionStoreKey: ({ key }: { key: string }) => ({ primaryKey: key }),
 }));
 
 import type { CliDeps } from "../cli/deps.js";

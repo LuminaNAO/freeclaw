@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { A2UI_PATH, CANVAS_HOST_PATH, CANVAS_WS_PATH } from "../canvas-host/a2ui.js";
 import type { CanvasHostHandler } from "../canvas-host/server.js";
@@ -9,6 +9,23 @@ import { attachGatewayUpgradeHandler, createGatewayHttpServer } from "./server-h
 import type { GatewayWsClient } from "./server/ws-types.js";
 import { withTempConfig } from "./test-temp-config.js";
 
+// Keep gateway capability checks real without requiring generated UI assets.
+vi.mock("../canvas-host/a2ui.js", async (original) => {
+  const actual = await original<typeof import("../canvas-host/a2ui.js")>();
+  return {
+    ...actual,
+    handleA2uiHttpRequest: async (
+      req: import("node:http").IncomingMessage,
+      res: import("node:http").ServerResponse,
+    ) => {
+      if (req.url?.split("?")[0] !== `${actual.A2UI_PATH}/`) {
+        return false;
+      }
+      res.end("fixture");
+      return true;
+    },
+  };
+});
 const WS_REJECT_TIMEOUT_MS = 2_000;
 const WS_CONNECT_TIMEOUT_MS = 2_000;
 
@@ -264,6 +281,7 @@ describe("gateway canvas host auth", () => {
             `http://${host}:${listener.port}${scopedCanvasPath(activeNodeCapability, `${A2UI_PATH}/`)}`,
           );
           expect(scopedA2ui.status).toBe(200);
+          expect(await scopedA2ui.text()).toBe("fixture");
 
           await expectWsConnected(`ws://${host}:${listener.port}${activeWsPath}`);
 

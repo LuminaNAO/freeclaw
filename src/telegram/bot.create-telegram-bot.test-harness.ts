@@ -158,7 +158,7 @@ const apiStub: ApiStub = {
 
 vi.mock("./fetch.js", async (original) => ({
   ...(await original<typeof import("./fetch.js")>()),
-  resolveTelegramTransport: () => ({ fetch: globalThis.fetch, sourceFetch: globalThis.fetch }),
+  resolveTelegramTransport: (proxy = globalThis.fetch) => ({ fetch: proxy, sourceFetch: proxy }),
 }));
 vi.mock("grammy", () => ({
   Bot: class {

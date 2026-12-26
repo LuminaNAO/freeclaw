@@ -66,8 +66,9 @@ function resolveOpenClawBinFromInstaller(home: string, pathValue: string): strin
   const output = execFileSync(
     "bash",
     [
-      "-lc",
+      "-c",
       `source "${installerPath}" >/dev/null 2>&1
+pnpm() { echo "$HOME/.local/share/pnpm"; }
 resolve_openclaw_bin`,
     ],
     {
