@@ -390,3 +390,12 @@ From a live group call: the operator said "keep talking" three times after "just
 4. **Tuning during the call.** Any allowed speaker can say it in their own words ("you jump in too fast", "wait a bit longer", "answer quicker", "wait two seconds"). The agent changes that speaker's pause at once, says the new value in one short sentence, and the next turn uses it. Without a number it moves by about 0.5 s. Range 0.5 to 5 s.
 5. **Remembered per person.** The value is kept for that person's stable Signal id, for later calls with this agent, direct and in groups. Each speaker's stream uses its own value. "Go back to normal" removes it. An unidentified speaker's change lasts for that call only.
 6. The spoken list of commands, the docs and the agent's call brief name the new phrases and the tuning.
+
+### Speak while working (operator, 26 Dec 2026)
+
+From a live call: the agent wrote "Let me check the release notes" and then prepared a lookup, but the caller heard silence. Two causes, one change. It applies to live voice sessions only (direct calls, group calls and local Talk).
+
+1. **A finished sentence is spoken as soon as it is finished.** Today the last sentence of the text so far is held until more text arrives, the message ends or a tool starts. Speak it once it is clearly complete, without waiting for the tool call to be generated. Never cut inside a version number, decimal, abbreviation, file name or address, also when the text arrives split at that point. No word is lost, doubled or reordered, and silent reply tokens are never spoken, also when they arrive in pieces.
+2. **The agent says what it is checking before a lookup.** The live voice brief asks for one short sentence before a lookup that takes a moment, then the result when it is ready. Nothing extra when it can answer at once, and no commentary on every step. The general prompt tells the agent to work silently and send one final reply; in a voice session that text must not contradict the brief, so the voice run gets a prompt without the contradiction.
+3. **Normal chat does not change.** Prompts, settings, defaults and delivery of every run that is not a live voice session stay byte for byte the same. No new setting.
+4. Stopping, interrupting, "just listen" and the report of what was and was not heard work as before.
