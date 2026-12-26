@@ -25,6 +25,7 @@ import {
 import { resolveElevatedPermissions } from "../auto-reply/reply/reply-elevated.js";
 import { routeReply } from "../auto-reply/reply/route-reply.js";
 import type { ElevatedLevel } from "../auto-reply/thinking.js";
+import { SILENT_CONTROL_TOKENS } from "../auto-reply/tokens.js";
 import type { CallConversationAccess } from "../call-notes/core.js";
 import type { CallConversation, CallNotesTranscription } from "../call-notes/types.js";
 import {
@@ -317,8 +318,12 @@ export function voiceOps(params: VoiceParams & (SignalVoice | LocalVoice)): Voic
         }).existing;
         type Overrides = NonNullable<RunEmbeddedPiAgentParams["execOverrides"]>;
         let text = "";
+        // "N" may be the start of NO_REPLY, and the runner reports nothing more once the
+        // token is whole. Such a start is spoken only when more text or its block confirms it.
+        let held = "";
         const endMessage = () => {
           text = "";
+          held = "";
           on.text("", true);
         };
         const result = await runEmbeddedPiAgent({
@@ -370,12 +375,22 @@ You are ${name}, speaking in a live ${chat.description}. Your text is spoken alo
           // events already supplied the words and remain cumulative across blocks.
           blockReplyBreak: "text_end",
           onBlockReply: (block) => {
+            if (held && block.text?.trim() === held.trim()) {
+              on.text(held.slice(text.length), false);
+              text = held;
+            }
             if (block.text && text.endsWith(block.text)) {
               on.text("", true);
             }
           },
           onAgentEvent: ({ stream, data }) => {
             if (stream === "assistant" && typeof data.text === "string") {
+              const start = data.text.trim();
+              if (SILENT_CONTROL_TOKENS.some((token) => token.startsWith(start))) {
+                held = data.text;
+                return;
+              }
+              held = "";
               on.text(data.text.slice(text.length), false);
               text = data.text;
             } else if (stream === "tool" && data.phase === "start") {

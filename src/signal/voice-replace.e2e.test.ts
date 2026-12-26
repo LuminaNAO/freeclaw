@@ -16,6 +16,7 @@ const seen = vi.hoisted(() => ({
   progress: "Let me check the records for order 1043.",
   lookup: Promise.withResolvers<void>(),
   runs: 0,
+  deltas: undefined as string[] | undefined,
   contexts: [] as string[],
 }));
 
@@ -54,7 +55,7 @@ vi.mock("@mariozechner/pi-ai", async () => {
               { type: "text" as const, text: seen.progress },
               { type: "toolCall" as const, id: "call_1", name: "message", arguments: {} },
             ]
-          : [{ type: "text" as const, text: "It was sent." }],
+          : [{ type: "text" as const, text: seen.deltas?.join("") ?? "It was sent." }],
         stopReason: first ? ("toolUse" as const) : ("stop" as const),
         api: model.api,
         provider: model.provider,
@@ -86,12 +87,9 @@ vi.mock("@mariozechner/pi-ai", async () => {
           await seen.lookup.promise;
           stream.push({ type: "text_end", contentIndex: 0, content: seen.progress, partial });
         } else {
-          stream.push({
-            type: "text_delta",
-            contentIndex: 0,
-            delta: "It was sent.",
-            partial: message,
-          });
+          for (const delta of seen.deltas ?? ["It was sent."]) {
+            stream.push({ type: "text_delta", contentIndex: 0, delta, partial: message });
+          }
         }
         stream.push({ type: "done", reason: first ? "toolUse" : "stop", message });
         stream.end();
@@ -108,7 +106,7 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(() => cleanupEmbeddedPiRunnerTestWorkspace(workspace));
 
-it("runs the tool once and gives its result to the answer that replaces the first", async () => {
+function call() {
   const cfg = createEmbeddedPiRunnerOpenAiConfig(["mock-voice"]);
   const spoken: (string | undefined)[] = [];
   const outcomes: string[] = [];
@@ -146,6 +144,11 @@ it("runs the tool once and gives its result to the answer that replaces the firs
     session.endTurn(0);
   };
   const until = (check: () => void) => vi.waitFor(check, { timeout: 20_000, interval: 10 });
+  return { session, spoken, outcomes, say, until };
+}
+
+it("runs the tool once and gives its result to the answer that replaces the first", async () => {
+  const { session, spoken, outcomes, say, until } = call();
   say("interactive mode on");
   await until(() => expect(spoken).toContain("I'm listening"));
   say("send it");
@@ -166,4 +169,26 @@ it("runs the tool once and gives its result to the answer that replaces the firs
   expect(spoken.at(-1)).toBe("It was sent.");
   session.close();
   await session.drain();
+}, 60_000);
+
+it("never speaks the start of a silent token that arrives in pieces", async () => {
+  const { session, spoken, outcomes, say, until } = call();
+  say("interactive mode on");
+  await until(() => expect(spoken).toContain("I'm listening"));
+  const before = spoken.length;
+  for (const deltas of [["N", "O_REPLY"], ["NO", "_", "REPLY"], ["NO_REPLY"]]) {
+    const done = outcomes.length;
+    seen.deltas = deltas;
+    say("I am thinking we need to make, um");
+    await until(() => expect(outcomes.length).toBe(done + 1));
+    expect(outcomes.at(-1)).toBe("silent");
+  }
+  expect(spoken.slice(before)).toEqual([]);
+  // The same first letters in a real answer are still spoken.
+  for (const deltas of [["N", "O, that is wrong."], ["A"], ["No", "."]]) {
+    seen.deltas = deltas;
+    say("Is it A or B?");
+    await until(() => expect(spoken.at(-1)).toBe(deltas.join("")));
+  }
+  session.close();
 }, 60_000);
