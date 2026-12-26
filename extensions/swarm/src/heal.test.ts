@@ -113,8 +113,16 @@ describe("ARCH §7.1 error classes", () => {
       "overloaded_error: Overloaded",
       "read ECONNRESET",
       "connect ECONNREFUSED 127.0.0.1:1",
+      "connect ECONNREFUSED 127.0.0.1:443",
+      "connection closed during authentication handshake",
+      "WebSocket error: connect ECONNREFUSED 127.0.0.1:443",
       "socket hang up",
       "stream error: premature close",
+      "WebSocket close 1006",
+      "WebSocket session disconnected",
+      "websocket: close 1006 (abnormal closure)",
+      "WebSocket was closed before the connection was established",
+      "WebSocket closed mid-request (code=1011, reason=server restart)",
     ]) {
       expect(classifyRunError(text), text).toBe("transient");
     }
@@ -128,6 +136,10 @@ describe("ARCH §7.1 error classes", () => {
     for (const text of [
       "400 invalid request: tool schema rejected",
       "401 invalid api key",
+      "WebSocket error: 400 invalid schema",
+      "WebSocket error: authentication failed",
+      "OpenAI WebSocket error: x (code=invalid_request_error)",
+      "WebSocket error: Incorrect API key provided",
       undefined,
     ]) {
       expect(classifyRunError(text), String(text)).toBe("permanent");
@@ -200,13 +212,64 @@ describe("rule 1: a provider error is a run error, whatever the run status says"
   });
 });
 
+describe("lead DONE", () => {
+  const done = { event: "DONE", sha: SHA, body: "done" };
+
+  it("waits for the lane report, not the lead's first turn", async () => {
+    const h = setup();
+    await h.give("test");
+    expect(await h.engine.emit(TASK, "taskmaster", done)).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/^DONE refused: .*test.*$/),
+    });
+    expect(h.named("DONE")).toHaveLength(0);
+    expect(h.engine.loadState(TASK).status).toBe("open");
+    await h.emit("test", { event: "TEST_PASS", sha: SHA, body: "passed" });
+    expect(h.runtime.liveIn(key("test"))).toBe(1);
+    expect(await h.engine.emit(TASK, "taskmaster", done)).toMatchObject({ ok: true });
+    expect(h.engine.loadState(TASK).status).toBe("done");
+  });
+
+  it("a PLAN is not a result while the lane is still working", async () => {
+    const h = setup();
+    await h.give("test");
+    expect(
+      await h.engine.emit(TASK, "test", { event: "PLAN", sha: SHA, body: "run tests" }),
+    ).toMatchObject({ ok: true });
+    expect(await h.engine.emit(TASK, "taskmaster", done)).toMatchObject({ ok: false });
+    expect(h.engine.loadState(TASK).status).toBe("open");
+    await h.emit("test", { event: "TEST_PASS", sha: SHA, body: "passed" });
+    expect(h.runtime.liveIn(key("test"))).toBe(1);
+    expect(await h.engine.emit(TASK, "taskmaster", done)).toMatchObject({ ok: true });
+  });
+
+  it("waits for undelivered lane work even without a live run", async () => {
+    const h = setup();
+    h.runtime.subagent.run.mockRejectedValueOnce(new Error("offline"));
+    await h.give("build");
+    expect(await h.engine.emit(TASK, "taskmaster", done)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("build"),
+    });
+  });
+
+  it("needs no report from lanes never given work", async () => {
+    const h = setup();
+    await h.give("taskmaster");
+    expect(await h.engine.emit(TASK, "taskmaster", done)).toMatchObject({ ok: true });
+  });
+});
+
 describe("rule 2: transient errors retry with backoff, never FAILED", () => {
   it("five transient errors in a row → still retrying (30 s, 2, 5, 10, 15 min), never FAILED", async () => {
     const h = setup();
     await h.give("build", "the input");
     const delays = [30 * SEC, 2 * MIN, 5 * MIN, 10 * MIN, 15 * MIN];
     for (const [i, delay] of delays.entries()) {
-      await h.runtime.end(key("build"), { status: "error", error: "503 Service Unavailable" });
+      await h.runtime.end(key("build"), {
+        status: "error",
+        error: i < 2 ? "WebSocket error" : "503 Service Unavailable",
+      });
       const sched = h.named(RETRY_SCHEDULED).at(-1);
       expect(sched?.data).toMatchObject({ attempt: i + 1, class: "transient" });
       expect(h.clock.pending()).toEqual([delay]);

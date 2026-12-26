@@ -133,23 +133,26 @@ describe("exit enforcement (run settled, ARCH §5)", () => {
 });
 
 describe("run errors (ARCH §7)", () => {
-  it("a non-transient error retries the same input once, then reports FAILED upstream and closes the task", async () => {
-    const { runtime, stateDir, give } = setup();
-    await give("build");
-    await runtime.end(key("build"), {
-      status: "error",
-      error: "400 invalid request: tool schema rejected",
-    });
-    expect(runtime.runs.at(-1)?.sessionKey).toBe(key("build"));
-    expect(runtime.runs.at(-1)?.message).toContain("RETRY_AFTER_ERROR");
-    await runtime.end(key("build"), {
-      status: "error",
-      error: "400 invalid request: tool schema rejected",
-    });
-    expect(runtime.runs.at(-1)?.sessionKey).toBe("agent:main:up");
-    expect(runtime.runs.at(-1)?.message).toContain("EVENT FAILED");
-    expect(readTasksIndex(stateDir)[TASK]?.status).toBe("failed");
-  });
+  it.each(["400 invalid request: tool schema rejected", "WebSocket error: 401 unauthorized"])(
+    "%s retries once, then reports FAILED upstream and closes the task",
+    async (error) => {
+      const { runtime, stateDir, give } = setup();
+      await give("build");
+      await runtime.end(key("build"), {
+        status: "error",
+        error,
+      });
+      expect(runtime.runs.at(-1)?.sessionKey).toBe(key("build"));
+      expect(runtime.runs.at(-1)?.message).toContain("RETRY_AFTER_ERROR");
+      await runtime.end(key("build"), {
+        status: "error",
+        error,
+      });
+      expect(runtime.runs.at(-1)?.sessionKey).toBe("agent:main:up");
+      expect(runtime.runs.at(-1)?.message).toContain("EVENT FAILED");
+      expect(readTasksIndex(stateDir)[TASK]?.status).toBe("failed");
+    },
+  );
 
   it("the retry after an error is never a second run beside the errored one (ARCH §5)", async () => {
     const { runtime, give, emit, clock } = setup();

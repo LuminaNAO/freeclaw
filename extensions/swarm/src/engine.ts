@@ -14,7 +14,7 @@ import {
   validEventsFor,
 } from "./finality.js";
 import { noGroupAdapter, type SwarmGroupAdapter } from "./group.js";
-import { sessionRolesOf } from "./heal.js";
+import { laneRolesOf, sessionRolesOf } from "./heal.js";
 import { loadHolon, RELAY_ROLE, isMemberRole, targetMembers, type Holon } from "./holon.js";
 import { MemberChannels, type MemberChannelsOptions } from "./members.js";
 import { holonBranch, memberBranch, mergePartition } from "./partition.js";
@@ -31,6 +31,7 @@ import { DEFAULT_AGENT_ID, laneRoleOf, sessionKeyFor } from "./sessions.js";
 import {
   appendEvent,
   readEvents,
+  readOutbox,
   readTasksIndex,
   TaskLocks,
   updateTaskIndexEntry,
@@ -339,6 +340,33 @@ export class SwarmEngine {
           error:
             `DONE refused: child holon(s) still open: ${open.join(", ")}. Wait for their ` +
             "CHILD_DONE / CHILD_BLOCKED / CHILD_FAILED, or cancel them, then report.",
+        };
+      }
+      const outbox = readOutbox(this.stateDir, taskId);
+      const pending = laneRolesOf(state.holon).find((role) => {
+        const key = this.sessionKey(taskId, role);
+        if (
+          this.mailbox.hasPending(key) ||
+          this.mailbox.isHeld(key) ||
+          outbox.some((o) => o.to === role && !o.acked)
+        ) {
+          return true;
+        }
+        // A lane can hand off its result before its run ends. Only one run per session is live.
+        if (!this.mailbox.isBusy(key)) {
+          return false;
+        }
+        const last = state.events.findLast(
+          (e) =>
+            (e.kind === "send" && e.event === "DELIVERED" && e.to === role) ||
+            (e.kind === "emit" && e.from === role && e.event !== "PLAN"),
+        );
+        return last?.kind !== "emit";
+      });
+      if (pending) {
+        return {
+          ok: false,
+          error: `DONE refused: lane ${pending} still has undelivered or running work.`,
         };
       }
     }

@@ -105,6 +105,9 @@ async function started(ctx: Ctx, T: string) {
 }
 
 async function leadSays(ctx: Ctx, T: string, event: "DONE" | "FAILED") {
+  if (event === "DONE") {
+    await ctx.runtime.end(ctx.engine.sessionKey(T, "build"));
+  }
   const res = await ctx.engine.emit(T, "taskmaster", { event, sha: "abc", body: "finished" });
   expect(res).toMatchObject({ ok: true, routedTo: "upstream" });
   await ctx.settle();

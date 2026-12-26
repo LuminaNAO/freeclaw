@@ -40,7 +40,17 @@ export function classifyRunError(error: string | undefined): ErrorClass {
   if (isQuotaError(error)) {
     return "quota";
   }
-  return error && TRANSIENT_RE.test(error) ? "transient" : "permanent";
+  if (error && TRANSIENT_RE.test(error)) {
+    return "transient";
+  }
+  // A WebSocket wrapper can also carry a rejected request rather than a dropped connection.
+  return error &&
+    /websocket:? (?:error|(?:was )?closed?|(?:session )?disconnected)/i.test(error) &&
+    !/\b4\d\d\b|\bauth\b|authenticat|unauthorized|invalid[_ -]request|(?:invalid|incorrect)[_ -]api[_ -]key|schema/i.test(
+      error,
+    )
+    ? "transient"
+    : "permanent";
 }
 
 /** Delay before retry `attempt` (1-based) of a transient error; quota waits 15 min. */
@@ -420,13 +430,16 @@ export function rearmRetries(engine: SwarmEngine, state: TaskState): string[] {
 export const IDLE_LINE =
   "[the swarm found this holon idle with this input outstanding; check what is already done, then finish and emit]";
 
-/** Every role with a session of its own in this holon: lane members, an agent lead, the relay. */
-export function sessionRolesOf(holon: Holon): string[] {
-  const members = holon.lanes.flatMap((l) =>
+export function laneRolesOf(holon: Holon): string[] {
+  return holon.lanes.flatMap((l) =>
     l.count > 1 ? Array.from({ length: l.count }, (_, i) => `${l.role}:${i + 1}`) : [l.role],
   );
+}
+
+/** Every role with a session of its own in this holon: lane members, an agent lead, the relay. */
+export function sessionRolesOf(holon: Holon): string[] {
   return [
-    ...members,
+    ...laneRolesOf(holon),
     ...(isMemberRole(holon, TASKMASTER) ? [] : [TASKMASTER]),
     ...(membersOf(holon).length > 0 ? [RELAY_ROLE] : []),
   ];
