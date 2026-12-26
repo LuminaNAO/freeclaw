@@ -861,6 +861,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "channels.signal.callNotes": "Signal Call Notes",
   "channels.signal.callNotes.enabled": "Signal Call Notes Enabled",
   "channels.signal.callNotes.interactive": "Signal Call Voice Overrides",
+  "channels.signal.callNotes.interactive.intentModel": "Call Voice Intent Model",
   "channels.signal.callNotes.interactive.python": "Call Voice Python",
   "channels.signal.callNotes.interactive.worker": "Call Voice Worker",
   "channels.signal.callNotes.interactive.name": "Call Voice Name",

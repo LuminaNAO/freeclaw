@@ -3,7 +3,7 @@ import { isSafeAudioDeviceName } from "./recorder.js";
 import { createVoiceSession, type VoiceOps, type VoicePort } from "./voice.js";
 
 const FRAME = 1024; // 32 ms, what the worker reads
-const GONE_FRAMES = 125; // 4 s of silence always end a segment and its turn
+const GONE_FRAMES = 172; // 5.5 s of silence end a segment and its turn, whatever the speaker's pause
 
 type Peek = { start: number; first: number; last: number; pcm: string };
 /** One speaker's audio. Frames are dated when captured, not when a result arrives. */
@@ -101,12 +101,14 @@ export function startVoiceWorker(params: {
     const start = at - stream.rest.length / 32;
     const audio = Buffer.concat([stream.rest, pcm]);
     const whole = audio.length - (audio.length % FRAME);
+    const pause = session.pause(id, stream.speaker);
     for (let end = FRAME; end <= whole; end += FRAME) {
       stream.stamps.set(++stream.frames, start + end / 32);
       stream.stamps.delete(stream.frames - 1800);
-      const record = Buffer.alloc(4 + FRAME);
+      const record = Buffer.alloc(6 + FRAME);
       record.writeUInt32LE(id);
-      audio.copy(record, 4, end - FRAME, end);
+      record.writeUInt16LE(Math.ceil(pause / 32), 4);
+      audio.copy(record, 6, end - FRAME, end);
       worker.stdin.write(record);
     }
     stream.rest = audio.subarray(whole);

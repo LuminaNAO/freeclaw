@@ -5,6 +5,7 @@ import {
   voiceBrief,
   voiceControls,
   type VoiceAgent,
+  type VoiceIntent,
   type VoiceOps,
 } from "./voice.js";
 
@@ -13,6 +14,7 @@ type On = Parameters<VoiceAgent["answer"]>[1];
 /** 60 ms of speech per sentence unless it contains "long" (2 s). */
 function call(
   answer: (text: string, on: On) => Promise<void> | void = (_, on) => on.text("Fine.", true),
+  more: Partial<VoiceOps> = {},
 ) {
   const spoken: string[] = [];
   const cut: string[] = [];
@@ -45,6 +47,7 @@ function call(
       tool,
       log: () => {},
       fail: () => {},
+      ...more,
     },
   );
   const segment = (text: string, speaker = "ann") => {
@@ -80,6 +83,9 @@ function call(
 
 it.each([
   "So if you don't mind, what I said was interactive mode on, and how did it not work?",
+  "Could you start interactive mode for us, please?",
+  "Enable interactive mode.",
+  "don't start interactive mode yet",
   "Interactive mode",
   "hey River, interactive mode!",
 ])("turns on with: %s", async (text) => {
@@ -100,6 +106,37 @@ it("turns on across segments and turns of one speaker only", async () => {
   c.say("on");
   await c.ready();
   expect(c.seed).toHaveBeenCalledTimes(1);
+});
+
+it.each(["start", "enable"])(
+  "turns on with %s interactive mode split over segments",
+  async (verb) => {
+    const c = call();
+    c.segment(`okay ${verb}`);
+    c.segment("interactive mode");
+    await c.ready();
+    c.say("start interactive mode on, what is the time");
+    await c.until(() => expect(c.turns).toHaveLength(1));
+    expect(c.seed).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each([
+  "Interactive mode on",
+  "Enable interactive mode",
+  "Start interactive mode, building context",
+])("does not turn on again when its own announcement comes back as: %s", async (misheard) => {
+  const c = call(undefined, { synthesize: async () => Buffer.alloc(19200) });
+  // The context cannot be loaded, so the mode is off again while the announcement still plays.
+  c.seed.mockRejectedValue(new Error("no context"));
+  c.say("start interactive mode");
+  await c.until(() => expect(c.session.replying()).toBe(true));
+  await delay(60);
+  c.say(misheard);
+  await c.until(() => expect(c.session.replying()).toBe(false));
+  expect(c.seed).toHaveBeenCalledTimes(1);
+  c.say("enable interactive mode");
+  await c.until(() => expect(c.seed).toHaveBeenCalledTimes(2));
 });
 
 it("lets off win, says Goodbye, and works repeatedly in one call", async () => {
@@ -518,4 +555,184 @@ it("reports a replaced request as unfinished when nothing answered it later", as
   await c.until(() => expect(c.hangup).toHaveBeenCalled());
   await c.session.drain();
   expect(c.outcomes).toEqual(["interrupted"]);
+});
+
+/** `judge` stands in for the intent model. */
+const interactive = async (
+  judge: NonNullable<VoiceOps["intent"]>,
+  more: Partial<VoiceOps> = {},
+) => {
+  const intent = vi.fn(judge);
+  const c = call(undefined, { intent, ...more });
+  c.say("interactive mode on");
+  await c.ready();
+  return { ...c, intent };
+};
+const none = async () => ({ id: "none" }) as const;
+
+it.each([
+  "keep talking",
+  "Keep going!",
+  "River, keep talking. Keep talking.",
+  "Okay, keep talking please.",
+  "Keep talking, keep talking",
+])("%s ends just listen at once, but only as a sentence of its own", async (resume) => {
+  const c = await interactive(none);
+  c.say("just listen");
+  c.say("Keep talking, Bob, that was funny.");
+  c.say("Bob should keep going until noon.");
+  await delay(50);
+  expect(c.turns).toEqual([]);
+  expect(c.intent).toHaveBeenCalledTimes(2);
+  c.say(resume);
+  c.say("what is the time");
+  await c.until(() => expect(c.turns).toHaveLength(1));
+  // The exact phrase needed no model; the question that followed is judged like any speech.
+  expect(c.intent.mock.calls.map(([heard]) => heard.said)).not.toContain(`ann: ${resume}`);
+  // With replies on it is a request like any other.
+  c.say(resume);
+  await c.until(() => expect(c.turns.at(-1)!.text).toContain(resume));
+});
+
+it("resumes by meaning and answers what was asked with it", async () => {
+  const c = await interactive(async ({ said }) => ({
+    id: /again/u.test(said) ? "resume" : "none",
+  }));
+  c.say("just listen");
+  c.say("the budget is nine", "bob");
+  c.say("you can talk again now, what is the budget");
+  await c.until(() => expect(c.turns).toHaveLength(1));
+  expect(c.turns[0].text).toContain("quiet:\nbob: the budget is nine");
+  expect(c.turns[0].text).toContain("answer to all of this:\nann: you can talk again now");
+  expect(c.intent.mock.calls.at(-1)![0]).toEqual({
+    before: expect.arrayContaining(["bob: the budget is nine"]),
+    said: "ann: you can talk again now, what is the budget",
+    silenced: true,
+  });
+});
+
+it("goes quiet and turns off by meaning, without an answer to the request", async () => {
+  const c = await interactive(async ({ said }) => ({
+    id: said.includes("hush") ? "quiet" : said.includes("done with you") ? "off" : "none",
+  }));
+  c.say("hush for a while");
+  await c.until(() => expect(c.outcomes).toContain("silent"));
+  c.say("the budget is nine");
+  await delay(50);
+  expect(c.turns.map((t) => t.text)).not.toContain("the budget is nine");
+  c.say("we are done with you");
+  await c.until(() => expect(c.spoken.at(-1)).toBe("Goodbye"));
+  expect(c.close).toHaveBeenCalledTimes(1);
+});
+
+it("lets an exact command win over a judgement that is still running", async () => {
+  let judged = (_: VoiceIntent) => {};
+  const c = await interactive(() => new Promise((resolve) => (judged = resolve)));
+  c.say("just listen");
+  c.say("you may speak");
+  await c.until(() => expect(c.intent).toHaveBeenCalled());
+  c.say("just listen");
+  await delay(20);
+  judged({ id: "resume" });
+  c.say("the budget is nine");
+  await delay(50);
+  expect(c.turns).toEqual([]);
+});
+
+it("acts on judgements in spoken order, also when the later one is ready first", async () => {
+  const c = await interactive(async ({ said }) => {
+    await delay(said.includes("hush") ? 80 : 0);
+    return { id: said.includes("hush") ? "quiet" : said.includes("speak") ? "resume" : "none" };
+  });
+  c.say("hush");
+  c.say("no, do speak");
+  await delay(150);
+  c.say("what is the time");
+  await c.until(() => expect(c.turns.at(-1)!.text).toContain("what is the time"));
+});
+
+it("stops what it is saying by meaning, but not an answer asked for later", async () => {
+  const c = await interactive(async ({ said }) => {
+    await delay(30);
+    return { id: said.includes("enough") ? "stop" : "none" };
+  });
+  c.say("tell me a story");
+  await c.until(() => expect(c.turns).toHaveLength(1));
+  c.say("that is enough");
+  await c.until(() => expect(c.outcomes).toContain("silent"));
+  await delay(100);
+  expect(c.session.replying()).toBe(false);
+  c.say("enough of that");
+  c.say("what is the time");
+  await c.until(() => expect(c.outcomes.at(-1)).toBe("played"));
+  expect(c.turns.at(-1)!.text).toContain("what is the time");
+});
+
+it("answers as ever while the intent model is slow or down", async () => {
+  let calls = 0;
+  const c = await interactive(() =>
+    ++calls % 2
+      ? new Promise(() => {}) // not even stopped by its signal
+      : Promise.reject(new Error("down")),
+  );
+  for (const text of ["first", "second", "third"]) {
+    c.say(text);
+    await c.until(() => expect(c.turns.at(-1)?.text).toBe(text));
+    await c.until(() => expect(c.outcomes.at(-1)).toBe("played"));
+    await c.until(() => expect(c.session.replying()).toBe(false));
+  }
+  c.say("just listen");
+  c.say("hang up the call");
+  await c.until(() => expect(c.hangup).toHaveBeenCalled());
+  await c.session.drain();
+});
+
+it("tunes each speaker's own pause, says the value and keeps it for known people only", async () => {
+  const keepPause = vi.fn();
+  const intents: Record<string, VoiceIntent> = {
+    slow: { id: "slower" },
+    quick: { id: "faster" },
+    two: { id: "wait", seconds: 2 },
+    twenty: { id: "wait", seconds: 20 },
+    normal: { id: "normal" },
+  };
+  const c = await interactive(
+    async ({ said }) => intents[said.split(" ").at(-1)!] ?? { id: "none" },
+    { keepPause, pauses: { bob: 3000 } },
+  );
+  const { ann, bob } = STREAMS;
+  const { pause } = c.session;
+  expect([pause(ann, "ann"), pause(bob, "bob"), pause(9, undefined)]).toEqual([1500, 3000, 1500]);
+  const tuned = async (word: string, who: string, ms: number, spoken: string) => {
+    c.say(word, who);
+    await c.until(() => expect(c.spoken.at(-1)).toBe(spoken));
+    expect(pause(STREAMS[who], who)).toBe(ms);
+  };
+  await tuned("slow", "ann", 2000, "Okay, I'll wait 2 seconds for you.");
+  await tuned("quick", "bob", 2500, "Okay, I'll wait 2.5 seconds for you.");
+  await tuned("twenty", "ann", 5000, "Okay, I'll wait 5 seconds for you.");
+  await tuned("normal", "ann", 1500, "Back to normal, I'll wait 1.5 seconds for you.");
+  await tuned("two", "ann", 2000, "Okay, I'll wait 2 seconds for you.");
+  expect(pause(bob, "bob")).toBe(2500);
+  expect(keepPause.mock.calls).toEqual([
+    ["ann", 2000],
+    ["bob", 2500],
+    ["ann", 5000],
+    ["ann", undefined],
+    ["ann", 2000],
+  ]);
+  const at = Date.now();
+  c.session.heard({ stream: 9, text: "quick", from: at, to: at + 1 });
+  c.session.endTurn(9);
+  await c.until(() => expect(pause(9, undefined)).toBe(1000));
+  expect(pause(10, undefined)).toBe(1500);
+  expect(keepPause).toHaveBeenCalledTimes(5);
+});
+
+it("answers the question that came with a tuning request", async () => {
+  const c = await interactive(async () => ({ id: "slower", also: true }));
+  c.say("wait longer, and what is the time");
+  await c.until(() => expect(c.spoken).toContain("Okay, I'll wait 2 seconds for you."));
+  await c.until(() => expect(c.outcomes).toEqual(["played"]));
+  expect(c.spoken).toContain("Fine.");
 });

@@ -10,12 +10,15 @@ const run = vi.hoisted(() =>
   vi.fn(async (_params: RunEmbeddedPiAgentParams) => ({ meta: {}, payloads: [] })),
 );
 vi.mock("../agents/pi-embedded.js", () => ({ runEmbeddedPiAgent: run }));
+const complete = vi.hoisted(() => vi.fn(async (_params: { ref: unknown; prompt: string }) => ""));
+vi.mock("../agents/complete-text.js", () => ({ completeText: complete }));
 
 async function fixture(
   conversation: CallConversation,
   key: string,
   model?: string,
   members: string[] = [],
+  intentModel?: string,
 ) {
   run.mockClear();
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "voice-ops-"));
@@ -29,26 +32,30 @@ async function fixture(
     JSON.stringify({ type: "message", message: { role: "user", content: "the code is violet" } }),
   );
   const trust: Record<string, number> = { owner: 5, member: 2 };
-  const ops = voiceOps({
-    cfg: {
-      agents: { defaults: { model: { primary: "fixture/normal" } } },
-      session: { store },
-      commands: { ownerAllowFrom: ["uuid:owner"] },
-      messages: { tts: { kokoro: { enabled: true, scriptPath: "/unused" } } },
-    },
-    root,
-    settings: { model },
-    accountId: "test",
-    conversation,
-    members: () => members,
-    access: async (id) =>
-      trust[id] ? { allowed: true, trust: trust[id] } : { allowed: false, reason: "trust" },
-    label: (id) => (id ? `Name ${id}` : "Unknown"),
-    log: vi.fn(),
-    fail: vi.fn(),
-    transcribe: vi.fn(),
-  });
-  return { ops, root, cleanup: () => fs.rm(root, { recursive: true, force: true }) };
+  const open = () =>
+    voiceOps({
+      cfg: {
+        agents: {
+          defaults: { model: { primary: "fixture/normal" } },
+          list: [{ id: "main", default: true, agentDir: path.join(root, "agent") }],
+        },
+        session: { store },
+        commands: { ownerAllowFrom: ["uuid:owner"] },
+        messages: { tts: { kokoro: { enabled: true, scriptPath: "/unused" } } },
+      },
+      root,
+      settings: { model, intentModel },
+      accountId: "test",
+      conversation,
+      members: () => members,
+      access: async (id) =>
+        trust[id] ? { allowed: true, trust: trust[id] } : { allowed: false, reason: "trust" },
+      label: (id) => (id ? `Name ${id}` : "Unknown"),
+      log: vi.fn(),
+      fail: vi.fn(),
+      transcribe: vi.fn(),
+    });
+  return { ops: open(), open, root, cleanup: () => fs.rm(root, { recursive: true, force: true }) };
 }
 const listen = () => ({ signal: new AbortController().signal, text: vi.fn(), tool: vi.fn() });
 
@@ -155,6 +162,54 @@ it("streams new text per message and reports every tool with its result", async 
       ["t", "message"],
       ["t", "message", false],
     ]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+it("judges a request with the intent model, or the call's own, and reads only a clear answer", async () => {
+  const conversation = { kind: "group", groupId: "FiXture=" } as const;
+  const key = "agent:main:signal:group:fixture=";
+  const heard = {
+    before: ["Name member: hi"],
+    said: "Name owner: wait two seconds",
+    silenced: true,
+  };
+  for (const [intentModel, ref] of [
+    ["small/fast", { provider: "small", model: "fast" }],
+    [undefined, { provider: "other", model: "chosen" }],
+  ] as const) {
+    const f = await fixture(conversation, key, "other/chosen", [], intentModel);
+    try {
+      const judge = (answer: string) => {
+        complete.mockResolvedValueOnce(answer);
+        return f.ops.intent!(heard, new AbortController().signal);
+      };
+      expect(await judge("wait 2 seconds")).toEqual({ id: "wait", seconds: 2, also: false });
+      expect(await judge("Slower also.")).toMatchObject({ id: "slower", also: true });
+      await expect(judge("I think they want quiet")).rejects.toThrow("unreadable");
+      expect(complete.mock.lastCall![0]).toMatchObject({ ref });
+      expect(complete.mock.lastCall![0].prompt).toMatch(
+        /silenced[^]*Name member: hi[^]*two seconds$/u,
+      );
+    } finally {
+      await f.cleanup();
+    }
+  }
+});
+
+it("keeps a person's pause for the next call of this agent and forgets it again", async () => {
+  const f = await fixture(
+    { kind: "direct", peer: { id: "owner" } },
+    "agent:main:signal:direct:uuid:owner",
+  );
+  try {
+    expect(f.ops.pauses).toEqual({});
+    f.ops.keepPause!("owner", 2500);
+    f.ops.keepPause!("member", 1000);
+    expect(f.open().pauses).toEqual({ owner: 2500, member: 1000 });
+    f.ops.keepPause!("owner");
+    expect(f.open().pauses).toEqual({ member: 1000 });
   } finally {
     await f.cleanup();
   }

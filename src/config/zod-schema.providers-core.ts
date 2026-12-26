@@ -1022,6 +1022,7 @@ export const SignalCallNotesSchema = z
         z
           .object({
             model: z.string().trim().min(1).optional(),
+            intentModel: z.string().trim().min(1).optional(),
             python: z.string().optional(),
             worker: z.string().optional(),
             name: z.string().trim().min(1).optional(),

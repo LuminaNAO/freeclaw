@@ -1525,6 +1525,8 @@ export const FIELD_HELP: Record<string, string> = {
     "Turn call notes on. Written true when Signal is set up and the call kit is installed; an explicit false is never overwritten. Requires callNotes.tunnelBin. A 1:1 call is answered when the caller may message the agent (dmPolicy/allowFrom, numeric graph); there is no separate call allow list.",
   "channels.signal.callNotes.interactive":
     "Optional listener overrides only. Direct and group calls listen automatically; spoken off keeps notes running.",
+  "channels.signal.callNotes.interactive.intentModel":
+    "Small fast provider/model that recognises requests to the call in a speaker's own words (talk again, be quiet, wait longer). Default: the call's own model.",
   "channels.signal.callNotes.interactive.python":
     "Absolute Pipecat Python override. Defaults to the environment installed by signal call-notes setup.",
   "channels.signal.callNotes.interactive.worker":

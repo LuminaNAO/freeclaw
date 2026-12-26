@@ -1,15 +1,11 @@
-"""Private listening worker. stdin: records of a stream id (uint32le) and 32 ms of its audio, 16 kHz mono s16le;
-stdout: JSONL."""
+"""Private listening worker. stdin: records of a stream id (uint32le), the quiet that ends a turn of that stream
+(uint16le, frames) and 32 ms of its audio, 16 kHz mono s16le; stdout: JSONL."""
 import asyncio
 import base64
 import json
-import os
+import struct
 import sys
 from collections import deque
-
-# Smart Turn's features otherwise spin one BLAS thread per core at every turn end. Under a CPU quota that
-# stalls the whole user, audio server included, and the call loses that audio.
-os.environ['OPENBLAS_NUM_THREADS'] = '1'
 
 
 def emit(event, **fields):
@@ -20,12 +16,10 @@ FRAME = 1024  # 32 ms
 MAX_FRAMES = 468  # 15 s, well inside the recogniser's 30 s window
 PEEK_EVERY = 4  # 128 ms
 PEEK_FRAMES = 94  # the last 3 s are enough for a spoken command
-QUIET_FRAMES = 63  # 2 s of quiet before asking whether the turn has ended
+HEADER = struct.Struct('<IH')
 
 
 async def main():
-    from pipecat.audio.turn.base_turn_analyzer import EndOfTurnState
-    from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
     from pipecat.audio.vad.silero import SileroVADAnalyzer
     from pipecat.audio.vad.vad_analyzer import VADParams, VADState
 
@@ -34,25 +28,22 @@ async def main():
         # The default volume cutoff (0.6) and confidence (0.7) lose a quiet or detached last word.
         vad = SileroVADAnalyzer(params=VADParams(confidence=0.3, start_secs=0.096, stop_secs=0.8, min_volume=0))
         vad.set_sample_rate(16000)
-        # After 2 s of quiet Smart Turn v3.2 may end a turn; 3 s of silence (Pipecat's default) always does.
-        turn = LocalSmartTurnAnalyzerV3()
-        turn.set_sample_rate(16000)
         lead = deque(maxlen=12)  # short initial consonants precede the detected onset
         segment = None
         index = 0
         quiet = 0
-        unchecked = False  # speech that Smart Turn has not judged yet
+        speaking = False  # the turn has begun and not ended
 
         def send(kind, frames, last, **fields):
             emit(kind, stream=stream, first=last - len(frames), last=last,
                  pcm=base64.b64encode(b''.join(frames)).decode('ascii'), **fields)
 
-        while audio := await frames.get():
+        while record := await frames.get():
+            pause, audio = record
             index += 1
             state = await vad.analyze_audio(audio)
-            ended = turn.append_audio(audio, state == VADState.SPEAKING)
             quiet = 0 if state == VADState.SPEAKING else quiet + 1
-            unchecked = unchecked or not quiet
+            speaking = speaking or not quiet
             if segment is None:
                 lead.append(audio)
                 if state == VADState.SPEAKING:
@@ -60,7 +51,7 @@ async def main():
                     lead.clear()
             else:
                 segment.append(audio)
-                if state == VADState.QUIET:
+                if state == VADState.QUIET or quiet >= pause:
                     # Keep the trailing pause: a last word too quiet for Silero is in it.
                     send('segment', segment, index)
                     lead.extend(segment)  # a word that begins as the pause ends stays whole
@@ -74,21 +65,20 @@ async def main():
                     send('segment', segment[:cut], index - MAX_FRAMES + cut)
                     segment = segment[cut:]
             # Not while a word may be beginning (STARTING): it continues the turn.
-            if unchecked and quiet >= QUIET_FRAMES and state == VADState.QUIET:
-                unchecked = False
-                ended, _ = await turn.analyze_end_of_turn()
-            if ended == EndOfTurnState.COMPLETE:
+            if speaking and quiet >= pause and state != VADState.STARTING:
+                speaking = False
                 emit('end', stream=stream)
 
     streams = {}
     emit('ready')
     async with asyncio.TaskGroup() as speakers:
-        while len(record := await asyncio.to_thread(sys.stdin.buffer.read, 4 + FRAME)) == 4 + FRAME:
-            stream = int.from_bytes(record[:4], 'little')
+        size = HEADER.size + FRAME
+        while len(record := await asyncio.to_thread(sys.stdin.buffer.read, size)) == size:
+            stream, pause = HEADER.unpack_from(record)
             if stream not in streams:
                 streams[stream] = asyncio.Queue()
                 speakers.create_task(listen(stream, streams[stream]))
-            streams[stream].put_nowait(record[4:])
+            streams[stream].put_nowait((pause, record[HEADER.size:]))
         for frames in streams.values():
             frames.put_nowait(None)
 
@@ -100,7 +90,6 @@ def level(audio):
 # Independent inference for each uncovered span. No volume gate: a quiet
 # syllable can be speech even when louder background hiss is not.
 def recover(rate):
-    import struct
     import numpy as np
     from importlib.resources import files
     from pipecat.audio.vad.silero import SileroOnnxModel

@@ -70,19 +70,20 @@ Listening
    whose stream it came from; it is never worked out from loudness, timing or speaking edges. Each speaker has their own
    segments and turns, so two people talking at once give two correctly named utterances. Tools run with the permissions
    of that speaker. The transcript is built from the same streams. Mixed-track matching is removed.
-3. Turn end uses Smart Turn v3.2, already shipped in the pinned Pipecat, on top of Silero. A thinking pause does not
-   end a turn. Fragments of one turn reach the agent as one message. Always have a finite silence fallback.
+3. A turn ends after a flat 1.5 s of quiet (Silero), or the speaker's own value. Fragments of one turn reach the agent as
+   one message.
 4. Quiet trailing words must survive. Pipecat's default volume cutoff (min_volume 0.6) is a suspect for the lost "on".
 
 Controls: one definition list drives both recognition and the briefing the agent gets at activation
 
-5. "Interactive mode on" and "interactive mode off" work anywhere in a sentence, whatever other words are in it. Off
-   wins if both occur. The phrase may span consecutive segments of one speaker. While passive, an utterance that is
-   only "interactive mode", or "hey <name> interactive mode", also turns it on.
+5. "Interactive mode on" (also "start interactive mode", "enable interactive mode") and "interactive mode off" work
+   anywhere in a sentence, whatever other words are in it. Off wins if both occur. The phrase may span consecutive
+   segments of one speaker. While passive, an utterance that is only "interactive mode", or "hey <name> interactive
+   mode", also turns it on.
 6. "Stop speaking" and "stop talking" mean the same: cut everything being said or about to be said, while the person is
    still speaking, without waiting for a pause. "Just listen" silences replies; "start talking" or "continue talking"
-   ends that and replaces "stop listening". "Just listen" and "interactive mode off" also cut mid-sentence. "Hang up the
-   call" hangs up. Commands work anywhere in a sentence, also when only mentioned: operators know the keywords, so add
+   ends that, and "keep talking" or "keep going" as a sentence of its own. "Just listen" and "interactive mode off" also
+   cut mid-sentence. "Hang up the call" hangs up. Commands work anywhere in a sentence, also when only mentioned: operators know the keywords, so add
    no filter for that. Only guard: ignore a command that is the echo of what the agent is saying at that moment.
 7. On and off work repeatedly in one call.
 

@@ -120,6 +120,7 @@ it("runs the tool once and gives its result to the answer that replaces the firs
     { frame: () => {}, stop: () => {} },
     {
       ...ops,
+      intent: undefined,
       synthesize: async () => Buffer.alloc(5760),
       played: (_at, _pcm, text) => void spoken.push(text),
       outcome: (_seq, result) => void outcomes.push(result),

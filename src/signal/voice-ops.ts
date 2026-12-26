@@ -9,6 +9,7 @@ import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
 } from "../agents/agent-scope.js";
+import { completeText } from "../agents/complete-text.js";
 import { resolveAgentIdentity } from "../agents/identity.js";
 import {
   resolveDefaultModelForAgent,
@@ -26,7 +27,12 @@ import { routeReply } from "../auto-reply/reply/route-reply.js";
 import type { ElevatedLevel } from "../auto-reply/thinking.js";
 import type { CallConversationAccess } from "../call-notes/core.js";
 import type { CallConversation, CallNotesTranscription } from "../call-notes/types.js";
-import { voiceBrief, type VoiceAgent, type VoiceOps } from "../call-notes/voice.js";
+import {
+  voiceBrief,
+  type VoiceAgent,
+  type VoiceIntent,
+  type VoiceOps,
+} from "../call-notes/voice.js";
 import { wavHeader } from "../call-notes/wav.js";
 import { normalizeSignalMessagingTarget } from "../channels/plugins/normalize/signal.js";
 import type { OpenClawConfig } from "../config/config.js";
@@ -37,6 +43,7 @@ import {
   resolveStorePath,
 } from "../config/sessions.js";
 import type { SignalCallNotesConfig } from "../config/types.signal.js";
+import { loadJsonFile, saveJsonFile } from "../infra/json-file.js";
 import { callAudio } from "../media/call-audio.js";
 import type { speechPortal } from "../media/speech-portal.js";
 import { kokoroTTS } from "../tts/tts-core.js";
@@ -179,6 +186,50 @@ function localChat({ cfg, conversation }: VoiceParams & LocalVoice) {
   };
 }
 
+/** What the model is told to judge; its answer is one line, e.g. "none", "wait 2" or "slower also". */
+const intentPrompt = (
+  name: string,
+) => `You watch a live voice call. ${name} is an AI agent in it; the others are people. Decide whether the LAST line asks ${name} to change how it takes part in the call. Speech recognition makes mistakes; go by the likely meaning.
+
+Answer with one of these and nothing else, no explanation:
+none - anything else, and whenever you are in doubt
+resume - ${name} may talk or answer again (only when it is silenced)
+quiet - ${name} is to stay silent from now on, for a while or until asked, and only listen
+stop - ${name} is to stop what it is saying right now, such as "that's enough"
+off - ${name}'s interactive mode is to be turned off
+slower - ${name} answers too early or interrupts: it is to wait longer before it answers
+faster - ${name} answers too late: it is to answer sooner
+wait <seconds> - it is to wait an exact time before it answers; only when the line itself says that time
+normal - its waiting time is to go back to normal
+Add the word "also" only when the line has a separate question or task for ${name} besides that.
+
+First decide who the last line is spoken to. People talk to each other: a line that names another person, answers another person or carries on their conversation is not for ${name}, even when it says "keep talking", "be quiet", "wait" or "go on". Then it is none. "You" is ${name} only when the line is for ${name}.
+None as well: a question or task for ${name} without any of these requests, also while it is silenced; talking about these requests, quoting them or asking how they work; a report of what someone else said or wants; a request about another task, app, device or meeting; how long, loud or detailed ${name}'s answers are; how fast it speaks; "wait a second" or "hold on" to gain time; ending the call; turning interactive mode on.
+
+Examples of a last line and the answer:
+Carol: ${name}, you keep cutting me off. -> slower
+Carol: Give me more time, ${name}. And who is coming tonight? -> slower also
+Carol: ${name}, leave me four seconds. -> wait 4
+Carol: You are so slow to respond, ${name}. -> faster
+Carol: ${name}, talk more slowly. -> none
+Carol: ${name}, switch the radio off. -> none
+Carol: Dave, you can speak again. -> none`;
+
+function readIntent(answer: string): VoiceIntent {
+  const [, id, seconds, also] =
+    /^(none|resume|quiet|stop|off|slower|faster|normal|wait (\d+(?:\.\d+)?)(?: seconds?)?)(?:\W*(also))?\W*$/u.exec(
+      answer.toLowerCase().split("\n")[0],
+    ) ?? [];
+  if (!id) {
+    throw new Error("unreadable intent");
+  }
+  return {
+    id: (seconds ? "wait" : id) as VoiceIntent["id"],
+    seconds: seconds ? Number(seconds) : undefined,
+    also: Boolean(also),
+  };
+}
+
 export function voiceOps(params: VoiceParams & (SignalVoice | LocalVoice)): VoiceOps {
   const { cfg, settings } = params;
   const chat = "accountId" in params ? signalChat(params) : localChat(params);
@@ -191,6 +242,19 @@ export function voiceOps(params: VoiceParams & (SignalVoice | LocalVoice)): Voic
     throw new Error("invalid interactive model");
   }
   const selected = model;
+  const judge =
+    (settings.intentModel &&
+      resolveModelRefFromString({
+        raw: settings.intentModel,
+        defaultProvider: fallback.provider,
+      })?.ref) ||
+    selected;
+  const agentDir = resolveAgentDir(cfg, agentId);
+  const pausesFile = path.join(agentDir, "call-pauses.json");
+  const readPauses = () =>
+    Object.fromEntries(
+      Object.entries(loadJsonFile(pausesFile) ?? {}).filter(([, ms]) => Number.isFinite(ms)),
+    ) as Record<string, number>;
   const storePath = resolveStorePath(cfg.session?.store, { agentId });
   const name = settings.name || resolveAgentIdentity(cfg, agentId)?.name || agentId;
   const kokoro = resolveTtsConfig(cfg).kokoro;
@@ -259,7 +323,7 @@ export function voiceOps(params: VoiceParams & (SignalVoice | LocalVoice)): Voic
         };
         const result = await runEmbeddedPiAgent({
           agentId,
-          agentDir: resolveAgentDir(cfg, agentId),
+          agentDir,
           workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
           config: cfg,
           provider: selected.provider,
@@ -333,6 +397,26 @@ You are ${name}, speaking in a live ${chat.description}. Your text is spoken alo
     fail: params.fail,
     seed,
     allowed: chat.allowed,
+    intent: async ({ before, said, silenced }, signal) =>
+      readIntent(
+        await completeText({
+          cfg,
+          ref: judge,
+          agentDir,
+          system: intentPrompt(name),
+          prompt: `${name} is ${silenced ? "silenced: it only listens" : "not silenced"}.\n\nBefore:\n${before.join("\n") || "(nothing)"}\n\nLAST line:\n${said}`,
+          maxTokens: 1000,
+          signal,
+        }),
+      ),
+    pauses: readPauses(),
+    keepPause: (speaker, ms) => {
+      try {
+        saveJsonFile(pausesFile, { ...readPauses(), [speaker]: ms });
+      } catch {
+        params.log("voice why=pause-not-kept");
+      }
+    },
     disposeSpeech: () => warm?.close(),
     transcribe: (pcm, signal, rate = 16000) =>
       temporary(async (dir) => {

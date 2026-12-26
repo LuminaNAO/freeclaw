@@ -10,6 +10,7 @@ const session = vi.hoisted(() => ({
   heard: vi.fn(),
   endTurn: vi.fn((_stream: number) => {}),
   replying: vi.fn(() => true),
+  pause: vi.fn((stream: number) => (stream === 64 ? 800 : 1500)),
   peek: vi.fn(async (_segment: { speaker?: string }) => {}),
   close: vi.fn(),
   drain: vi.fn(async () => {}),
@@ -39,7 +40,7 @@ function fixture(worker: string) {
 
 it("delivers every segment in spoken order and ends the turn after them", async () => {
   const f = fixture(`let n=0,done=false;
-    process.stdin.on('data',(b)=>{n+=b.length;if(done||n<8224)return;done=true;say({type:'ready'});
+    process.stdin.on('data',(b)=>{n+=b.length;if(done||n<8240)return;done=true;say({type:'ready'});
     say({type:'peek',stream:0,start:1,first:2,last:3,pcm:Buffer.alloc(1024,9).toString('base64')});
     for(const i of [1,2,3])say({type:'segment',stream:0,first:i,last:i+1,pcm:Buffer.alloc(1024,i).toString('base64')});
     say({type:'end',stream:0});});`);
@@ -94,10 +95,10 @@ it("delivers every segment in spoken order and ends the turn after them", async 
 });
 
 it("keeps speakers apart in one worker: names, times, order, and one early check at a time", async () => {
-  // Answers each stream's 3rd frame with a peek and its 4th with a segment.
+  // The recognised words also carry the pause the worker was told. Answers each stream's 3rd frame with a peek and its 4th with a segment.
   const f = fixture(`let b=Buffer.alloc(0);const n={};say({type:'ready'});
-    process.stdin.on('data',(d)=>{b=Buffer.concat([b,d]);while(b.length>=1028){
-    const stream=b.readUInt32LE(0),pcm=b.subarray(4,1028).toString('base64');b=b.subarray(1028);
+    process.stdin.on('data',(d)=>{b=Buffer.concat([b,d]);while(b.length>=1030){
+    const stream=b.readUInt32LE(0),pause=b.readUInt16LE(4),pcm=Buffer.concat([b.subarray(6,1029),Buffer.of(pause)]).toString('base64');b=b.subarray(1030);
     n[stream]=(n[stream]??0)+1;
     if(n[stream]<=3)say({type:'peek',stream,start:0,first:0,last:n[stream],pcm});
     if(n[stream]===4){say({type:'segment',stream,first:0,last:4,pcm});say({type:'end',stream});}}});`);
@@ -120,7 +121,7 @@ it("keeps speakers apart in one worker: names, times, order, and one early check
         } else {
           await delay(pcm[0] === 32 ? 300 : 0); // the first speaker's recognition is slow
         }
-        return `said ${pcm[0]}`;
+        return `said ${pcm[0]} ${pcm.at(-1)}`;
       },
     } as unknown as VoiceOps,
   });
@@ -150,8 +151,8 @@ it("keeps speakers apart in one worker: names, times, order, and one early check
     await vi.waitFor(() => expect(session.endTurn).toHaveBeenCalledTimes(2), { timeout: 5000 });
     // Bob does not wait for the slow recognition of what Ann said.
     expect(session.heard.mock.calls.map(([s]) => s)).toEqual([
-      { stream: 64, speaker: "bob", text: "said 64", from: at + 500, to: at + 628 },
-      { stream: 32, speaker: "ann", text: "said 32", from: at, to: at + 128 },
+      { stream: 64, speaker: "bob", text: "said 64 25", from: at + 500, to: at + 628 },
+      { stream: 32, speaker: "ann", text: "said 32 47", from: at, to: at + 128 },
     ]);
     expect(session.endTurn.mock.calls).toEqual([[64], [32]]);
     expect(fail).not.toHaveBeenCalled();
@@ -164,8 +165,8 @@ it("keeps speakers apart in one worker: names, times, order, and one early check
 it("ends early checks when nothing is left to cut, and drops those of a speaker who left", async () => {
   // A peek per frame and speaker, for as long as they are talking.
   const f = fixture(`let b=Buffer.alloc(0);const n={};say({type:'ready'});
-    process.stdin.on('data',(d)=>{b=Buffer.concat([b,d]);while(b.length>=1028){
-    const stream=b.readUInt32LE(0),pcm=b.subarray(4,1028).toString('base64');b=b.subarray(1028);
+    process.stdin.on('data',(d)=>{b=Buffer.concat([b,d]);while(b.length>=1030){
+    const stream=b.readUInt32LE(0),pcm=b.subarray(6,1030).toString('base64');b=b.subarray(1030);
     n[stream]=(n[stream]??0)+1;
     say({type:'peek',stream,start:0,first:0,last:n[stream],pcm});}});`);
   const checks: { who: number; signal: AbortSignal }[] = [];

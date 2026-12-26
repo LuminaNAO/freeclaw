@@ -41,6 +41,8 @@ export type SignalCallNotesConfig = {
   /** Optional overrides for the automatic listener. */
   interactive?: {
     model?: string;
+    /** Judges what a speaker asks of the call in their own words; default: the call's own model. */
+    intentModel?: string;
     python?: string;
     worker?: string;
     name?: string;

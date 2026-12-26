@@ -15,6 +15,7 @@ vi.mock("../call-notes/voice.js", async (original) => ({
     heard: () => {},
     peek: async () => {},
     replying: () => true,
+    pause: () => 1500,
     endTurn: () => {},
     close: () => {},
     drain: async () => {},

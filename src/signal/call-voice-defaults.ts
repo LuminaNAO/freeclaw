@@ -37,6 +37,7 @@ export function callVoiceDefaults(
   const settings = {
     name: notes.interactive?.name,
     model: notes.interactive?.model,
+    intentModel: notes.interactive?.intentModel,
     python: notes.interactive?.python ?? python,
     worker: notes.interactive?.worker ?? (scripts ? path.join(scripts, "call-voice.py") : ""),
   };

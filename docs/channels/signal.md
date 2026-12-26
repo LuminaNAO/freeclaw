@@ -353,17 +353,28 @@ the call, and configured speech providers receive the audio.
 
 Say, anywhere in a sentence:
 
-- **"Interactive mode on"**: the agent says "Interactive mode enabled, building context", reads the last 32 messages of
-  the chat and the call so far, then says "I'm listening". While it is off, saying only "interactive mode" or
-  "hey &lt;name&gt; interactive mode" also turns it on.
+- **"Interactive mode on"**, **"start interactive mode"** or **"enable interactive mode"**: the agent says "Interactive
+  mode enabled, building context", reads the last 32 messages of the chat and the call so far, then says "I'm
+  listening". While it is off, saying only "interactive mode" or "hey &lt;name&gt; interactive mode" also turns it on.
 - **"Interactive mode off"**: the agent says "Goodbye" and goes back to taking notes. On and off work repeatedly.
 - **"Stop speaking"** or **"stop talking"**: cuts what the agent is saying or about to say, while you are still talking.
-- **"Just listen"** silences replies; **"start talking"** or **"continue talking"** ends that.
+- **"Just listen"** silences replies; **"start talking"** or **"continue talking"** ends that, and so does
+  **"keep talking"** or **"keep going"** as a sentence of its own.
 - **"Hang up the call"**: the agent leaves the call, in any mode.
 
-The agent waits for about 2 seconds of quiet before it answers, or 3 when the sentence sounds unfinished. When someone who
-may use the agent speaks during an answer, even a short "yep", the agent finishes its current sentence, drops the rest and
-then gives one answer to everything still open.
+While interactive mode is on you can also use your own words: "you can talk again now", "be quiet for a while", "that's
+enough", "turn interactive mode off". A small model decides from the last few lines whether you mean the agent or another
+person; in doubt nothing happens. This takes a moment longer than the exact phrases and is best effort: if the model is
+slow or down, the call goes on and the exact phrases still work. Hanging up and turning interactive mode on always need
+the exact phrases.
+
+The agent waits for 1.5 seconds of quiet before it answers. To change that for yourself, say so during the call: "you
+jump in too fast", "answer quicker", "wait two seconds" or "go back to normal". The agent says the new value (0.5 to 5
+seconds) and uses it from your next turn on. It remembers the value for you in later direct and group calls; for a speaker
+it cannot identify, the change lasts for that call only.
+
+When someone who may use the agent speaks during an answer, even a short "yep", the agent finishes its current sentence,
+drops the rest and then gives one answer to everything still open.
 
 The agent has the tools, permissions and approvals of an ordinary session of that chat for that speaker, including
 messaging other chats. Calls need trust level 2. When it is unclear who spoke in a group, tools run with the permissions
@@ -386,6 +397,9 @@ do next; run it again after that. The same check is part of `openclaw doctor`.
   restart. A call in progress keeps the settings it started with.
 
 Live answers use the routed agent's default model unless `callNotes.interactive.model` names a `provider/model`.
+Requests in your own words are judged by that same model; set `callNotes.interactive.intentModel` to a small, fast
+`provider/model` instead. It gets one short question for each finished turn without an exact phrase while interactive mode
+is on.
 
 **Live check** (consenting test accounts), once in a direct call and once in a group call:
 
@@ -393,7 +407,8 @@ Live answers use the routed agent's default model unless `callNotes.interactive.
    announcements.
 2. Ask about the written fact. Then ask a long, rambling question with pauses. Expect one answer to all of it.
 3. Ask it to message another test chat. Check that it arrives once.
-4. Try "stop speaking" during a long answer, "just listen", "start talking", "interactive mode off" and on again.
+4. Try "stop speaking" during a long answer, "just listen", "keep talking", "interactive mode off" and on again. After
+   "just listen", say "you can talk again now". Say "wait two seconds", then "go back to normal".
 5. Say "after the call, post a short summary here", then "hang up the call". Expect one transcript with agent notes, then
    the agent's summary in the chat.
 

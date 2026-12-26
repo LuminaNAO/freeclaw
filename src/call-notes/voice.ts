@@ -21,6 +21,14 @@ export type VoiceOutcome =
   | "interrupted"
   | "suppressed"
   | "replaced";
+/** What someone asks of the call itself in their own words. */
+export type VoiceIntent = {
+  id: "none" | "resume" | "quiet" | "stop" | "off" | "faster" | "slower" | "normal" | "wait";
+  /** For "wait". */
+  seconds?: number;
+  /** The same words also ask the agent something else. */
+  also?: boolean;
+};
 /** Everything the agent has to answer now, and whose words these are. */
 export type VoiceTurn = { text: string; speakers: (string | undefined)[] };
 /** The disposable agent session of one activation. */
@@ -43,6 +51,15 @@ export type VoiceOps = {
   label?: (speaker: string | undefined) => string;
   transcribe: (pcm: Buffer, signal: AbortSignal, rate?: number) => Promise<string>;
   synthesize: (text: string, signal: AbortSignal) => Promise<Buffer>;
+  /** Judges words that matched no exact command. */
+  intent?: (
+    heard: { before: string[]; said: string; silenced: boolean },
+    signal: AbortSignal,
+  ) => Promise<VoiceIntent>;
+  /** Quiet in ms that ends a turn, for the speakers who changed it in an earlier call. */
+  pauses?: Record<string, number>;
+  /** Keeps a speaker's pause for later calls; without one it is forgotten. */
+  keepPause?: (speaker: string, ms?: number) => void;
   seed: (call: readonly string[]) => Promise<VoiceAgent>;
   disposeSpeech?: () => void;
   /** Nothing is being said or about to be said any more. */
@@ -65,6 +82,13 @@ export type VoiceOps = {
   fail: (reason: string) => void;
 };
 
+const PAUSE_MS = 1500; // the quiet that ends a turn
+const PAUSE_STEP_MS = 500;
+const PAUSE_MIN_MS = 500;
+const PAUSE_MAX_MS = 5000;
+const pauseOf = (ms: number) => Math.min(PAUSE_MAX_MS, Math.max(PAUSE_MIN_MS, ms));
+const INTENT_MS = 8000; // a later judgement is about a conversation that has moved on
+
 type ControlId = "off" | "on" | "hangup" | "quiet" | "talk" | "cut";
 type Control = { id: ControlId; phrase: string; alone?: boolean; effect: string };
 
@@ -73,21 +97,33 @@ export function voiceControls(name: string): Control[] {
   const on = "starts the interactive conversation";
   return [
     { id: "on", phrase: "interactive mode on", effect: on },
+    { id: "on", phrase: "start interactive mode", effect: on },
+    { id: "on", phrase: "enable interactive mode", effect: on },
     { id: "on", phrase: "interactive mode", alone: true, effect: on },
     { id: "on", phrase: `hey ${name} interactive mode`, alone: true, effect: on },
     { id: "off", phrase: "interactive mode off", effect: "ends it; the call goes on" },
     { id: "quiet", phrase: "just listen", effect: "you hear everything but do not reply" },
     { id: "talk", phrase: "start talking", effect: "you reply again after just listen" },
     { id: "talk", phrase: "continue talking", effect: "you reply again after just listen" },
+    // Everyday words, also said to other people: within a longer sentence the meaning decides.
+    {
+      id: "talk",
+      phrase: "keep talking",
+      alone: true,
+      effect: "you reply again after just listen",
+    },
+    { id: "talk", phrase: "keep going", alone: true, effect: "you reply again after just listen" },
     { id: "cut", phrase: "stop speaking", effect: "cuts what you are saying or about to say" },
     { id: "cut", phrase: "stop talking", effect: "cuts what you are saying or about to say" },
     { id: "hangup", phrase: "hang up the call", effect: "ends the call" },
   ];
 }
 export function voiceBrief(name: string) {
-  return voiceControls(name)
-    .map((c) => `"${c.phrase}"${c.alone ? " on its own" : ""}: ${c.effect}.`)
-    .join(" ");
+  return [
+    ...voiceControls(name).map((c) => `"${c.phrase}"${c.alone ? " on its own" : ""}: ${c.effect}.`),
+    "People can also ask in their own words that you reply again, be quiet, stop speaking or turn interactive mode off,",
+    `and that you wait longer or answer quicker, for example "wait two seconds": you wait for ${PAUSE_MS / 1000} seconds of quiet before you answer, each person can set ${PAUSE_MIN_MS / 1000} to ${PAUSE_MAX_MS / 1000} seconds for themselves, it is remembered for later calls, and "go back to normal" undoes it.`,
+  ].join(" ");
 }
 
 function words(text: string) {
@@ -101,6 +137,7 @@ function find(text: string, phrase: string) {
   const pattern = new RegExp(`(?<= |^)${words(phrase).replaceAll(" ", " ?")}(?= |$)`, "gu");
   return [...text.matchAll(pattern)].map((m) => ({ start: m.index, end: m.index + m[0].length }));
 }
+const FILLERS = new Set("ok okay yes yeah so well and now just please".split(" "));
 const isOnly = (text: string, phrase: string) =>
   words(text).replaceAll(" ", "") === words(phrase).replaceAll(" ", "");
 
@@ -135,7 +172,7 @@ type Reply = {
 /** The one answer to all of `turns`. */
 type Answer = {
   turns: Turn[];
-  missed: string[];
+  missed: Turn[];
   stopped: Answer[];
   reply: Reply;
   /** The agent's run; it ends when `stopping` and no tool is running. */
@@ -153,7 +190,7 @@ type Activation = {
   /** Not answered yet. */
   turns: Turn[];
   /** Said while the agent was to be quiet. */
-  missed: string[];
+  missed: Turn[];
   /** Answers that ended early and that the agent has not been told about. */
   stopped: Answer[];
   quiet: boolean;
@@ -178,6 +215,13 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     running.add(work);
     void work.finally(() => running.delete(work));
   }
+  const ending = new AbortController();
+  /** By speaker, or by stream while the speaker is unknown. */
+  const pauses = new Map<string | number, number>(
+    Object.entries(ops.pauses ?? {}).map(([speaker, ms]) => [speaker, pauseOf(ms)]),
+  );
+  const pause = (stream: number, speaker: string | undefined) =>
+    pauses.get(stream) ?? pauses.get(speaker ?? stream) ?? PAUSE_MS;
   const transcript: { at: number; text: string }[] = [];
   const label = (speaker: string | undefined) => ops.label?.(speaker) ?? speaker ?? "Unknown";
   const line = (s: { speaker?: string; text: string }) => `${label(s.speaker)}: ${s.text}`;
@@ -187,6 +231,10 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     clock = 0,
     waiting = 0,
     seq = 0;
+  /** Turns that only asked something of the call itself; the agent owes them no answer. */
+  const handled = new Set<number>();
+  const settle = (seq: number, result: VoiceOutcome) =>
+    ops.outcome?.(seq, handled.has(seq) ? "silent" : result);
   let synthesis: Promise<unknown> = Promise.resolve();
   let playback = Promise.resolve();
   const replies = new Set<Reply>();
@@ -274,8 +322,8 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       return;
     }
     for (const turn of active?.turns.splice(0) ?? []) {
-      active?.missed.push(line(turn));
-      ops.outcome?.(turn.seq, turn.replaced ? "interrupted" : "suppressed");
+      active?.missed.push(turn);
+      settle(turn.seq, turn.replaced ? "interrupted" : "suppressed");
     }
     ops.silent?.();
     if (!replies.size) {
@@ -313,7 +361,11 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     // After "stop speaking" nobody wants that answer any more.
     if (!reply.drop.signal.aborted) {
       answer.replaced = true;
-      a.turns.unshift(...answer.turns.map((turn) => ({ ...turn, replaced: true })));
+      a.turns.unshift(
+        ...answer.turns
+          .filter((turn) => !handled.has(turn.seq))
+          .map((turn) => ({ ...turn, replaced: true })),
+      );
     }
   }
 
@@ -398,7 +450,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   function prompt({ turns, missed, stopped }: Answer) {
     const before = stopped.map(report).filter(Boolean);
     if (missed.length) {
-      before.push(`Said while you were to be quiet:\n${missed.join("\n")}`);
+      before.push(`Said while you were to be quiet:\n${missed.map(line).join("\n")}`);
     }
     return before.length || turns.length > 1
       ? [...before, `Give one answer to all of this:\n${turns.map(line).join("\n")}`].join("\n\n")
@@ -464,7 +516,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         for (const turn of turns) {
           const later = result === "played" ? "replaced" : "interrupted";
           const settled = result === "played" || result === "silent";
-          ops.outcome?.(turn.seq, turn.replaced && settled ? later : result);
+          settle(turn.seq, turn.replaced && settled ? later : result);
         }
       }),
     );
@@ -480,20 +532,30 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     /** Words of a turn that has not ended yet were recognised. */
     speaking: boolean;
     ended: number;
+    /** An exact command acted in this turn. */
+    command: boolean;
   };
   const listeners = new Map<number, Listener>();
+  let acted = 0; // counts the exact commands obeyed
+  let judged = Promise.resolve();
   function listener(stream: number) {
     let l = listeners.get(stream);
     if (!l) {
-      l = { turn: [], before: "", from: -1, speaking: false, ended: -1 };
+      l = { turn: [], before: "", from: -1, speaking: false, ended: -1, command: false };
       listeners.set(stream, l);
     }
     return l;
   }
   const forgetTurns = () => listeners.forEach((l) => (l.turn = []));
 
-  const echoed = (phrase: string, from: number, to: number) =>
-    spoken.some((s) => s.from < to && s.to > from && find(s.words, phrase).length > 0);
+  /** Was the agent saying this command? Its "interactive mode enabled" may come back as any "on" phrase. */
+  const echoed = ({ id, phrase }: Control, from: number, to: number) =>
+    spoken.some(
+      (s) =>
+        s.from < to &&
+        s.to > from &&
+        find(s.words, id === "on" ? "interactive mode" : phrase).length > 0,
+    );
 
   /** Is this the agent's own voice coming back? Judged by the words it was saying at that time. */
   function isEcho({ text, from, to }: VoiceSegment) {
@@ -522,29 +584,52 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   function commands(segment: VoiceSegment) {
     const { before } = listener(segment.stream);
     const text = words(segment.text);
+    /** Without the agent's name and, next to an everyday phrase, words that add nothing. */
+    const strip = (said: string, fillers: boolean) =>
+      ` ${said} `
+        .replaceAll(` ${words(ops.name)} `, " ")
+        .split(" ")
+        .filter((word) => !(fillers && FILLERS.has(word)))
+        .join("");
+    // A sentence of its own; people also say it twice.
+    const alone = (phrase: string) =>
+      segment.text
+        .split(/[.!?]+/u)
+        .map(words)
+        .some((said) => said.includes(phrase) && !strip(said.replaceAll(phrase, ""), true));
     const found = voiceControls(ops.name)
-      .filter((c) => !c.alone)
+      .filter((c) => !c.alone || (c.id === "talk" && alone(c.phrase)))
       .flatMap((c) =>
         find(before + text, c.phrase)
           .filter(({ end }) => end > before.length)
           .map(({ start, end }) => ({
             id: c.id,
+            alone: c.alone,
             // While replies are on, "continue talking" is a request to the agent.
             ask: c.id === "talk" && !active?.quiet,
-            echo: echoed(c.phrase, segment.from, segment.to),
+            echo: echoed(c, segment.from, segment.to),
             start: start - before.length,
             end: end - before.length,
           })),
       )
       .toSorted((a, b) => a.end - b.end);
     let rest = text;
+    let cut = text.length; // phrases may overlap: "start interactive mode on"
     for (const { start, end } of found.toReversed()) {
-      rest = rest.slice(0, Math.max(0, start)) + rest.slice(end);
+      const from = Math.min(cut, Math.max(0, start));
+      rest = rest.slice(0, from) + rest.slice(Math.min(cut, end));
+      cut = from;
     }
     const ids = found.filter((c) => !c.echo).map((c) => c.id);
     return {
       ids: ids.includes("off") ? ids.filter((id) => id !== "on") : ids,
-      bare: found.length > 0 && !rest.trim() && !found.some((c) => c.ask),
+      bare:
+        found.length > 0 &&
+        !strip(
+          rest,
+          found.some((c) => c.alone),
+        ) &&
+        !found.some((c) => c.ask),
     };
   }
 
@@ -579,6 +664,10 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     const { ids, bare } = commands(segment);
     const text = words(segment.text);
     listener(stream).before = text && `${text} `;
+    if (ids.some((id) => id !== "talk" || active?.quiet)) {
+      listener(stream).command = true;
+      acted++;
+    }
     for (const id of ids) {
       ops.log(`voice why=command-${id}`);
       if (id === "hangup") {
@@ -612,32 +701,138 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     const l = listener(stream);
     l.turn.push(segment);
     const said = l.turn.map((s) => s.text).join(" ");
-    const start = voiceControls(ops.name).find((c) => c.alone && isOnly(said, c.phrase));
-    if (!active && start && !echoed(start.phrase, l.turn[0].from, segment.to)) {
+    const start = voiceControls(ops.name).find(
+      (c) => c.id === "on" && c.alone && isOnly(said, c.phrase),
+    );
+    if (!active && start && !echoed(start, l.turn[0].from, segment.to)) {
       forgetTurns();
       void activate();
       return;
     }
     speaking(l);
   }
+  function ask(a: Activation, turn: Turn) {
+    turn.seq = seq++;
+    a.turns.push(turn);
+    ops.request?.(turn.seq, turn.from);
+  }
+  /** The call itself did what this turn asked: the agent need not answer it. */
+  function drop(a: Activation, { seq }: Turn) {
+    if (seq < 0) {
+      return; // nobody was asked
+    }
+    handled.add(seq);
+    a.turns = a.turns.filter((turn) => turn.seq !== seq);
+    if (a.answer?.turns.every((turn) => handled.has(turn.seq))) {
+      replace(a);
+    }
+    settle(seq, "silent");
+  }
+  /** Judges a turn without an exact command beside the call; the judgements act in spoken order. */
+  function understand(a: Activation, turn: Turn, stream: number) {
+    if (!ops.intent) {
+      return;
+    }
+    const since = acted;
+    const start = Date.now();
+    const signal = AbortSignal.any([ending.signal, AbortSignal.timeout(INTENT_MS)]);
+    const before = transcript
+      .filter(({ at }) => at < turn.from)
+      .toSorted((x, y) => x.at - y.at)
+      .slice(-8)
+      .map(({ text }) => text);
+    const late = new Promise<never>((_, reject) => {
+      signal.addEventListener("abort", () => reject(new Error("late")));
+    });
+    const heard = { before, said: line(turn), silenced: a.quiet };
+    const judgement = Promise.race([ops.intent(heard, signal), late])
+      .then((intent) => {
+        ops.log(`voice why=intent-${intent.id} ms=${Date.now() - start}`);
+        return intent;
+      })
+      .catch(() => ops.log("voice why=intent-failed"));
+    judged = judged.then(async () => {
+      const intent = await judgement;
+      if (intent && a === active) {
+        obey(a, turn, stream, intent, acted === since);
+      }
+    });
+    track(judged);
+  }
+  /** `latest`: no exact command came after the turn; it would count instead. */
+  function obey(a: Activation, turn: Turn, stream: number, intent: VoiceIntent, latest: boolean) {
+    const { id, also } = intent;
+    if (id === "faster" || id === "slower" || id === "normal" || id === "wait") {
+      if (!also) {
+        drop(a, turn);
+      }
+      tune(stream, turn.speaker, intent);
+    } else if (!latest) {
+      return;
+    } else if (id === "resume" && a.quiet) {
+      a.quiet = false;
+      const at = a.missed.indexOf(turn);
+      // What came after the request is for the agent too.
+      a.missed.splice(at < 0 ? Infinity : at).forEach((missed) => ask(a, missed));
+      pump(a);
+    } else if (id === "off") {
+      drop(a, turn);
+      off();
+    } else if (id === "quiet" && !a.quiet) {
+      drop(a, turn);
+      a.quiet = true;
+      a.missed.push(turn);
+      cutReplies();
+    } else if (
+      id === "stop" &&
+      !also &&
+      // Later words have already replaced what was to stop.
+      (a.turns.at(-1) ?? a.answer?.turns.at(-1))?.seq === turn.seq
+    ) {
+      drop(a, turn);
+      cutReplies();
+    }
+  }
+  function tune(stream: number, speaker: string | undefined, { id, seconds }: VoiceIntent) {
+    const now = pause(stream, speaker);
+    const step = id === "faster" ? -PAUSE_STEP_MS : PAUSE_STEP_MS;
+    const wanted = seconds === undefined ? now + step : Math.round(seconds * 10) * 100;
+    const normal = id === "normal";
+    const ms = normal ? PAUSE_MS : pauseOf(wanted);
+    pauses.delete(stream);
+    pauses.set(speaker ?? stream, ms);
+    if (speaker) {
+      ops.keepPause?.(speaker, normal ? undefined : ms);
+    }
+    const value = `${ms / 1000} ${ms === 1000 ? "second" : "seconds"}`;
+    void announce(`${normal ? "Back to normal" : "Okay"}, I'll wait ${value} for you.`);
+  }
   function finishTurn(stream: number) {
     const l = listener(stream);
-    const segments = l.turn;
+    const { turn: segments, command } = l;
     l.turn = [];
     l.speaking = false;
+    l.command = false;
     l.ended = Date.now();
     if (closed || !active) {
       return;
     }
-    if (active.quiet) {
-      active.missed.push(...segments.map(line));
-    } else if (segments.length) {
-      const { from } = segments[0];
-      // The member may have become known during the turn.
-      const speaker = segments.find((s) => s.speaker)?.speaker;
-      const text = segments.map((s) => s.text).join(" ");
-      active.turns.push({ seq, from, speaker, text });
-      ops.request?.(seq++, from);
+    if (segments.length) {
+      const turn = {
+        seq: -1,
+        from: segments[0].from,
+        // The member may have become known during the turn.
+        speaker: segments.find((s) => s.speaker)?.speaker,
+        text: segments.map((s) => s.text).join(" "),
+      };
+      if (active.quiet) {
+        active.missed.push(turn);
+      } else {
+        ask(active, turn);
+      }
+      if (!command) {
+        understand(active, turn, stream);
+      }
     }
     // Also without new words: others may have waited for this turn to end.
     pump(active);
@@ -656,6 +851,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       return;
     }
     closed = true;
+    ending.abort();
     deactivate();
     ops.disposeSpeech?.();
   }
@@ -668,6 +864,8 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       next(() => hear(segment));
     },
     replying,
+    /** The quiet in ms that ends this speaker's turn. */
+    pause,
     peek,
     endTurn: (stream: number) => next(() => finishTurn(stream)),
     close,

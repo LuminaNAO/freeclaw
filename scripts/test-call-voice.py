@@ -1,6 +1,7 @@
 """Offline smoke test: synthetic speech through real Pipecat and bundled Silero."""
 import base64
 import json
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -12,11 +13,15 @@ speech = raw + bytes(-len(raw) % 1024)
 quiet = b''.join((v // 40).to_bytes(2, 'little', signed=True) for v in memoryview(speech).cast('h'))
 
 
+def record(stream, audio, pause=1.5):
+    return struct.pack('<IH', stream, round(pause * 31.25)) + audio
+
+
 def run(*speakers):
     """Every speaker's segments, all talking at once in one worker."""
     length = max(map(len, speakers)) + 160 * 1024
     audio = [a + bytes(length - len(a)) for a in speakers]
-    records = b''.join(stream.to_bytes(4, 'little') + a[at:at + 1024]
+    records = b''.join(record(stream, a[at:at + 1024])
                        for at in range(0, length, 1024) for stream, a in enumerate(audio))
     output = subprocess.check_output([sys.executable, Path(__file__).with_name('call-voice.py')],
                                      input=records, timeout=120)
@@ -53,20 +58,24 @@ assert len(talk) > 1280000 and len(long) > 2
 assert all(a['last'] == b['first'] for a, b in zip(long, long[1:]))
 
 
-def events(audio):
+def events(audio, pause=1.5):
     """Everything but the early checks, for one speaker."""
-    records = b''.join(bytes(4) + audio[at:at + 1024] for at in range(0, len(audio), 1024))
+    records = b''.join(record(0, audio[at:at + 1024], pause) for at in range(0, len(audio), 1024))
     output = subprocess.check_output([sys.executable, Path(__file__).with_name('call-voice.py')],
                                      input=records, timeout=120)
     return [e for e in map(json.loads, output.splitlines()) if e['type'] not in ('ready', 'peek')]
 
 
-# A pause of up to 1.9 s inside a turn never ends it, and its segments never overlap.
+# A pause shorter than the speaker's own never ends a turn, and its segments never overlap.
 trimmed = speech.rstrip(b'\0')
 trimmed += bytes(-len(trimmed) % 1024)
-for pause in (0.5, 1.0, 1.5, 1.9):
-    found = events(bytes(32768) + trimmed + bytes(int(pause * 31.25) * 1024) + trimmed + bytes(160 * 1024))
+for pause, limit in ((0.5, 1.5), (1.0, 1.5), (1.3, 1.5), (4.5, 5)):
+    found = events(bytes(32768) + trimmed + bytes(int(pause * 31.25) * 1024) + trimmed + bytes(200 * 1024), limit)
     assert [e['type'] for e in found].count('end') == 1 and found[-1]['type'] == 'end', pause
     spans = [(e['first'], e['last']) for e in found[:-1]]
     assert len(spans) == (1 if pause < 0.8 else 2), (pause, spans)
+# Quiet as long as the speaker's own pause ends the turn, also when that is shorter than a segment's.
+for limit in (0.5, 1.0, 1.5, 5):
+    found = events((bytes(32768) + trimmed + bytes(int((limit + 0.6) * 31.25) * 1024)) * 2, limit)
+    assert [e['type'] for e in found] == ['segment', 'end'] * 2, (limit, found)
 print(f'OK: {len(long)} segments of continuous speech')
