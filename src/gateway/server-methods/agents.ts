@@ -732,11 +732,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
       return;
     }
     const content = params.content ?? "";
-    if (resolvedPath.ioPath !== path.resolve(resolvedPath.workspaceReal, name)) {
-      respondWorkspaceFileUnsafe(respond, name);
-      return;
-    }
-    const relativeWritePath = path.relative(workspaceDir, filePath);
+    const relativeWritePath = path.relative(resolvedPath.workspaceReal, resolvedPath.ioPath);
     if (
       !relativeWritePath ||
       relativeWritePath.startsWith("..") ||

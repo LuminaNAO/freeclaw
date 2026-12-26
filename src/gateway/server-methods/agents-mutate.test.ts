@@ -572,11 +572,12 @@ describe("agents.files.get/set symlink safety", () => {
       await expectUnsafeWorkspaceFile(method);
       if (expectNoOpen) {
         expect(mocks.fsOpen).not.toHaveBeenCalled();
+        expect(mocks.writeFileWithinRoot).not.toHaveBeenCalled();
       }
     },
   );
 
-  it("allows in-workspace symlink reads but rejects writes through symlink aliases", async () => {
+  it("allows reads and writes through in-workspace symlinks", async () => {
     const workspace = "/workspace/test-agent";
     const candidate = path.resolve(workspace, "AGENTS.md");
     const target = path.resolve(workspace, "policies", "AGENTS.md");
@@ -635,12 +636,18 @@ describe("agents.files.get/set symlink safety", () => {
       content: "updated\n",
     });
     await setCall.promise;
+    expect(mocks.writeFileWithinRoot).toHaveBeenCalledWith({
+      rootDir: workspace,
+      relativePath: path.relative(workspace, target),
+      data: "updated\n",
+      encoding: "utf8",
+    });
     expect(setCall.respond).toHaveBeenCalledWith(
-      false,
-      undefined,
+      true,
       expect.objectContaining({
-        message: expect.stringContaining('unsafe workspace file "AGENTS.md"'),
+        file: expect.objectContaining({ path: candidate, content: "updated\n" }),
       }),
+      undefined,
     );
   });
 

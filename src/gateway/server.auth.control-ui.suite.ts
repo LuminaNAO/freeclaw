@@ -1,7 +1,6 @@
 import { expect, test } from "vitest";
 import { WebSocket } from "ws";
 import {
-  approvePendingPairingIfNeeded,
   BACKEND_GATEWAY_CLIENT,
   connectReq,
   configureTrustedProxyControlUiAuth,
@@ -198,7 +197,7 @@ export function registerControlUiAndPairingSuite(): void {
             scopes: [],
             clientId: GATEWAY_CLIENT_NAMES.CONTROL_UI,
             clientMode: GATEWAY_CLIENT_MODES.WEBCHAT,
-            nonce: String(challengeNonce),
+            nonce: challengeNonce,
           }));
         }
         const res = await connectReq(ws, {
@@ -253,71 +252,80 @@ export function registerControlUiAndPairingSuite(): void {
     });
   });
 
-  test("does not bypass pairing for control ui device identity when insecure auth is enabled", async () => {
-    testState.gatewayControlUi = {
-      allowInsecureAuth: true,
-      allowedOrigins: ["https://localhost"],
-    };
-    testState.gatewayAuth = { mode: "token", token: "secret" };
-    await writeTrustedProxyControlUiConfig({ allowInsecureAuth: true });
-    const prevToken = process.env.OPENCLAW_GATEWAY_TOKEN;
-    process.env.OPENCLAW_GATEWAY_TOKEN = "secret";
-    try {
-      await withGatewayServer(async ({ port }) => {
-        const ws = new WebSocket(`ws://127.0.0.1:${port}`, {
-          headers: {
-            origin: "https://localhost",
-            "x-forwarded-for": "203.0.113.10",
-          },
+  test.each(["token", "password", "none"] as const)(
+    "remote control ui operator pairing with %s auth (f39000b5c3)",
+    async (mode) => {
+      const token = mode === "token" ? "secret" : undefined;
+      const password = mode === "password" ? "secret" : undefined;
+      testState.gatewayControlUi = { allowedOrigins: ["https://localhost"] };
+      testState.gatewayAuth = { mode, token, password };
+      await writeTrustedProxyControlUiConfig();
+      const prevToken = process.env.OPENCLAW_GATEWAY_TOKEN;
+      delete process.env.OPENCLAW_GATEWAY_TOKEN;
+      try {
+        await withGatewayServer(async ({ port }) => {
+          const ws = new WebSocket(`ws://127.0.0.1:${port}`, {
+            headers: {
+              origin: "https://localhost",
+              "x-forwarded-for": "203.0.113.10",
+            },
+          });
+          const challengePromise = onceMessage<{
+            type?: string;
+            event?: string;
+            payload?: Record<string, unknown> | null;
+          }>(ws, (o) => o.type === "event" && o.event === "connect.challenge");
+          await new Promise<void>((resolve) => ws.once("open", resolve));
+          const challenge = await challengePromise;
+          const nonce = (challenge.payload as { nonce?: unknown } | undefined)?.nonce;
+          expect(typeof nonce).toBe("string");
+          const os = await import("node:os");
+          const path = await import("node:path");
+          const scopes = [
+            "operator.admin",
+            "operator.read",
+            "operator.write",
+            "operator.approvals",
+            "operator.pairing",
+          ];
+          const { device } = await createSignedDevice({
+            token,
+            scopes,
+            clientId: GATEWAY_CLIENT_NAMES.CONTROL_UI,
+            clientMode: GATEWAY_CLIENT_MODES.WEBCHAT,
+            identityPath: path.join(
+              os.tmpdir(),
+              `openclaw-controlui-device-${process.pid}-${process.env.VITEST_POOL_ID ?? "0"}-${controlUiIdentityPathSeq++}.json`,
+            ),
+            nonce: String(nonce),
+          });
+          const res = await connectReq(ws, {
+            skipDefaultAuth: true,
+            password,
+            token,
+            scopes,
+            device,
+            client: {
+              ...CONTROL_UI_CLIENT,
+            },
+          });
+          if (mode === "none") {
+            expect(res.ok).toBe(false);
+            expect(res.error?.details).toMatchObject({
+              code: ConnectErrorDetailCodes.PAIRING_REQUIRED,
+            });
+          } else {
+            expect(res.ok).toBe(true);
+            expect(res.payload?.auth).toBeUndefined();
+            await expectAdminRpcOk(ws);
+          }
+          ws.close();
         });
-        const challengePromise = onceMessage<{
-          type?: string;
-          event?: string;
-          payload?: Record<string, unknown> | null;
-        }>(ws, (o) => o.type === "event" && o.event === "connect.challenge");
-        await new Promise<void>((resolve) => ws.once("open", resolve));
-        const challenge = await challengePromise;
-        const nonce = (challenge.payload as { nonce?: unknown } | undefined)?.nonce;
-        expect(typeof nonce).toBe("string");
-        const os = await import("node:os");
-        const path = await import("node:path");
-        const scopes = [
-          "operator.admin",
-          "operator.read",
-          "operator.write",
-          "operator.approvals",
-          "operator.pairing",
-        ];
-        const { device } = await createSignedDevice({
-          token: "secret",
-          scopes,
-          clientId: GATEWAY_CLIENT_NAMES.CONTROL_UI,
-          clientMode: GATEWAY_CLIENT_MODES.WEBCHAT,
-          identityPath: path.join(
-            os.tmpdir(),
-            `openclaw-controlui-device-${process.pid}-${process.env.VITEST_POOL_ID ?? "0"}-${controlUiIdentityPathSeq++}.json`,
-          ),
-          nonce: String(nonce),
-        });
-        const res = await connectReq(ws, {
-          token: "secret",
-          scopes,
-          device,
-          client: {
-            ...CONTROL_UI_CLIENT,
-          },
-        });
-        expect(res.ok).toBe(false);
-        expect(res.error?.message ?? "").toContain("pairing required");
-        expect((res.error?.details as { code?: string } | undefined)?.code).toBe(
-          ConnectErrorDetailCodes.PAIRING_REQUIRED,
-        );
-        ws.close();
-      });
-    } finally {
-      restoreGatewayToken(prevToken);
-    }
-  });
+      } finally {
+        restoreGatewayToken(prevToken);
+      }
+    },
+  );
 
   test("allows control ui with stale device identity when device auth is disabled", async () => {
     testState.gatewayControlUi = { dangerouslyDisableDeviceAuth: true };
@@ -335,7 +343,7 @@ export function registerControlUiAndPairingSuite(): void {
           clientId: GATEWAY_CLIENT_NAMES.CONTROL_UI,
           clientMode: GATEWAY_CLIENT_MODES.WEBCHAT,
           signedAtMs: Date.now() - 60 * 60 * 1000,
-          nonce: String(challengeNonce),
+          nonce: challengeNonce,
         });
         const res = await connectReq(ws, {
           token: "secret",
@@ -358,7 +366,7 @@ export function registerControlUiAndPairingSuite(): void {
 
   test("device token auth matrix", async () => {
     const { server, ws, port, prevToken } = await startServerWithClient("secret");
-    const { deviceToken, deviceIdentityPath } = await ensurePairedDeviceTokenForCurrentIdentity(ws);
+    const { deviceToken, deviceIdentityPath } = await ensurePairedDeviceTokenForCurrentIdentity();
     ws.close();
 
     const scenarios: Array<{
@@ -506,7 +514,7 @@ export function registerControlUiAndPairingSuite(): void {
     }
   });
 
-  test("requires pairing for remote operator device identity with shared token auth", async () => {
+  test("skips pairing for remote shared-token operators requesting read or admin", async () => {
     const { getPairedDevice, listDevicePairing } = await import("../infra/device-pairing.js");
     const { server, ws, port, prevToken, identityPath, identity, client } =
       await startServerWithOperatorIdentity();
@@ -525,15 +533,11 @@ export function registerControlUiAndPairingSuite(): void {
         nonce: initialNonce,
       }),
     });
-    expect(initial.ok).toBe(false);
-    expect(initial.error?.message ?? "").toContain("pairing required");
-    let pairing = await listDevicePairing();
-    const pendingAfterRead = pairing.pending.filter(
-      (entry) => entry.deviceId === identity.deviceId,
-    );
-    expect(pendingAfterRead).toHaveLength(1);
-    expect(pendingAfterRead[0]?.role).toBe("operator");
-    expect(pendingAfterRead[0]?.scopes ?? []).toContain("operator.read");
+    expect(initial.ok).toBe(true);
+    await expectStatusAndHealthOk(wsRemoteRead);
+    expect(
+      (await listDevicePairing()).pending.some((entry) => entry.deviceId === identity.deviceId),
+    ).toBe(false);
     expect(await getPairedDevice(identity.deviceId)).toBeNull();
     wsRemoteRead.close();
 
@@ -550,23 +554,18 @@ export function registerControlUiAndPairingSuite(): void {
         nonce: nonce2,
       }),
     });
-    expect(res.ok).toBe(false);
-    expect(res.error?.message ?? "").toContain("pairing required");
-    pairing = await listDevicePairing();
-    const pendingAfterAdmin = pairing.pending.filter(
-      (entry) => entry.deviceId === identity.deviceId,
-    );
-    expect(pendingAfterAdmin).toHaveLength(1);
-    expect(pendingAfterAdmin[0]?.scopes ?? []).toEqual(
-      expect.arrayContaining(["operator.read", "operator.admin"]),
-    );
+    expect(res.ok).toBe(true);
+    await expectAdminRpcOk(ws2);
+    expect(
+      (await listDevicePairing()).pending.some((entry) => entry.deviceId === identity.deviceId),
+    ).toBe(false);
     expect(await getPairedDevice(identity.deviceId)).toBeNull();
     ws2.close();
     await server.close();
     restoreGatewayToken(prevToken);
   });
 
-  test("auto-approves loopback scope upgrades for control ui clients", async () => {
+  test("grants shared control ui admin access without upgrading the paired token", async () => {
     const { getPairedDevice, listDevicePairing } = await import("../infra/device-pairing.js");
     const { server, ws, port, prevToken } = await startServerWithClient("secret");
     const { identity, identityPath } = await seedApprovedOperatorReadPairing({
@@ -596,17 +595,19 @@ export function registerControlUiAndPairingSuite(): void {
     const pending = await listDevicePairing();
     expect(pending.pending.filter((entry) => entry.deviceId === identity.deviceId)).toEqual([]);
     const updated = await getPairedDevice(identity.deviceId);
-    expect(updated?.tokens?.operator?.scopes).toContain("operator.admin");
+    expect(updated?.tokens?.operator?.scopes).toEqual(["operator.read"]);
+    await expectAdminRpcOk(ws2);
 
     ws2.close();
     await server.close();
     restoreGatewayToken(prevToken);
   });
 
-  test("merges remote node/operator pairing requests for the same unpaired device", async () => {
+  test("without shared auth merges remote node/operator pairing requests for the same unpaired device", async () => {
     const { approveDevicePairing, getPairedDevice, listDevicePairing } =
       await import("../infra/device-pairing.js");
-    const { server, ws, port, prevToken } = await startServerWithClient("secret");
+    testState.gatewayAuth = { mode: "none" };
+    const { server, ws, port, prevToken } = await startServerWithClient();
     ws.close();
     const { identityPath, identity, client } =
       await createOperatorIdentityFixture("openclaw-device-scope-");
@@ -679,39 +680,16 @@ export function registerControlUiAndPairingSuite(): void {
 
   test("allows operator.read connect when device is paired with operator.admin", async () => {
     const { listDevicePairing } = await import("../infra/device-pairing.js");
-    const { server, ws, port, prevToken, identityPath, identity, client } =
-      await startServerWithOperatorIdentity();
-
-    const initialNonce = await readConnectChallengeNonce(ws);
-    const initial = await connectReq(ws, {
-      token: "secret",
-      scopes: ["operator.admin"],
-      client,
-      device: await buildSignedDeviceForIdentity({
-        identityPath,
-        client,
-        scopes: ["operator.admin"],
-        nonce: initialNonce,
-      }),
-    });
-    if (!initial.ok) {
-      await approvePendingPairingIfNeeded();
-    }
-
+    const { server, ws, port, prevToken } = await startServerWithClient("secret");
+    const { identity, deviceIdentityPath, deviceToken } =
+      await ensurePairedDeviceTokenForCurrentIdentity();
     ws.close();
-
     const ws2 = await openWs(port);
-    const nonce2 = await readConnectChallengeNonce(ws2);
     const res = await connectReq(ws2, {
-      token: "secret",
+      skipDefaultAuth: true,
+      deviceToken,
+      deviceIdentityPath,
       scopes: ["operator.read"],
-      client,
-      device: await buildSignedDeviceForIdentity({
-        identityPath,
-        client,
-        scopes: ["operator.read"],
-        nonce: nonce2,
-      }),
     });
     expect(res.ok).toBe(true);
     ws2.close();
@@ -767,9 +745,10 @@ export function registerControlUiAndPairingSuite(): void {
       });
       expect(reconnect.ok).toBe(true);
 
-      const repaired = await getPairedDevice(deviceId);
-      expect(repaired?.roles ?? []).toContain("operator");
-      expect(repaired?.scopes ?? []).toContain("operator.read");
+      const stored = await getPairedDevice(deviceId);
+      expect(stored?.role).toBe("operator");
+      expect(stored?.roles).toBeUndefined();
+      expect(stored?.scopes).toBeUndefined();
       const list = await listDevicePairing();
       expect(list.pending.filter((entry) => entry.deviceId === deviceId)).toEqual([]);
     } finally {
@@ -780,7 +759,7 @@ export function registerControlUiAndPairingSuite(): void {
     }
   });
 
-  test("auto-approves local scope upgrades even when paired metadata is legacy-shaped", async () => {
+  test("shared admin access leaves legacy pairing approval unchanged", async () => {
     const { getPairedDevice, listDevicePairing } = await import("../infra/device-pairing.js");
     const { identity, identityPath } = await seedApprovedOperatorReadPairing({
       identityPrefix: "openclaw-device-legacy-",
@@ -820,15 +799,11 @@ export function registerControlUiAndPairingSuite(): void {
         (entry) => entry.deviceId === identity.deviceId,
       );
       expect(pendingUpgrade).toBeUndefined();
-      const repaired = await getPairedDevice(identity.deviceId);
-      expect(repaired?.role).toBe("operator");
-      expect(repaired?.roles ?? []).toContain("operator");
-      expect(repaired?.scopes ?? []).toEqual(
-        expect.arrayContaining(["operator.read", "operator.admin"]),
-      );
-      expect(repaired?.approvedScopes ?? []).toEqual(
-        expect.arrayContaining(["operator.read", "operator.admin"]),
-      );
+      const stored = await getPairedDevice(identity.deviceId);
+      expect(stored?.role).toBe("operator");
+      expect(stored?.roles).toBeUndefined();
+      expect(stored?.scopes).toBeUndefined();
+      expect(stored?.approvedScopes).toEqual(["operator.read"]);
     } finally {
       ws.close();
       ws2?.close();
@@ -841,7 +816,7 @@ export function registerControlUiAndPairingSuite(): void {
     const { revokeDeviceToken } = await import("../infra/device-pairing.js");
     const { server, ws, port, prevToken } = await startServerWithClient("secret");
     const { identity, deviceToken, deviceIdentityPath } =
-      await ensurePairedDeviceTokenForCurrentIdentity(ws);
+      await ensurePairedDeviceTokenForCurrentIdentity();
 
     await revokeDeviceToken({ deviceId: identity.deviceId, role: "operator" });
 
@@ -875,13 +850,14 @@ export function registerControlUiAndPairingSuite(): void {
     }
   });
 
-  test("requires pairing for gateway backend clients when connection is not local-direct", async () => {
-    const { server, ws, port, prevToken } = await startServerWithClient("secret");
+  test("requires pairing for remote gateway backend clients without shared auth", async () => {
+    testState.gatewayAuth = { mode: "none" };
+    const { server, ws, port, prevToken } = await startServerWithClient();
     ws.close();
     const wsRemoteLike = await openWs(port, { host: "gateway.example" });
     try {
       const remoteLikeBackend = await connectReq(wsRemoteLike, {
-        token: "secret",
+        skipDefaultAuth: true,
         client: BACKEND_GATEWAY_CLIENT,
       });
       expect(remoteLikeBackend.ok).toBe(false);

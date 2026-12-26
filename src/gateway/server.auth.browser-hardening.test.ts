@@ -47,7 +47,8 @@ const openWs = async (port: number, headers?: Record<string, string>) => {
 };
 
 async function createSignedDevice(params: {
-  token: string;
+  role?: "operator" | "node";
+  token?: string;
   scopes: string[];
   clientId: string;
   clientMode: string;
@@ -63,10 +64,10 @@ async function createSignedDevice(params: {
     deviceId: identity.deviceId,
     clientId: params.clientId,
     clientMode: params.clientMode,
-    role: "operator",
+    role: params.role ?? "operator",
     scopes: params.scopes,
     signedAtMs,
-    token: params.token,
+    token: params.token ?? null,
     nonce: params.nonce,
   });
   return {
@@ -251,41 +252,59 @@ describe("gateway auth browser hardening", () => {
     });
   });
 
-  test("does not silently auto-pair non-control-ui browser clients on loopback", async () => {
-    const { listDevicePairing } = await import("../infra/device-pairing.js");
-    testState.gatewayAuth = { mode: "token", token: "secret" };
+  test.each([
+    { role: "operator", shared: true },
+    { role: "operator", shared: false },
+    { role: "node", shared: true },
+  ] as const)(
+    "non-control-ui browser $role pairing on loopback with shared sign-in=$shared (f39000b5c3)",
+    async ({ role, shared }) => {
+      const scopes = role === "node" ? [] : ["operator.admin"];
+      const skipsPairing = shared && role === "operator";
+      const { listDevicePairing } = await import("../infra/device-pairing.js");
+      const token = shared ? "secret" : undefined;
+      testState.gatewayAuth = shared ? { mode: "token", token } : { mode: "none" };
 
-    await withGatewayServer(async ({ port }) => {
-      const browserWs = await openWs(port, { origin: originForPort(port) });
-      try {
-        const nonce = await readConnectChallengeNonce(browserWs);
-        expect(typeof nonce).toBe("string");
-        const { identity, device } = await createSignedDevice({
-          token: "secret",
-          scopes: ["operator.admin"],
-          clientId: TEST_OPERATOR_CLIENT.id,
-          clientMode: TEST_OPERATOR_CLIENT.mode,
-          identityPath: path.join(os.tmpdir(), `openclaw-browser-device-${randomUUID()}.json`),
-          nonce: nonce ?? "",
-        });
-        const res = await connectReq(browserWs, {
-          token: "secret",
-          scopes: ["operator.admin"],
-          client: TEST_OPERATOR_CLIENT,
-          device,
-        });
-        expect(res.ok).toBe(false);
-        expect(res.error?.message ?? "").toContain("pairing required");
+      await withGatewayServer(async ({ port }) => {
+        const browserWs = await openWs(port, { origin: originForPort(port) });
+        try {
+          const nonce = await readConnectChallengeNonce(browserWs);
+          expect(typeof nonce).toBe("string");
+          const { identity, device } = await createSignedDevice({
+            token,
+            role,
+            scopes,
+            clientId: TEST_OPERATOR_CLIENT.id,
+            clientMode: TEST_OPERATOR_CLIENT.mode,
+            identityPath: path.join(os.tmpdir(), `openclaw-browser-device-${randomUUID()}.json`),
+            nonce: nonce ?? "",
+          });
+          const res = await connectReq(browserWs, {
+            skipDefaultAuth: true,
+            token,
+            role,
+            scopes,
+            client: TEST_OPERATOR_CLIENT,
+            device,
+          });
+          expect(res.ok).toBe(skipsPairing);
 
-        const pairing = await listDevicePairing();
-        const pending = pairing.pending.find((entry) => entry.deviceId === identity.deviceId);
-        expect(pending).toBeTruthy();
-        expect(pending?.silent).toBe(false);
-      } finally {
-        browserWs.close();
-      }
-    });
-  });
+          const pairing = await listDevicePairing();
+          const pending = pairing.pending.find((entry) => entry.deviceId === identity.deviceId);
+          if (skipsPairing) {
+            expect(pending).toBeUndefined();
+            expect(res.payload?.auth).toBeUndefined();
+            return;
+          }
+          expect(res.error?.message ?? "").toContain("pairing required");
+          expect(pending).toBeTruthy();
+          expect(pending?.silent).toBe(false);
+        } finally {
+          browserWs.close();
+        }
+      });
+    },
+  );
 
   test("rejects forged loopback origin for control-ui when proxy headers make client non-local", async () => {
     testState.gatewayAuth = { mode: "token", token: "secret" };

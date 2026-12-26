@@ -204,17 +204,7 @@ function resolveGatewayTokenOrEnv(): string {
       ? ((testState.gatewayAuth as { token?: string }).token ?? undefined)
       : process.env.OPENCLAW_GATEWAY_TOKEN;
   expect(typeof token).toBe("string");
-  return String(token ?? "");
-}
-
-async function approvePendingPairingIfNeeded() {
-  const { approveDevicePairing, listDevicePairing } = await import("../infra/device-pairing.js");
-  const list = await listDevicePairing();
-  const pending = list.pending.at(0);
-  expect(pending?.requestId).toBeDefined();
-  if (pending?.requestId) {
-    await approveDevicePairing(pending.requestId);
-  }
+  return token ?? "";
 }
 
 async function configureTrustedProxyControlUiAuth() {
@@ -291,19 +281,28 @@ async function sendRawConnectReq(
   }>(ws, isConnectResMessage(params.id));
 }
 
-async function resolvePairedTokenForDeviceIdentityPath(deviceIdentityPath: string): Promise<{
+async function seedPairedTokenForDeviceIdentityPath(deviceIdentityPath: string): Promise<{
   identity: { deviceId: string };
   deviceToken: string;
 }> {
-  const { loadOrCreateDeviceIdentity } = await import("../infra/device-identity.js");
-  const { getPairedDevice } = await import("../infra/device-pairing.js");
-
+  const { loadOrCreateDeviceIdentity, publicKeyRawBase64UrlFromPem } =
+    await import("../infra/device-identity.js");
+  const { getPairedDevice, requestDevicePairing, approveDevicePairing } =
+    await import("../infra/device-pairing.js");
+  // f39000b5c3: a shared operator login no longer creates a pairing.
   const identity = loadOrCreateDeviceIdentity(deviceIdentityPath);
+  const { request } = await requestDevicePairing({
+    deviceId: identity.deviceId,
+    publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+    role: "operator",
+    scopes: ["operator.admin"],
+  });
+  await approveDevicePairing(request.requestId);
   const paired = await getPairedDevice(identity.deviceId);
   const deviceToken = paired?.tokens?.operator?.token;
   expect(paired?.deviceId).toBe(identity.deviceId);
   expect(deviceToken).toBeDefined();
-  return { identity: { deviceId: identity.deviceId }, deviceToken: String(deviceToken ?? "") };
+  return { identity: { deviceId: identity.deviceId }, deviceToken: deviceToken ?? "" };
 }
 
 async function startRateLimitedTokenServerWithPairedDeviceToken() {
@@ -317,14 +316,10 @@ async function startRateLimitedTokenServerWithPairedDeviceToken() {
   const { server, ws, port, prevToken } = await startServerWithClient();
   const deviceIdentityPath = nextAuthIdentityPath("openclaw-auth-rate-limit");
   try {
-    const initial = await connectReq(ws, { token: "secret", deviceIdentityPath });
-    if (!initial.ok) {
-      await approvePendingPairingIfNeeded();
-    }
-    const { deviceToken } = await resolvePairedTokenForDeviceIdentityPath(deviceIdentityPath);
+    const { deviceToken } = await seedPairedTokenForDeviceIdentityPath(deviceIdentityPath);
 
     ws.close();
-    return { server, port, prevToken, deviceToken: String(deviceToken ?? ""), deviceIdentityPath };
+    return { server, port, prevToken, deviceToken: deviceToken ?? "", deviceIdentityPath };
   } catch (err) {
     ws.close();
     await server.close();
@@ -333,19 +328,14 @@ async function startRateLimitedTokenServerWithPairedDeviceToken() {
   }
 }
 
-async function ensurePairedDeviceTokenForCurrentIdentity(ws: WebSocket): Promise<{
+async function ensurePairedDeviceTokenForCurrentIdentity(): Promise<{
   identity: { deviceId: string };
   deviceToken: string;
   deviceIdentityPath: string;
 }> {
   const deviceIdentityPath = nextAuthIdentityPath("openclaw-auth-device");
 
-  const res = await connectReq(ws, { token: "secret", deviceIdentityPath });
-  if (!res.ok) {
-    await approvePendingPairingIfNeeded();
-  }
-  const { identity, deviceToken } =
-    await resolvePairedTokenForDeviceIdentityPath(deviceIdentityPath);
+  const { identity, deviceToken } = await seedPairedTokenForDeviceIdentityPath(deviceIdentityPath);
   return {
     identity,
     deviceToken,
@@ -354,7 +344,6 @@ async function ensurePairedDeviceTokenForCurrentIdentity(ws: WebSocket): Promise
 }
 
 export {
-  approvePendingPairingIfNeeded,
   BACKEND_GATEWAY_CLIENT,
   buildDeviceAuthPayload,
   configureTrustedProxyControlUiAuth,
