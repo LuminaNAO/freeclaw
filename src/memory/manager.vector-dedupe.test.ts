@@ -76,15 +76,6 @@ describe("memory vector dedupe", () => {
     ).db;
     db.exec("CREATE TABLE IF NOT EXISTS chunks_vec (id TEXT PRIMARY KEY, embedding BLOB)");
 
-    const sqlSeen: string[] = [];
-    const originalPrepare = db.prepare.bind(db);
-    db.prepare = (sql: string) => {
-      if (sql.includes("chunks_vec")) {
-        sqlSeen.push(sql);
-      }
-      return originalPrepare(sql);
-    };
-
     (
       manager as unknown as { ensureVectorReady: (dims?: number) => Promise<boolean> }
     ).ensureVectorReady = async () => true;
@@ -99,12 +90,11 @@ describe("memory vector dedupe", () => {
       }
     ).indexFile(entry, { source: "memory" });
 
-    const deleteIndex = sqlSeen.findIndex((sql) =>
-      sql.includes("DELETE FROM chunks_vec WHERE id = ?"),
-    );
-    const insertIndex = sqlSeen.findIndex((sql) => sql.includes("INSERT INTO chunks_vec"));
-    expect(deleteIndex).toBeGreaterThan(-1);
-    expect(insertIndex).toBeGreaterThan(-1);
-    expect(deleteIndex).toBeLessThan(insertIndex);
+    // Leave an orphan vector: only the per-id delete can remove it before reinsertion.
+    db.exec("DELETE FROM chunks");
+    await manager["indexFile"](entry, { source: "memory" });
+    expect(manager["db"].prepare("SELECT count(*) AS n FROM chunks_vec").get()).toMatchObject({
+      n: 1,
+    });
   });
 });

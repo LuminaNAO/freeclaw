@@ -7,6 +7,7 @@ import type { ResolvedMemorySearchConfig } from "../agents/memory-search.js";
 import { resolveMemorySearchConfig } from "../agents/memory-search.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { resolveUserPath } from "../utils.js";
 import {
   createEmbeddingProvider,
   type EmbeddingProvider,
@@ -18,10 +19,9 @@ import {
   type VoyageEmbeddingClient,
 } from "./embeddings.js";
 import { isFileMissingError, statRegularFile } from "./fs-utils.js";
-import { bm25RankToScore, buildFtsQuery, mergeHybridResults } from "./hybrid.js";
+import { mergeHybridResults } from "./hybrid.js";
 import { isMemoryPath, normalizeExtraMemoryPaths } from "./internal.js";
 import { MemoryManagerEmbeddingOps } from "./manager-embedding-ops.js";
-import { searchKeyword, searchVector } from "./manager-search.js";
 import { extractKeywords } from "./query-expansion.js";
 import type {
   MemoryEmbeddingProbeResult,
@@ -374,22 +374,22 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
     if (!this.provider) {
       return [];
     }
-    const results = await searchVector({
-      db: this.db,
-      vectorTable: VECTOR_TABLE,
-      providerModel: this.provider.model,
-      queryVec,
-      limit,
-      snippetMaxChars: SNIPPET_MAX_CHARS,
-      ensureVectorReady: async (dimensions) => await this.ensureVectorReady(dimensions),
-      sourceFilterVec: this.buildSourceFilter("c"),
-      sourceFilterChunks: this.buildSourceFilter(),
+    const results = await this.searchClient.run({
+      kind: "vector",
+      path: resolveUserPath(this.settings.store.path),
+      extensionPath: (await this.ensureVectorReady()) ? this.vector.extensionPath : undefined,
+      params: {
+        vectorTable: VECTOR_TABLE,
+        providerModel: this.provider.model,
+        queryVec,
+        limit,
+        snippetMaxChars: SNIPPET_MAX_CHARS,
+
+        sourceFilterVec: this.buildSourceFilter("c"),
+        sourceFilterChunks: this.buildSourceFilter(),
+      },
     });
     return results.map((entry) => entry as MemorySearchResult & { id: string });
-  }
-
-  private buildFtsQuery(raw: string): string | null {
-    return buildFtsQuery(raw);
   }
 
   private async searchKeyword(
@@ -402,16 +402,17 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
     const sourceFilter = this.buildSourceFilter();
     // In FTS-only mode (no provider), search all models; otherwise filter by current provider's model
     const providerModel = this.provider?.model;
-    const results = await searchKeyword({
-      db: this.db,
-      ftsTable: FTS_TABLE,
-      providerModel,
-      query,
-      limit,
-      snippetMaxChars: SNIPPET_MAX_CHARS,
-      sourceFilter,
-      buildFtsQuery: (raw) => this.buildFtsQuery(raw),
-      bm25RankToScore,
+    const results = await this.searchClient.run({
+      kind: "keyword",
+      path: resolveUserPath(this.settings.store.path),
+      params: {
+        ftsTable: FTS_TABLE,
+        providerModel,
+        query,
+        limit,
+        snippetMaxChars: SNIPPET_MAX_CHARS,
+        sourceFilter,
+      },
     });
     return results.map((entry) => entry as MemorySearchResult & { id: string; textScore: number });
   }
@@ -466,8 +467,13 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
       }
       return this.syncing;
     }
+    // Don't spend the normal five-second busy timeout on the audio thread
+    // if metadata reads race an external writer. Worker writes keep the normal timeout.
+
+    this.db.exec("PRAGMA busy_timeout = 5");
     this.syncing = this.runSyncWithReadonlyRecovery(params).finally(() => {
       this.syncing = null;
+      this.db.exec("PRAGMA busy_timeout = 5000");
     });
     return this.syncing ?? Promise.resolve();
   }
@@ -834,6 +840,7 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
         await pendingSync;
       } catch {}
     }
+    await this.searchClient.close();
     this.db.close();
     INDEX_CACHE.delete(this.cacheKey);
   }

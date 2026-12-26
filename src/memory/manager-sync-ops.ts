@@ -41,6 +41,7 @@ import {
   classifyMemoryMultimodalPath,
   getMemoryMultimodalExtensions,
 } from "./multimodal.js";
+import { SearchClient } from "./search-client.js";
 import type { SessionFileEntry } from "./session-files.js";
 import {
   buildSessionEntry,
@@ -275,55 +276,41 @@ export abstract class MemoryManagerSyncOps {
     return db;
   }
 
-  private seedEmbeddingCache(sourceDb: DatabaseSync): void {
-    if (!this.cache.enabled) {
+  // A safe reindex writes a private file until the final swap. Searches
+  // continue reading the published index throughout the rebuild.
+  private rebuildingPath?: string;
+  protected get writePath() {
+    return this.rebuildingPath ?? resolveUserPath(this.settings.store.path);
+  }
+
+  protected async replaceFile(
+    filename: string,
+    source: MemorySource,
+    record?: { hash: string; mtimeMs: number; size: number },
+    chunks: import("./internal.js").MemoryChunk[] = [],
+    embeddings: number[][] = [],
+  ) {
+    if (!this.provider) {
       return;
     }
-    try {
-      const rows = sourceDb
-        .prepare(
-          `SELECT provider, model, provider_key, hash, embedding, dims, updated_at FROM ${EMBEDDING_CACHE_TABLE}`,
-        )
-        .all() as Array<{
-        provider: string;
-        model: string;
-        provider_key: string;
-        hash: string;
-        embedding: string;
-        dims: number | null;
-        updated_at: number;
-      }>;
-      if (!rows.length) {
-        return;
-      }
-      const insert = this.db.prepare(
-        `INSERT INTO ${EMBEDDING_CACHE_TABLE} (provider, model, provider_key, hash, embedding, dims, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(provider, model, provider_key, hash) DO UPDATE SET
-           embedding=excluded.embedding,
-           dims=excluded.dims,
-           updated_at=excluded.updated_at`,
-      );
-      this.db.exec("BEGIN");
-      for (const row of rows) {
-        insert.run(
-          row.provider,
-          row.model,
-          row.provider_key,
-          row.hash,
-          row.embedding,
-          row.dims,
-          row.updated_at,
-        );
-      }
-      this.db.exec("COMMIT");
-    } catch (err) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {}
-      throw err;
-    }
+    const sample = embeddings.find((e) => e.length > 0);
+    const vector = sample ? await this.ensureVectorReady(sample.length) : false;
+    await this.searchClient.run({
+      kind: "replace",
+      path: this.writePath,
+      filename,
+      source,
+      model: this.provider.model,
+      fts: this.fts.enabled && this.fts.available,
+      extensionPath: this.vector.available ? this.vector.extensionPath : undefined,
+      vector,
+      record: record && { hash: record.hash, mtimeMs: record.mtimeMs, size: record.size },
+      chunks,
+      embeddings,
+    });
   }
+
+  protected readonly searchClient = new SearchClient();
 
   private async swapIndexFiles(targetPath: string, tempPath: string): Promise<void> {
     const backupPath = `${targetPath}.backup-${randomUUID()}`;
@@ -416,7 +403,7 @@ export abstract class MemoryManagerSyncOps {
     }
     this.watcher = chokidar.watch(Array.from(watchPaths), {
       ignoreInitial: true,
-      ignored: (watchPath) => shouldIgnoreMemoryWatchPath(String(watchPath)),
+      ignored: (watchPath) => shouldIgnoreMemoryWatchPath(watchPath),
       awaitWriteFinish: {
         stabilityThreshold: this.settings.sync.watchDebounceMs,
         pollInterval: 100,
@@ -765,22 +752,7 @@ export abstract class MemoryManagerSyncOps {
       if (activePaths.has(stale.path)) {
         continue;
       }
-      this.db.prepare(`DELETE FROM files WHERE path = ? AND source = ?`).run(stale.path, "memory");
-      try {
-        this.db
-          .prepare(
-            `DELETE FROM ${VECTOR_TABLE} WHERE id IN (SELECT id FROM chunks WHERE path = ? AND source = ?)`,
-          )
-          .run(stale.path, "memory");
-      } catch {}
-      this.db.prepare(`DELETE FROM chunks WHERE path = ? AND source = ?`).run(stale.path, "memory");
-      if (this.fts.enabled && this.fts.available) {
-        try {
-          this.db
-            .prepare(`DELETE FROM ${FTS_TABLE} WHERE path = ? AND source = ? AND model = ?`)
-            .run(stale.path, "memory", this.provider.model);
-        } catch {}
-      }
+      await this.replaceFile(stale.path, "memory");
     }
   }
 
@@ -884,26 +856,7 @@ export abstract class MemoryManagerSyncOps {
       if (activePaths.has(stale.path)) {
         continue;
       }
-      this.db
-        .prepare(`DELETE FROM files WHERE path = ? AND source = ?`)
-        .run(stale.path, "sessions");
-      try {
-        this.db
-          .prepare(
-            `DELETE FROM ${VECTOR_TABLE} WHERE id IN (SELECT id FROM chunks WHERE path = ? AND source = ?)`,
-          )
-          .run(stale.path, "sessions");
-      } catch {}
-      this.db
-        .prepare(`DELETE FROM chunks WHERE path = ? AND source = ?`)
-        .run(stale.path, "sessions");
-      if (this.fts.enabled && this.fts.available) {
-        try {
-          this.db
-            .prepare(`DELETE FROM ${FTS_TABLE} WHERE path = ? AND source = ? AND model = ?`)
-            .run(stale.path, "sessions", this.provider.model);
-        } catch {}
-      }
+      await this.replaceFile(stale.path, "sessions");
     }
   }
 
@@ -1176,6 +1129,7 @@ export abstract class MemoryManagerSyncOps {
       this.vectorReady = originalDbClosed ? null : originalState.vectorReady;
     };
 
+    this.rebuildingPath = tempDbPath;
     this.db = tempDb;
     this.vectorReady = null;
     this.vector.available = null;
@@ -1188,7 +1142,9 @@ export abstract class MemoryManagerSyncOps {
     let nextMeta: MemoryIndexMeta | null = null;
 
     try {
-      this.seedEmbeddingCache(originalDb);
+      if (this.cache.enabled) {
+        await this.searchClient.run({ kind: "seed", path: dbPath, target: tempDbPath });
+      }
       const shouldSyncMemory = this.sources.has("memory");
       const shouldSyncSessions = this.shouldSyncSessions(
         { reason: params.reason, force: params.force },
@@ -1249,6 +1205,8 @@ export abstract class MemoryManagerSyncOps {
       await this.removeIndexFiles(tempDbPath);
       restoreOriginalState();
       throw err;
+    } finally {
+      this.rebuildingPath = undefined;
     }
   }
 

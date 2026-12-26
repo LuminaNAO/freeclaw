@@ -27,8 +27,6 @@ import { MemoryManagerSyncOps } from "./manager-sync-ops.js";
 import type { SessionFileEntry } from "./session-files.js";
 import type { MemorySource } from "./types.js";
 
-const VECTOR_TABLE = "chunks_vec";
-const FTS_TABLE = "chunks_fts";
 const EMBEDDING_CACHE_TABLE = "embedding_cache";
 const EMBEDDING_BATCH_MAX_TOKENS = 8000;
 const EMBEDDING_INDEX_CONCURRENCY = 4;
@@ -40,9 +38,6 @@ const EMBEDDING_QUERY_TIMEOUT_REMOTE_MS = 60_000;
 const EMBEDDING_QUERY_TIMEOUT_LOCAL_MS = 5 * 60_000;
 const EMBEDDING_BATCH_TIMEOUT_REMOTE_MS = 2 * 60_000;
 const EMBEDDING_BATCH_TIMEOUT_LOCAL_MS = 10 * 60_000;
-
-const vectorToBlob = (embedding: number[]): Buffer =>
-  Buffer.from(new Float32Array(embedding).buffer);
 
 const log = createSubsystemLogger("memory");
 
@@ -124,34 +119,21 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
     return out;
   }
 
-  private upsertEmbeddingCache(entries: Array<{ hash: string; embedding: number[] }>): void {
+  private async upsertEmbeddingCache(entries: Array<{ hash: string; embedding: number[] }>) {
     if (!this.cache.enabled || !this.provider) {
       return;
     }
     if (entries.length === 0) {
       return;
     }
-    const now = Date.now();
-    const stmt = this.db.prepare(
-      `INSERT INTO ${EMBEDDING_CACHE_TABLE} (provider, model, provider_key, hash, embedding, dims, updated_at)\n` +
-        ` VALUES (?, ?, ?, ?, ?, ?, ?)\n` +
-        ` ON CONFLICT(provider, model, provider_key, hash) DO UPDATE SET\n` +
-        `   embedding=excluded.embedding,\n` +
-        `   dims=excluded.dims,\n` +
-        `   updated_at=excluded.updated_at`,
-    );
-    for (const entry of entries) {
-      const embedding = entry.embedding ?? [];
-      stmt.run(
-        this.provider.id,
-        this.provider.model,
-        this.providerKey,
-        entry.hash,
-        JSON.stringify(embedding),
-        embedding.length,
-        now,
-      );
-    }
+    await this.searchClient.run({
+      kind: "cache",
+      path: this.writePath,
+      provider: this.provider.id,
+      model: this.provider.model,
+      providerKey: this.providerKey,
+      entries,
+    });
   }
 
   protected pruneEmbeddingCacheIfNeeded(): void {
@@ -221,7 +203,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
       }
       cursor += batch.length;
     }
-    this.upsertEmbeddingCache(toCache);
+    await this.upsertEmbeddingCache(toCache);
     return embeddings;
   }
 
@@ -342,11 +324,11 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
     return { requests, mapping };
   }
 
-  private applyBatchEmbeddings(params: {
+  private async applyBatchEmbeddings(params: {
     byCustomId: Map<string, number[]>;
     mapping: Map<string, { index: number; hash: string }>;
     embeddings: number[][];
-  }): void {
+  }) {
     const toCache: Array<{ hash: string; embedding: number[] }> = [];
     for (const [customId, embedding] of params.byCustomId.entries()) {
       const mapped = params.mapping.get(customId);
@@ -356,7 +338,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
       params.embeddings[mapped.index] = embedding;
       toCache.push({ hash: mapped.hash, embedding });
     }
-    this.upsertEmbeddingCache(toCache);
+    await this.upsertEmbeddingCache(toCache);
   }
 
   private buildEmbeddingBatchRunnerOptions<TRequest>(params: {
@@ -435,7 +417,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
     if (Array.isArray(batchResult)) {
       return batchResult;
     }
-    this.applyBatchEmbeddings({ byCustomId: batchResult, mapping, embeddings });
+    await this.applyBatchEmbeddings({ byCustomId: batchResult, mapping, embeddings });
     return embeddings;
   }
 
@@ -757,43 +739,6 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
     return this.batch.enabled ? this.batch.concurrency : EMBEDDING_INDEX_CONCURRENCY;
   }
 
-  private clearIndexedFileData(pathname: string, source: MemorySource): void {
-    if (this.vector.enabled) {
-      try {
-        this.db
-          .prepare(
-            `DELETE FROM ${VECTOR_TABLE} WHERE id IN (SELECT id FROM chunks WHERE path = ? AND source = ?)`,
-          )
-          .run(pathname, source);
-      } catch {}
-    }
-    if (this.fts.enabled && this.fts.available && this.provider) {
-      try {
-        this.db
-          .prepare(`DELETE FROM ${FTS_TABLE} WHERE path = ? AND source = ? AND model = ?`)
-          .run(pathname, source, this.provider.model);
-      } catch {}
-    }
-    this.db.prepare(`DELETE FROM chunks WHERE path = ? AND source = ?`).run(pathname, source);
-  }
-
-  private upsertFileRecord(entry: MemoryFileEntry | SessionFileEntry, source: MemorySource): void {
-    this.db
-      .prepare(
-        `INSERT INTO files (path, source, hash, mtime, size) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(path) DO UPDATE SET
-           source=excluded.source,
-           hash=excluded.hash,
-           mtime=excluded.mtime,
-           size=excluded.size`,
-      )
-      .run(entry.path, source, entry.hash, entry.mtimeMs, entry.size);
-  }
-
-  private deleteFileRecord(pathname: string, source: MemorySource): void {
-    this.db.prepare(`DELETE FROM files WHERE path = ? AND source = ?`).run(pathname, source);
-  }
-
   private isStructuredInputTooLargeError(message: string): boolean {
     return /(413|payload too large|request too large|input too large|too many tokens|input limit|request size)/i.test(
       message,
@@ -818,8 +763,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
     if ("kind" in entry && entry.kind === "multimodal") {
       const multimodalChunk = await buildMultimodalChunkForIndexing(entry);
       if (!multimodalChunk) {
-        this.clearIndexedFileData(entry.path, options.source);
-        this.deleteFileRecord(entry.path, options.source);
+        await this.replaceFile(entry.path, options.source);
         return;
       }
       structuredInputBytes = multimodalChunk.structuredInputBytes;
@@ -856,70 +800,11 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
           model: this.provider.model,
           error: message,
         });
-        this.clearIndexedFileData(entry.path, options.source);
-        this.upsertFileRecord(entry, options.source);
+        await this.replaceFile(entry.path, options.source, entry);
         return;
       }
       throw err;
     }
-    const sample = embeddings.find((embedding) => embedding.length > 0);
-    const vectorReady = sample ? await this.ensureVectorReady(sample.length) : false;
-    const now = Date.now();
-    this.clearIndexedFileData(entry.path, options.source);
-    for (let i = 0; i < chunks.length; i++) {
-      const chunk = chunks[i];
-      const embedding = embeddings[i] ?? [];
-      const id = hashText(
-        `${options.source}:${entry.path}:${chunk.startLine}:${chunk.endLine}:${chunk.hash}:${this.provider.model}`,
-      );
-      this.db
-        .prepare(
-          `INSERT INTO chunks (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET
-             hash=excluded.hash,
-             model=excluded.model,
-             text=excluded.text,
-             embedding=excluded.embedding,
-             updated_at=excluded.updated_at`,
-        )
-        .run(
-          id,
-          entry.path,
-          options.source,
-          chunk.startLine,
-          chunk.endLine,
-          chunk.hash,
-          this.provider.model,
-          chunk.text,
-          JSON.stringify(embedding),
-          now,
-        );
-      if (vectorReady && embedding.length > 0) {
-        try {
-          this.db.prepare(`DELETE FROM ${VECTOR_TABLE} WHERE id = ?`).run(id);
-        } catch {}
-        this.db
-          .prepare(`INSERT INTO ${VECTOR_TABLE} (id, embedding) VALUES (?, ?)`)
-          .run(id, vectorToBlob(embedding));
-      }
-      if (this.fts.enabled && this.fts.available) {
-        this.db
-          .prepare(
-            `INSERT INTO ${FTS_TABLE} (text, id, path, source, model, start_line, end_line)\n` +
-              ` VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            chunk.text,
-            id,
-            entry.path,
-            options.source,
-            this.provider.model,
-            chunk.startLine,
-            chunk.endLine,
-          );
-      }
-    }
-    this.upsertFileRecord(entry, options.source);
+    await this.replaceFile(entry.path, options.source, entry, chunks, embeddings);
   }
 }

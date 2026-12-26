@@ -106,6 +106,9 @@ export default defineConfig([
     entry: "src/infra/restart-service-worker.ts",
   }),
   nodeBuildConfig({
+    entry: "src/memory/search-worker.ts",
+  }),
+  nodeBuildConfig({
     // Keep sync lazy-runtime channel modules as concrete dist files.
     entry: {
       "channels/plugins/agent-tools/whatsapp-login":
