@@ -374,3 +374,19 @@ A new agent, also one on a small model, gets interactive calls working from the 
 7. **Settings apply.** A change to voice, speech or call settings reaches the next call without a restart; a call in progress keeps what it started with. Found live: a changed voice reached voice notes but not calls until the gateway restarted.
 8. **Finding it.** An agent asked to set up calls, voice calls or interactive mode is led to that one command by the documentation or skill it already loads, in a few plain lines. No long guide.
 9. **Small models in a call.** Interactive mode itself works on a small model: activation, a plain answer, a tool call, stop talking and hang up. Controls stay in code, not in the model's hands. Report what a small model does badly; add no second model or fallback.
+
+### Natural commands and live tuning (operator, 26 Dec 2026)
+
+From a live group call: the operator said "keep talking" three times after "just listen" and the agent stayed silent; and 2 s, or 3 s when a sentence sounded unfinished, was too slow. This section replaces the pause numbers in "Call pace".
+
+1. **Pause: a flat 1.5 s of quiet ends a turn.** The sentence-finished check (Smart Turn) and its 3 s limit are off; remove what is then unused. Segments are still cut after 0.8 s, so commands get no slower.
+2. **More exact phrases, acted on at once in code.** After "just listen", "keep talking" and "keep going" work like "continue talking". While the agent is not silenced they stay ordinary speech, as "continue talking" does today.
+3. **Meaning, when no exact phrase matched.** A small fast model reads what an allowed speaker said and decides whether it asks the agent to resume, be quiet, stop what it is saying, turn interactive mode off, change its pause, or none of these. Examples: "just continue, <agent name>", "you can talk again now", "stop listening and talk to me".
+   - It gets the last few lines with speaker names, whether the agent is silenced, and the agent's name, and it must tell speech to the agent from speech to another person. "Keep talking" said to someone else does nothing. In doubt: none.
+   - It runs beside the call and never delays exact commands, recognition or an answer. If it is slow or fails, the call goes on as today.
+   - It runs while the agent is silenced, and otherwise only where the running agent would not handle the request itself. Say in the report how many model calls a 20 minute call makes.
+   - Ending the call needs the exact phrase, always. Turning interactive mode on needs the exact phrases, as today.
+   - The model is `callNotes.interactive.intentModel`; unset means the call's own model.
+4. **Tuning during the call.** Any allowed speaker can say it in their own words ("you jump in too fast", "wait a bit longer", "answer quicker", "wait two seconds"). The agent changes that speaker's pause at once, says the new value in one short sentence, and the next turn uses it. Without a number it moves by about 0.5 s. Range 0.5 to 5 s.
+5. **Remembered per person.** The value is kept for that person's stable Signal id, for later calls with this agent, direct and in groups. Each speaker's stream uses its own value. "Go back to normal" removes it. An unidentified speaker's change lasts for that call only.
+6. The spoken list of commands, the docs and the agent's call brief name the new phrases and the tuning.
