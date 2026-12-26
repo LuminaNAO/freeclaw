@@ -94,6 +94,7 @@ type Control = { id: ControlId; phrase: string; alone?: boolean; effect: string 
 
 /** The only list of spoken commands: recognition and the agent's briefing both use it. */
 export function voiceControls(name: string): Control[] {
+  const talk = "you reply again after just listen";
   const on = "starts the interactive conversation";
   return [
     { id: "on", phrase: "interactive mode on", effect: on },
@@ -103,16 +104,13 @@ export function voiceControls(name: string): Control[] {
     { id: "on", phrase: `hey ${name} interactive mode`, alone: true, effect: on },
     { id: "off", phrase: "interactive mode off", effect: "ends it; the call goes on" },
     { id: "quiet", phrase: "just listen", effect: "you hear everything but do not reply" },
-    { id: "talk", phrase: "start talking", effect: "you reply again after just listen" },
-    { id: "talk", phrase: "continue talking", effect: "you reply again after just listen" },
+    { id: "talk", phrase: "start talking", effect: talk },
+    { id: "talk", phrase: "continue talking", effect: talk },
     // Everyday words, also said to other people: within a longer sentence the meaning decides.
-    {
-      id: "talk",
-      phrase: "keep talking",
-      alone: true,
-      effect: "you reply again after just listen",
-    },
-    { id: "talk", phrase: "keep going", alone: true, effect: "you reply again after just listen" },
+    { id: "talk", phrase: "resume talking", alone: true, effect: talk },
+    { id: "talk", phrase: "stop listening", alone: true, effect: talk },
+    { id: "talk", phrase: "keep talking", alone: true, effect: talk },
+    { id: "talk", phrase: "keep going", alone: true, effect: talk },
     { id: "cut", phrase: "stop speaking", effect: "cuts what you are saying or about to say" },
     { id: "cut", phrase: "stop talking", effect: "cuts what you are saying or about to say" },
     { id: "hangup", phrase: "hang up the call", effect: "ends the call" },
@@ -121,6 +119,7 @@ export function voiceControls(name: string): Control[] {
 export function voiceBrief(name: string) {
   return [
     ...voiceControls(name).map((c) => `"${c.phrase}"${c.alone ? " on its own" : ""}: ${c.effect}.`),
+    `The call says "I'm back." when just listen ends. Do not repeat it; answer what you heard.`,
     "People can also ask in their own words that you reply again, be quiet, stop speaking or turn interactive mode off,",
     `and that you wait longer or answer quicker, for example "wait two seconds": you wait for ${PAUSE_MS / 1000} seconds of quiet before you answer, each person can set ${PAUSE_MIN_MS / 1000} to ${PAUSE_MAX_MS / 1000} seconds for themselves, it is remembered for later calls, and "go back to normal" undoes it.`,
   ].join(" ");
@@ -197,6 +196,8 @@ type Activation = {
   /** Answers that ended early and that the agent has not been told about. */
   stopped: Answer[];
   quiet: boolean;
+  /** Ignore a repeated resume only until the first answer is heard. */
+  resumed?: string;
 };
 
 /** What the agent must know about an answer that ended early. */
@@ -319,8 +320,16 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     void say(reply, text);
     await finished(reply);
   }
+  function resume(a: Activation, text: string) {
+    a.quiet = false;
+    a.resumed = words(text);
+    void announce("I'm back.");
+  }
   /** Stops the sentence being played, everything behind it and the answers still to come. */
   function cutReplies() {
+    if (active) {
+      active.resumed = undefined;
+    }
     if (!replying()) {
       return;
     }
@@ -524,6 +533,9 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     // The next answer may be prepared while this one is still being spoken.
     track(
       finished(reply).then(() => {
+        if (active?.answer === answer && !reply.drop.signal.aborted) {
+          active.resumed = undefined;
+        }
         const result = reply.drop.signal.aborted
           ? "interrupted"
           : answer.replaced
@@ -605,7 +617,7 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
   }
 
   /** Commands that end in this segment, in spoken order; they may begin in the one before. */
-  function commands(segment: VoiceSegment) {
+  function commands(segment: VoiceSegment, partial = false) {
     const { before } = listener(segment.stream);
     const text = words(segment.text);
     /** Without the agent's name and, next to an everyday phrase, words that add nothing. */
@@ -645,7 +657,22 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       cut = from;
     }
     const ids = found.filter((c) => !c.echo).map((c) => c.id);
+    // While the first answer is pending, a retry can include a name, fillers or a
+    // doubled command. A partial recognition must not interrupt that answer either.
+    const resumed = active?.resumed;
+    const prefix = partial ? strip(rest.trim().replace(/\S+$/u, ""), true) : "";
+    const repeat =
+      resumed &&
+      ids.every((id) => id === "talk") &&
+      (text === resumed ||
+        (ids.length > 0 && !strip(rest, true)) ||
+        (partial &&
+          (resumed.startsWith(text) ||
+            voiceControls(ops.name).some(
+              (c) => c.id === "talk" && strip(c.phrase, false).startsWith(prefix),
+            ))));
     return {
+      repeat,
       ids: ids.includes("off") ? ids.filter((id) => id !== "on") : ids,
       bare:
         found.length > 0 &&
@@ -659,12 +686,12 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
 
   /** Unfinished speech: only silence and a replaced answer act early, the finished segment does the rest. */
   async function peek(segment: VoiceSegment) {
-    const { ids, bare } = commands(segment);
+    const { ids, bare, repeat } = commands(segment, true);
     const l = listener(segment.stream);
     const cut = ids.some((id) => id === "cut" || id === "quiet" || id === "off");
     // The last word may be incomplete: it is neither new speech nor an echo yet.
     const text = segment.text.trim().replace(/\s*\S+$/u, "");
-    if (!cut && (segment.to <= l.ended || !isSpeech({ ...segment, text }, bare))) {
+    if (!cut && (segment.to <= l.ended || repeat || !isSpeech({ ...segment, text }, bare))) {
       return;
     }
     // The finished segment has acted by itself; what is said now may be its answer.
@@ -685,13 +712,17 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     if (closed || !(await ops.allowed(speaker))) {
       return;
     }
-    const { ids, bare } = commands(segment);
+    const { ids, bare, repeat } = commands(segment);
     const text = words(segment.text);
+    if (repeat) {
+      return;
+    }
     listener(stream).before = text && `${text} `;
     if (ids.some((id) => id !== "talk" || active?.quiet)) {
       listener(stream).command = true;
       acted++;
     }
+    let resumed = false;
     for (const id of ids) {
       ops.log(`voice why=command-${id}`);
       if (id === "hangup") {
@@ -715,11 +746,13 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
         active.quiet = true;
         cutReplies();
       }
-      if (id === "talk" && active) {
-        active.quiet = false;
+      if (id === "talk" && active?.quiet) {
+        resume(active, text);
+        resumed = true;
       }
     }
-    if (!isSpeech(segment, bare)) {
+    // A bare resume also asks for an answer if there was speech while silenced.
+    if (!isSpeech(segment, bare) && !(resumed && active?.missed.length)) {
       return;
     }
     const l = listener(stream);
@@ -794,11 +827,12 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
     } else if (!latest) {
       return;
     } else if (id === "resume" && a.quiet) {
-      a.quiet = false;
+      resume(a, turn.text);
       const at = a.missed.indexOf(turn);
       // What came after the request is for the agent too.
       a.missed.splice(at < 0 ? Infinity : at).forEach((missed) => ask(a, missed));
-      pump(a);
+      // Let the queued confirmation start synthesis before calling the agent.
+      queueMicrotask(() => pump(a));
     } else if (id === "off") {
       drop(a, turn);
       off();
@@ -857,6 +891,16 @@ export function createVoiceSession(port: VoicePort, ops: VoiceOps) {
       if (!command) {
         understand(active, turn, stream);
       }
+    }
+    // A bare exit with nothing to answer must not change later ordinary speech.
+    if (
+      !segments.length &&
+      command &&
+      !active.turns.length &&
+      !(active.answer?.running && !active.answer.reply.drop.signal.aborted) &&
+      !active.missed.length
+    ) {
+      active.resumed = undefined;
     }
     // Also without new words: others may have waited for this turn to end.
     pump(active);

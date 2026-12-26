@@ -300,12 +300,13 @@ it.each(["start talking", "continue talking"])("%s ends just listen", async (res
   c.say("just listen");
   c.say("the budget is nine");
   await delay(50);
-  c.say("stop listening");
+  c.say("do not stop listening yet");
   await delay(50);
   expect(c.turns).toEqual([]);
   c.say(`${resume}. What is the budget?`);
   await c.until(() => expect(c.turns).toHaveLength(1));
   expect(c.turns[0].text).toContain("ann: the budget is nine");
+  await c.until(() => expect(c.session.replying()).toBe(false));
   // With replies on it is a request like any other.
   c.say(resume);
   await c.until(() => expect(c.turns).toHaveLength(2));
@@ -600,6 +601,8 @@ const interactive = async (
 const none = async () => ({ id: "none" }) as const;
 
 it.each([
+  "resume talking",
+  "stop listening",
   "keep talking",
   "Keep going!",
   "River, keep talking. Keep talking.",
@@ -610,17 +613,127 @@ it.each([
   c.say("just listen");
   c.say("Keep talking, Bob, that was funny.");
   c.say("Bob should keep going until noon.");
+  c.say("We should resume talking tomorrow and stop listening to rumours.");
   await delay(50);
   expect(c.turns).toEqual([]);
-  expect(c.intent).toHaveBeenCalledTimes(2);
+  expect(c.intent).toHaveBeenCalledTimes(3);
   c.say(resume);
-  c.say("what is the time");
   await c.until(() => expect(c.turns).toHaveLength(1));
+  expect(c.turns[0].text).toContain("Bob should keep going until noon.");
+  c.say("what is the time");
+  await c.until(() => expect(c.turns).toHaveLength(2));
   // The exact phrase needed no model; the question that followed is judged like any speech.
   expect(c.intent.mock.calls.map(([heard]) => heard.said)).not.toContain(`ann: ${resume}`);
+  await c.until(() => expect(c.session.replying()).toBe(false));
   // With replies on it is a request like any other.
   c.say(resume);
   await c.until(() => expect(c.turns.at(-1)!.text).toContain(resume));
+});
+
+it.each(["start talking", "resume talking", "stop listening", "end listening mode"])(
+  "%s confirms once and a repeat leaves the pending answer intact",
+  async (resume) => {
+    const gate = Promise.withResolvers<void>();
+    const intent = vi.fn<NonNullable<VoiceOps["intent"]>>(async ({ said }) => ({
+      id: said.endsWith("end listening mode") ? "resume" : "none",
+    }));
+    const c = call(
+      async (_, on) => {
+        await gate.promise;
+        if (!on.signal.aborted) {
+          on.text("Nine.", true);
+        }
+      },
+      { intent },
+    );
+    c.say("interactive mode on");
+    await c.ready();
+    c.say("just listen");
+    c.say("what is five plus four?");
+    c.say(resume);
+    await c.until(() => expect(c.spoken.slice(2)).toEqual(["I'm back."]));
+    expect(c.turns[0].text).toContain("what is five plus four?");
+    expect(intent).toHaveBeenCalledTimes(resume === "end listening mode" ? 2 : 1);
+    const from = Date.now() + 10;
+    await c.session.peek({
+      stream: 1,
+      speaker: "ann",
+      from,
+      to: from + 1,
+      text: resume.slice(0, -1),
+    });
+    c.say(resume);
+    await delay(20);
+    gate.resolve();
+    await c.until(() => expect(c.outcomes).toEqual(["played"]));
+    expect(c.turns).toHaveLength(1);
+    expect(c.spoken.slice(2)).toEqual(["I'm back.", "Nine."]);
+    c.say(resume);
+    await c.until(() => expect(c.outcomes).toHaveLength(2));
+    expect(c.spoken.slice(2)).toEqual(["I'm back.", "Nine.", "Nine."]);
+  },
+);
+
+it.each([
+  ["start talking. What is the budget?", "Okay, start talking."],
+  ["resume talking. What is the budget?", "Resume talking, please."],
+  ["stop listening. What is the budget?", "River, stop listening."],
+  ["keep going. What is the budget?", "Keep going. Keep going."],
+  ["start talking", "Start talking. Start talking."],
+])("keeps the answer to %s through %s", async (exit, repeat) => {
+  const gate = Promise.withResolvers<void>();
+  const c = call(async (_, on) => {
+    await gate.promise;
+    on.text("Nine.", true);
+  });
+  c.say("interactive mode on");
+  await c.ready();
+  c.say("just listen");
+  if (exit === "start talking") {
+    c.say("the budget is nine");
+    c.segment(exit);
+    c.say("What is the budget?");
+  } else {
+    c.say(exit);
+  }
+  await c.until(() => expect(c.spoken.at(-1)).toBe("I'm back."));
+  expect(c.turns[0].text).toContain("What is the budget?");
+  const from = Date.now() + 10;
+  await c.session.peek({
+    stream: 1,
+    speaker: "ann",
+    from,
+    to: from + 1,
+    text: repeat.slice(0, -2),
+  });
+  c.say(repeat);
+  await delay(20);
+  gate.resolve();
+  await c.until(() => expect(c.spoken.at(-1)).toBe("Nine."));
+  expect(c.turns).toHaveLength(1);
+});
+
+it("answers later talk requests after a bare exit while a cut answer is winding down", async () => {
+  const gate = Promise.withResolvers<void>();
+  const c = call(async (_, on) => {
+    await gate.promise;
+    on.text("Fine.", true);
+  });
+  c.say("interactive mode on");
+  await c.ready();
+  c.say("tell me a story");
+  await c.until(() => expect(c.turns).toHaveLength(1));
+  c.say("just listen");
+  c.say("start talking");
+  await c.until(() => expect(c.spoken.at(-1)).toBe("I'm back."));
+  gate.resolve();
+  await c.until(() => expect(c.outcomes).toEqual(["interrupted"]));
+  for (const phrase of ["keep going", "start talking", "Okay, keep going."]) {
+    c.say(phrase);
+    await c.until(() => expect(c.turns.at(-1)?.text).toBe(phrase));
+    await c.until(() => expect(c.session.replying()).toBe(false));
+  }
+  expect(c.spoken.slice(2)).toEqual(["I'm back.", "Fine.", "Fine.", "Fine."]);
 });
 
 it("resumes by meaning and answers what was asked with it", async () => {

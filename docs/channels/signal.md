@@ -359,7 +359,9 @@ Say, anywhere in a sentence:
 - **"Interactive mode off"**: the agent says "Goodbye" and goes back to taking notes. On and off work repeatedly.
 - **"Stop speaking"** or **"stop talking"**: cuts what the agent is saying or about to say, while you are still talking.
 - **"Just listen"** silences replies; **"start talking"** or **"continue talking"** ends that, and so does
-  **"keep talking"** or **"keep going"** as a sentence of its own.
+  **"resume talking"**, **"stop listening"**, **"keep talking"** or **"keep going"** as a sentence of its own.
+  You can also say "end listening mode" in your own words. The call says "I'm back." immediately on recognising
+  the request, then the agent answers what it heard. Repeating the command won't interrupt that answer.
 - **"Hang up the call"**: the agent leaves the call, in any mode.
 
 While interactive mode is on you can also use your own words: "you can talk again now", "be quiet for a while", "that's
