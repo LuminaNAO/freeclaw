@@ -155,7 +155,7 @@ microphone and speakers. The Plasma widget that uses it has its own repository, 
 
 `vitest.unit.config.ts` leaves out `src/agents`, `src/auto-reply`, `src/commands`, `src/browser`, `src/web`, `src/line`, `src/telegram` and `src/discord`. A release check built from the unit, extensions and gateway configs therefore never ran them, and failures there went unseen.
 
-1. Every test file that belongs to a release runs in one documented command, in shards that fit a 20 GB memory cap. A check fails when a test file is in no shard; files left out on purpose are listed with a reason.
+1. Every test file that belongs to a release runs in one documented command, in shards that fit a 20 GB memory cap. A check fails when a test file is in no shard; files left out on purpose are listed with a reason. The command also runs `pnpm build`: tests run without type checks, so a type error passed them all and broke the build.
 2. Each failing test is traced to its cause. A product fault is fixed in the product. An outdated test is changed to the behaviour we decided on, naming the commit that decided it. No test is skipped, loosened or deleted only to pass.
 3. Block replies are handed to the callback in order and without an extra wait; a callback that throws or rejects is still contained (commit 059aedeb08).
 4. Behaviour of normal chat, tools, sub-agents and calls does not otherwise change.

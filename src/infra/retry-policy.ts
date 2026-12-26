@@ -30,7 +30,8 @@ function resolveTelegramShouldRetry(params: {
     return (err: unknown) => TELEGRAM_RETRY_RE.test(formatErrorMessage(err));
   }
   if (params.strictShouldRetry) {
-    return (err) => params.shouldRetry?.(err) || getTelegramRetryAfterMs(err) !== undefined;
+    return (err: unknown) =>
+      params.shouldRetry?.(err) || getTelegramRetryAfterMs(err) !== undefined;
   }
   return (err: unknown) =>
     params.shouldRetry?.(err) || TELEGRAM_RETRY_RE.test(formatErrorMessage(err));

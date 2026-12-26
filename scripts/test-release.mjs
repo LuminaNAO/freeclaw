@@ -42,6 +42,14 @@ for (const file of files) {
 }
 console.log(`Release: ${covered.size} files`);
 if (!process.argv.includes("--list")) {
+  // Tests run without type checks; the release must also build.
+  const build = spawnSync("pnpm", ["build"], { stdio: "inherit" });
+  if (build.error) {
+    throw build.error;
+  }
+  if (build.status !== 0) {
+    process.exitCode = 1;
+  }
   for (const shard of shards) {
     const result = spawnSync(
       process.execPath,
