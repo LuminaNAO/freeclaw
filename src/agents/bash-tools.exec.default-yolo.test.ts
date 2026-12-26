@@ -35,7 +35,7 @@ async function writeExecApprovalsConfig(config: Record<string, unknown>) {
 }
 
 // A plain, non-obfuscated command that would still miss an allowlist.
-const PLAIN_COMMAND = "npm view example-pkg version";
+const PLAIN_COMMAND = "npm --version";
 
 describe("runcap: fresh-install exec defaults run without approval (YOLO)", () => {
   let previousHome: string | undefined;

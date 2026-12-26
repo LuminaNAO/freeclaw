@@ -193,7 +193,7 @@ Failure inventory (186 assertions and five suite-load failures). All reproduced 
 | Telegram handlers 48 and topic 1                                  | 8515ae6eea, f74a04e4ba             | Test: register mocks before transitive imports; avoid partial config cycle.                                                |
 | Named-account DM 1                                                | 6337666ac0                         | Test: assert isolated fallback key, not a drop.                                                                            |
 
-Full-shard follow-up: the first 36 below also failed on v41 and v36 except Signal (v41 only). The three transport regressions passed on both tags. The remaining exec isolation failure passed outside the process sandbox; no change.
+Full-shard follow-up: the first 36 below also failed on v41 and v36 except Signal (v41 only). The three transport regressions passed on both tags.
 
 | Failures                         | Reference              | Cause and correction                                                                                                    |
 | -------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------- |
